@@ -13,12 +13,18 @@ La conception complète (architecture, association par QR code, synchronisation,
 - `accio-pc materiel [--json]` : cartes graphiques et encodeur attendu, écrans (définition, fréquence, échelle), version de Windows.
   - Les adaptateurs DXGI en double (même modèle PCI, autre LUID, sans écran) sont regroupés : les pilotes d'écran virtuel (IddCx) en créent un par écran virtuel installé.
 - `reseau/` (Go) : mesure du coût CPU du relais UDP par Tailscale intégré (`go test -run TestCoutRelaisUDP -v`), lancée par la compilation GitHub. Résultat dans l'artefact `mesure-reseau`.
-  - Première mesure (2026-12-01, machine GitHub à 4 cœurs, liaison directe) : aucune perte à 15, 30, 60 et 100 Mb/s. Coût du relais, les deux bouts comptés : 25 % d'un cœur à 15 Mb/s, 42 % à 30, 60 % à 60, 92 % à 100. Côté PC seul, environ la moitié. Mémoire Go des deux nœuds : 27 Mo.
+  - Mesures du 2026-12-01, liaison directe, aucune perte de 15 à 100 Mb/s. Coût du relais, les deux bouts comptés, en part d'un cœur :
+    - Intel Core i5-12400F (12 cœurs logiques) : 13 % à 15 Mb/s, 14 % à 30, 30 % à 60, 44 % à 100. Soit 1,9 % du processeur à 30 Mb/s ;
+    - machine GitHub à 4 cœurs : 25 %, 42 %, 60 %, 92 %.
+
+    Côté PC seul, environ la moitié. Mémoire Go des deux nœuds : environ 30 Mo.
   - `go.mod` contient les modules de test de Tailscale (serveur de coordination local) : ils ne vont pas dans l'exécutable. Quand le pont réel sera écrit, garder la mesure dans ce module ou la séparer si la liste gêne l'audit.
 
 ## Règles
 
+- **Compiler et tester sur le PC de développement d'abord**, pas en poussant pour voir. GitHub Actions reste la compilation de référence : SignPath ne signe que ce qui en sort, donc les versions publiées viennent de là.
 - **Rust 1.91.1**, fixé par `rust-toolchain.toml` (ici comme sur GitHub). Avant chaque commit : `cargo fmt`, `cargo clippy --all-targets -- -D warnings`, `cargo test`. Aucun avertissement accepté.
+- **Go 1.27.4** sur le PC de développement : installé pour l'utilisateur (`%LOCALAPPDATA%\Programs\Go`, archive officielle, SHA-256 vérifié), sans droits d'administrateur. Avant chaque commit dans `reseau/` : `gofmt -l .`, `go mod tidy -diff`, `go vet ./...`.
 - **Go** : mêmes versions que le pont de l'appli iPhone (Go 1.27.4, `tailscale.com` v1.106.1). Changer les deux ensemble.
 - `unsafe` seulement pour les appels au système, chacun avec un commentaire `SAFETY:`. Le code propre à Windows reste dans des modules `#[cfg(windows)]` : pas de couche d'abstraction tant qu'aucun portage n'est engagé.
 - Pas de `unwrap()` ni de `expect()` hors des tests : les erreurs remontent avec leur cause.
