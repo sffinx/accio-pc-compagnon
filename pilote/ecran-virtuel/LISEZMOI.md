@@ -15,6 +15,8 @@ Chacune est marquée `Accio PC` dans le code.
 | Quoi | Pourquoi |
 |---|---|
 | Tube de commande `\\.\pipe\AccioPCEcranVirtuel`, ouvert au système et aux administrateurs seulement (`D:P(A;;GA;;;SY)(A;;GA;;;BA)`), connexions par le réseau refusées (`PIPE_REJECT_REMOTE_CLIENTS`) | L'original l'ouvre à tout le monde (`D:(A;;GA;;;WD)`), réseau compris : n'importe quel programme pouvait ajouter des écrans, changer de carte graphique ou remplir le disque de journaux |
+| Arrêt du tube par annulation de l'attente bloquante (`CancelSynchronousIo`), répétée jusqu'à l'arrêt du fil, au lieu d'une connexion au tube | L'hôte du pilote (LocalService) n'a plus le droit d'ouvrir le tube : l'original attendait alors 60 s à chaque arrêt du périphérique (désactivation, retrait) |
+| Indicateur de marche du tube remis à vrai au démarrage | Pilote rechargé dans le même hôte : le tube ne repartait pas |
 | Tampon des commandes mis à zéro ; `SETGPU` sans nom refusé | Un paramètre absent lisait la pile ; `SETGPU` sans nom faisait planter l'hôte du pilote (`substr` hors limites) |
 | Registre `HKLM\SOFTWARE\Accio PC\EcranVirtuel`, dossier par défaut `C:\ProgramData\Accio PC\EcranVirtuel` | Propres à Accio PC : pas de conflit avec un Virtual Display Driver installé à côté |
 | Identifiant matériel `Root\AccioVDD`, DLL `AccioVDD.dll`, service UMDF `AccioVDD`, groupe `AccioVDDGroup` | Même raison |

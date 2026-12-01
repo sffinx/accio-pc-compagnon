@@ -2328,6 +2328,7 @@ DWORD WINAPI NamedPipeServer(LPVOID lpParam) {
 
 void StartNamedPipeServer() {
 	vddlog("p", "Starting Pipe");
+	g_Running = true; // Accio PC : rechargé dans le même hôte, le tube doit repartir
 	hPipeThread = CreateThread(NULL, 0, NamedPipeServer, NULL, 0, NULL);
 	if (hPipeThread == NULL) {
 		DWORD ErrorCode = GetLastError();
@@ -2346,21 +2347,14 @@ void StopNamedPipeServer() {
 		g_Running = false;
 	}
 	if (hPipeThread) {
-		HANDLE hPipe = CreateFileW(
-			PIPE_NAME,
-			GENERIC_READ | GENERIC_WRITE,
-			0,
-			NULL,
-			OPEN_EXISTING,
-			0,
-			NULL);
-
-		if (hPipe != INVALID_HANDLE_VALUE) {
-			DisconnectNamedPipe(hPipe);
-			CloseHandle(hPipe);
-		}
-
-		WaitForSingleObject(hPipeThread, INFINITE);
+		// Accio PC : l'original réveillait le fil en se connectant à son propre tube. Le tube est
+		// réservé au système et aux administrateurs, et l'hôte du pilote tourne sous LocalService :
+		// cette connexion était refusée, et chaque arrêt du périphérique attendait 60 s que Windows
+		// abandonne. On annule l'attente bloquante du fil (ConnectNamedPipe), et on recommence tant
+		// qu'il tourne : une annulation tombée juste avant son appel suivant serait perdue.
+		do {
+			CancelSynchronousIo(hPipeThread);
+		} while (WaitForSingleObject(hPipeThread, 100) == WAIT_TIMEOUT);
 		CloseHandle(hPipeThread);
 		hPipeThread = NULL;
 		vddlog("p", "Stopped Pipe");
