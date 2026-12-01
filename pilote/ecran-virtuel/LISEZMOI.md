@@ -24,7 +24,7 @@ Chacune est marquée `Accio PC` dans le code.
 
 ## Compiler
 
-Prérequis : Visual Studio 2022, WDK 10.0.26100 et son composant Visual Studio (`Component.Microsoft.Windows.DriverKit`), bibliothèques Spectre (`Microsoft.VisualStudio.Component.VC.Runtimes.x86.x64.Spectre`).
+Prérequis : Visual Studio 2022, WDK 10.0.26100 et son composant Visual Studio (`Component.Microsoft.Windows.DriverKit`), bibliothèques Spectre (`Microsoft.VisualStudio.Component.VC.Runtimes.x86.x64.Spectre`) **et leur variante ATL** (`Microsoft.VisualStudio.Component.VC.ATL.Spectre`). Sans elle, l'édition des liens échoue sur `atls.lib` : le pilote utilise ATL (`atlbase.h`), et la configuration x64 active Spectre.
 
 MSBuild **64 bits** obligatoire : le WDK 10.0.26100 ne fournit InfVerif qu'en 64 bits, et MSBuild 32 bits échoue sur `x86\InfVerif.dll`.
 
