@@ -19,6 +19,16 @@ La conception complète (architecture, association par QR code, synchronisation,
 
     Côté PC seul, environ la moitié. Mémoire Go des deux nœuds : environ 30 Mo.
   - `go.mod` contient les modules de test de Tailscale (serveur de coordination local) : ils ne vont pas dans l'exécutable. Quand le pont réel sera écrit, garder la mesure dans ce module ou la séparer si la liste gêne l'audit.
+- `src/moteur.rs` : interface d'administration du moteur (HTTPS sur ce PC, port de base + 1), certificat du moteur **épinglé** (vérificateur rustls qui compare le certificat octet pour octet ; les signatures TLS restent vérifiées). Une connexion par requête, HTTP/1.1 minimal.
+  - Routes utilisées, vérifiées dans le code de Sunshine v2026.914.233613 : `GET /api/pin` (demandes en attente : `id`, `name`, `address`), `POST /api/pin` (`pairing_id`, `pin` de **4 chiffres exactement**, `name`), `GET /api/clients/list`, `POST /api/clients/unpair` (`uuid`). La documentation de Sunshine écrit `/api/unpair` : c'est faux, la route est `/api/clients/unpair`.
+  - Pas de jeton anti-falsification : le moteur l'exige seulement des requêtes portant `Origin` ou `Referer` (navigateurs). Une demande d'appairage expire au bout de 5 minutes dans le moteur.
+- `src/association.rs` : association par QR code. Contenu `ACCIO:1:<jeton>:<empreinte>:<code>:<adresse>[:<port>]` (détail en tête du fichier), QR code version 6 au niveau H, pointillé, repères carrés, flamme au centre.
+  - L'iPhone devra envoyer le jeton comme nom d'appareil (`devicename`) : le compagnon n'accepte que la demande qui le porte. Moonlight envoie « roth » : seul l'essai (`essai_local`) accepte une demande venue de ce PC.
+  - **Essai de bout en bout réussi le 2026-12-01** : `accio-pc essai-association --retirer-ensuite` avec le moteur d'essai, et Moonlight 6.2.0 en client (`Moonlight.exe pair 127.0.0.1:51989 --pin <code>`). Demande reçue, code donné par le compagnon, appareil appairé puis retiré en 1,8 s. Le QR code produit est lu par OpenCV et ZXing à 320 et 192 px avec flou, par ZXing à 128 px.
+- `outils/moteur-essai.ps1` : moteur d'essai pour le développement. C'est une copie de Sunshine dans `%LOCALAPPDATA%\AccioPC-dev\moteur`, port 51989, identifiants aléatoires, sans droits d'administrateur. `-Arreter`, `-Supprimer`.
+  - Il s'annonce sur le réseau local (mDNS) : un iPhone voisin peut le voir. L'arrêter après chaque essai.
+  - Premier lancement : le pare-feu de Windows pose une question, « Annuler » suffit (essais en boucle locale).
+  - Client d'essai : une copie de Moonlight portable sans identité dans `%LOCALAPPDATA%\AccioPC-dev\moonlight`. Lancer `Moonlight.exe` depuis son dossier (sinon il crée une autre identité) ; en mode `pair`, sa fenêtre reste ouverte, la fermer à la fin.
 
 ## Règles
 
