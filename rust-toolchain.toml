@@ -1,0 +1,5 @@
+# Même version partout (ce PC et GitHub Actions) : compilation reproductible
+[toolchain]
+channel = "1.91.1"
+components = ["clippy", "rustfmt"]
+targets = ["x86_64-pc-windows-msvc"]
