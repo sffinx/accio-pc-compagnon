@@ -7,8 +7,12 @@
 //!   `HKLM\SOFTWARE\Accio PC\EcranVirtuel\VDDPATH` (écriture réservée au système et aux
 //!   administrateurs ; le pilote, qui tourne sous LocalService, peut y écrire le nombre d'écrans).
 //! - Commandes : tube `\\.\pipe\AccioPCEcranVirtuel`, ouvert au système et aux administrateurs
-//!   seulement, jamais par le réseau. `SETDISPLAYCOUNT n` écrit le nombre d'écrans et recharge le
-//!   pilote.
+//!   seulement, jamais par le réseau. `RELOAD_DRIVER` relit les réglages.
+//! - Afficher, masquer : le pilote affiche toujours au moins un écran (il remplace 0 par 1). Hors
+//!   session, le périphérique est donc **désactivé** ; afficher l'active, puis impose le mode de
+//!   l'appareil (Windows garde sinon la définition qu'il avait retenue pour cet écran). Imposer le
+//!   mode se fait dans la session ouverte : le moteur lance ces commandes dans la session, comme
+//!   ses commandes de préparation, et non le service en session 0.
 
 use std::fmt::Write as _;
 use std::path::Path;
@@ -41,10 +45,22 @@ use windows::Win32::System::Registry::{
 };
 use windows::core::{BOOL, PCWSTR, w};
 
+use std::time::{Duration, Instant};
+use windows::Win32::Devices::DeviceAndDriverInstallation::{
+    CM_DISABLE_UI_NOT_OK, CM_Disable_DevNode, CM_Enable_DevNode, CR_SUCCESS,
+};
+use windows::Win32::Graphics::Gdi::{
+    CDS_UPDATEREGISTRY, ChangeDisplaySettingsExW, DEVMODEW, DISP_CHANGE, DISP_CHANGE_SUCCESSFUL,
+    DISPLAY_DEVICE_ATTACHED_TO_DESKTOP, DISPLAY_DEVICEW, DM_DISPLAYFREQUENCY, DM_PELSHEIGHT,
+    DM_PELSWIDTH, EnumDisplayDevicesW,
+};
+use windows::Win32::System::Registry::RegDeleteKeyW;
+
 /// Identifiant matériel du périphérique (celui de l'INF)
 pub const ID_MATERIEL: &str = "Root\\AccioVDD";
 const TUBE: PCWSTR = w!("\\\\.\\pipe\\AccioPCEcranVirtuel");
 const CLE_REGISTRE: PCWSTR = w!("SOFTWARE\\Accio PC\\EcranVirtuel");
+const CLE_PARENTE: PCWSTR = w!("SOFTWARE\\Accio PC");
 
 /// Dossier des réglages (ACL protégée : système et administrateurs, LocalService en écriture
 /// pour le pilote) et sa déclaration dans le registre
@@ -121,11 +137,203 @@ pub fn nettoyer(dossier: &Path) -> Result<(), String> {
             windows::core::Error::from_hresult(r.to_hresult())
         ));
     }
+    // La clé « Accio PC » part aussi si elle est vide (Windows refuse sinon : elle reste)
+    // SAFETY: chemin constant.
+    let _ = unsafe { RegDeleteKeyW(HKEY_LOCAL_MACHINE, CLE_PARENTE) };
     match std::fs::remove_dir_all(dossier) {
-        Ok(()) => Ok(()),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
-        Err(e) => Err(format!("{} : {e}", dossier.display())),
+        Ok(()) => {}
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => return Err(format!("{} : {e}", dossier.display())),
     }
+    // Idem pour le dossier « Accio PC » de ProgramData : supprimé seulement s'il est vide
+    if let Some(parent) = dossier.parent() {
+        let _ = std::fs::remove_dir(parent);
+    }
+    Ok(())
+}
+
+/// Active ou désactive chaque périphérique `Root\AccioVDD` (désactivé : aucun écran virtuel)
+pub fn activer(actif: bool) -> Result<usize, String> {
+    let noeuds = noeuds()?;
+    for &noeud in &noeuds {
+        // SAFETY: nœud de périphérique valide, lu à l'instant.
+        let r = unsafe {
+            if actif {
+                CM_Enable_DevNode(noeud, 0)
+            } else {
+                CM_Disable_DevNode(noeud, CM_DISABLE_UI_NOT_OK)
+            }
+        };
+        if r != CR_SUCCESS {
+            let action = if actif {
+                "activation"
+            } else {
+                "désactivation"
+            };
+            return Err(format!("{action} du périphérique : code {}", r.0));
+        }
+    }
+    Ok(noeuds.len())
+}
+
+/// Affiche l'écran virtuel à ce mode : réglages, activation (ou rechargement s'il l'était déjà),
+/// puis mode imposé dès que Windows a branché l'écran (5 s au plus)
+pub fn afficher(
+    dossier: &Path,
+    largeur: u32,
+    hauteur: u32,
+    frequence: u32,
+) -> Result<String, String> {
+    ecrire_reglages(dossier, 1, largeur, hauteur, frequence)?;
+    if ecran_branche().is_some() {
+        commande("RELOAD_DRIVER")?;
+    } else if activer(true)? == 0 {
+        return Err("pilote d'écran virtuel non installé".into());
+    }
+    let debut = Instant::now();
+    let nom = loop {
+        if let Some(nom) = ecran_branche() {
+            break nom;
+        }
+        if debut.elapsed() > Duration::from_secs(5) {
+            return Err("l'écran virtuel n'est pas apparu en 5 s".into());
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    };
+    let mut mode = DEVMODEW {
+        dmSize: size_of::<DEVMODEW>() as u16,
+        dmFields: DM_PELSWIDTH | DM_PELSHEIGHT | DM_DISPLAYFREQUENCY,
+        dmPelsWidth: largeur,
+        dmPelsHeight: hauteur,
+        dmDisplayFrequency: frequence,
+        ..Default::default()
+    };
+    let nom_w = large(&nom);
+    // Juste après le branchement, Windows peut encore régler l'écran : quelques essais
+    let mut dernier = DISP_CHANGE(0);
+    for _ in 0..20 {
+        // SAFETY: nom de l'écran terminé par un zéro ; mode à la bonne taille.
+        dernier = unsafe {
+            ChangeDisplaySettingsExW(
+                PCWSTR(nom_w.as_ptr()),
+                Some(&raw mut mode),
+                None,
+                CDS_UPDATEREGISTRY,
+                None,
+            )
+        };
+        if dernier == DISP_CHANGE_SUCCESSFUL {
+            return Ok(nom);
+        }
+        std::thread::sleep(Duration::from_millis(150));
+    }
+    Err(format!(
+        "mode {largeur} × {hauteur} à {frequence} Hz refusé par Windows (code {})",
+        dernier.0
+    ))
+}
+
+/// Nom système (`\\.\DISPLAYn`) de l'écran virtuel s'il est branché au bureau
+fn ecran_branche() -> Option<String> {
+    let texte = |t: &[u16]| {
+        String::from_utf16_lossy(&t[..t.iter().position(|&c| c == 0).unwrap_or(t.len())])
+    };
+    for i in 0.. {
+        let mut dd = DISPLAY_DEVICEW {
+            cb: size_of::<DISPLAY_DEVICEW>() as u32,
+            ..Default::default()
+        };
+        // SAFETY: structure à la taille annoncée, remplie par le système.
+        if !unsafe { EnumDisplayDevicesW(PCWSTR::null(), i, &mut dd, 0) }.as_bool() {
+            return None;
+        }
+        // Windows donne à l'adaptateur d'un écran IddCx l'identifiant matériel de son pilote
+        // (constaté : `Root\SudoMaker\SudoVDA`, `Root\Parsec\VDA`) : stable, indépendant de la langue
+        if (dd.StateFlags & DISPLAY_DEVICE_ATTACHED_TO_DESKTOP).0 != 0
+            && texte(&dd.DeviceID).eq_ignore_ascii_case(ID_MATERIEL)
+        {
+            return Some(texte(&dd.DeviceName));
+        }
+    }
+    None
+}
+
+/// Adaptateurs et écrans tels que Windows les rapporte (diagnostic) : nom, description,
+/// identifiant, branché ou non
+pub fn lister() -> Vec<String> {
+    let texte = |t: &[u16]| {
+        String::from_utf16_lossy(&t[..t.iter().position(|&c| c == 0).unwrap_or(t.len())])
+    };
+    let mut lignes = Vec::new();
+    for i in 0.. {
+        let mut a = DISPLAY_DEVICEW {
+            cb: size_of::<DISPLAY_DEVICEW>() as u32,
+            ..Default::default()
+        };
+        // SAFETY: structure à la taille annoncée, remplie par le système.
+        if !unsafe { EnumDisplayDevicesW(PCWSTR::null(), i, &mut a, 0) }.as_bool() {
+            break;
+        }
+        let branche = (a.StateFlags & DISPLAY_DEVICE_ATTACHED_TO_DESKTOP).0 != 0;
+        lignes.push(format!(
+            "{} | {} | {} | {}",
+            texte(&a.DeviceName),
+            texte(&a.DeviceString),
+            texte(&a.DeviceID),
+            if branche { "branché" } else { "non branché" }
+        ));
+        let nom = a.DeviceName;
+        for j in 0.. {
+            let mut m = DISPLAY_DEVICEW {
+                cb: size_of::<DISPLAY_DEVICEW>() as u32,
+                ..Default::default()
+            };
+            // SAFETY: nom d'adaptateur terminé par un zéro (tableau de Windows), structure locale.
+            if !unsafe { EnumDisplayDevicesW(PCWSTR(nom.as_ptr()), j, &mut m, 0) }.as_bool() {
+                break;
+            }
+            lignes.push(format!(
+                "    écran : {} | {}",
+                texte(&m.DeviceString),
+                texte(&m.DeviceID)
+            ));
+        }
+    }
+    lignes
+}
+
+/// Nœuds (DEVINST) des périphériques `Root\AccioVDD` présents
+fn noeuds() -> Result<Vec<u32>, String> {
+    // SAFETY: liste des périphériques présents de la classe Affichage.
+    let liste = Liste(
+        unsafe {
+            SetupDiGetClassDevsW(
+                Some(&GUID_DEVCLASS_DISPLAY),
+                PCWSTR::null(),
+                None,
+                DIGCF_PRESENT,
+            )
+        }
+        .map_err(|e| e.to_string())?,
+    );
+    let mut trouves = Vec::new();
+    for i in 0.. {
+        let mut info = SP_DEVINFO_DATA {
+            cbSize: size_of::<SP_DEVINFO_DATA>() as u32,
+            ..Default::default()
+        };
+        // SAFETY: index lu jusqu'à l'échec (fin de liste).
+        if unsafe { SetupDiEnumDeviceInfo(liste.0, i, &mut info) }.is_err() {
+            break;
+        }
+        if identifiants(liste.0, &info)
+            .iter()
+            .any(|id| id.eq_ignore_ascii_case(ID_MATERIEL))
+        {
+            trouves.push(info.DevInst);
+        }
+    }
+    Ok(trouves)
 }
 
 /// Crée le périphérique racine et y installe le pilote de `inf`. Vrai : redémarrage demandé

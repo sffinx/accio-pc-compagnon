@@ -148,8 +148,10 @@ fn essai_ecran(args: &[String]) -> Result<(), String> {
             ecran_virtuel::preparer(&dossier)?;
             ecran_virtuel::ecrire_reglages(&dossier, 0, 1920, 1080, 60)?;
             let redemarrer = ecran_virtuel::installer(&inf)?;
+            // Hors session, aucun écran virtuel : le pilote en affiche toujours au moins un
+            ecran_virtuel::activer(false)?;
             println!(
-                "Pilote installé{}",
+                "Pilote installé et désactivé{}",
                 if redemarrer {
                     " (Windows demande un redémarrage)"
                 } else {
@@ -159,12 +161,20 @@ fn essai_ecran(args: &[String]) -> Result<(), String> {
             Ok(())
         }
         Some("afficher") => {
-            ecran_virtuel::ecrire_reglages(&dossier, 1, nombre(1)?, nombre(2)?, nombre(3)?)?;
-            ecran_virtuel::commande("RELOAD_DRIVER")
+            let nom = ecran_virtuel::afficher(&dossier, nombre(1)?, nombre(2)?, nombre(3)?)?;
+            println!("Écran virtuel affiché : {nom}");
+            Ok(())
+        }
+        Some("lister") => {
+            for ligne in ecran_virtuel::lister() {
+                println!("{ligne}");
+            }
+            Ok(())
         }
         Some("masquer") => {
-            ecran_virtuel::ecrire_reglages(&dossier, 0, 1920, 1080, 60)?;
-            ecran_virtuel::commande("RELOAD_DRIVER")
+            let n = ecran_virtuel::activer(false)?;
+            println!("Écran virtuel masqué ({n} périphérique désactivé)");
+            Ok(())
         }
         Some("retirer") => {
             let n = ecran_virtuel::retirer()?;
