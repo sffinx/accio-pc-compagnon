@@ -52,7 +52,7 @@ use windows::Win32::Devices::DeviceAndDriverInstallation::{
 use windows::Win32::Graphics::Gdi::{
     CDS_UPDATEREGISTRY, ChangeDisplaySettingsExW, DEVMODEW, DISP_CHANGE, DISP_CHANGE_SUCCESSFUL,
     DISPLAY_DEVICE_ATTACHED_TO_DESKTOP, DISPLAY_DEVICEW, DM_DISPLAYFREQUENCY, DM_PELSHEIGHT,
-    DM_PELSWIDTH, EnumDisplayDevicesW,
+    DM_PELSWIDTH, ENUM_CURRENT_SETTINGS, EnumDisplayDevicesW, EnumDisplaySettingsW,
 };
 use windows::Win32::System::Registry::RegDeleteKeyW;
 
@@ -223,7 +223,31 @@ pub fn afficher(
             )
         };
         if dernier == DISP_CHANGE_SUCCESSFUL {
-            return Ok(nom);
+            // Preuve : le mode que Windows applique vraiment à cet écran, relu à l'instant
+            let mut lu = DEVMODEW {
+                dmSize: size_of::<DEVMODEW>() as u16,
+                ..Default::default()
+            };
+            // SAFETY: nom terminé par un zéro ; structure à la taille annoncée.
+            let ok = unsafe {
+                EnumDisplaySettingsW(PCWSTR(nom_w.as_ptr()), ENUM_CURRENT_SETTINGS, &mut lu)
+            }
+            .as_bool();
+            if !ok {
+                return Err(format!("mode de {nom} illisible après réglage"));
+            }
+            if (lu.dmPelsWidth, lu.dmPelsHeight, lu.dmDisplayFrequency)
+                != (largeur, hauteur, frequence)
+            {
+                return Err(format!(
+                    "{nom} est en {} × {} à {} Hz au lieu de {largeur} × {hauteur} à {frequence} Hz",
+                    lu.dmPelsWidth, lu.dmPelsHeight, lu.dmDisplayFrequency
+                ));
+            }
+            return Ok(format!(
+                "{nom}, {} × {} à {} Hz",
+                lu.dmPelsWidth, lu.dmPelsHeight, lu.dmDisplayFrequency
+            ));
         }
         std::thread::sleep(Duration::from_millis(150));
     }
