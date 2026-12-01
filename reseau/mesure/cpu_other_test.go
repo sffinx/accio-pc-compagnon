@@ -1,6 +1,6 @@
 //go:build !windows
 
-package reseau
+package mesure
 
 import (
 	"syscall"

@@ -1,4 +1,4 @@
-package reseau
+package mesure
 
 import (
 	"time"

@@ -3,19 +3,31 @@
 //! - `accio-pc materiel [--json]` : le matériel utile au streaming.
 //! - `accio-pc essai-association [--retirer-ensuite]` : prototype de l'association par QR code,
 //!   avec le moteur d'essai d'`outils/moteur-essai.ps1` (développement seulement).
+//! - `accio-pc essai-service installer|retirer` : service d'essai qui lance le moteur d'essai
+//!   dans la session ouverte (droits d'administrateur).
+//! - `accio-pc essai-ecran installer <inf> | afficher <largeur> <hauteur> <hz> | masquer | retirer` :
+//!   écran virtuel d'Accio PC (droits d'administrateur).
+//! - `accio-pc service --nom <nom> --moteur <dossier> --journal <fichier>` : lancé par Windows.
+//! - `accio-pc arreter-moteur <pid>` : lancé par le service, arrête le moteur proprement.
 //!
 //! Le reste suit les étapes du document de conception (voir `AGENTS.md`).
 
 mod association;
+#[cfg(windows)]
+mod ecran_virtuel;
 mod materiel;
 mod moteur;
+#[cfg(windows)]
+mod service;
 
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::time::{Duration, Instant};
 
-const USAGE: &str =
-    "Usage : accio-pc materiel [--json] | accio-pc essai-association [--retirer-ensuite]";
+const USAGE: &str = "Usage : accio-pc materiel [--json]
+       accio-pc essai-association [--retirer-ensuite]
+       accio-pc essai-service installer|retirer
+       accio-pc essai-ecran installer <inf> | afficher <largeur> <hauteur> <hz> | masquer | retirer";
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -30,6 +42,30 @@ fn main() -> ExitCode {
                 }
             }
         }
+        #[cfg(windows)]
+        Some("service") => {
+            let valeur = |cle: &str| {
+                args.iter()
+                    .position(|a| a == cle)
+                    .and_then(|i| args.get(i + 1))
+                    .map(PathBuf::from)
+            };
+            match (valeur("--nom"), valeur("--moteur"), valeur("--journal")) {
+                (Some(nom), Some(moteur), Some(journal)) => {
+                    resultat(service::executer(&nom.to_string_lossy(), &moteur, &journal))
+                }
+                _ => resultat(Err("paramètres du service incomplets".into())),
+            }
+        }
+        #[cfg(windows)]
+        Some("arreter-moteur") => match args.get(1).and_then(|p| p.parse::<u32>().ok()) {
+            Some(pid) => resultat(service::envoyer_ctrl_c(pid)),
+            None => resultat(Err("numéro de processus attendu".into())),
+        },
+        #[cfg(windows)]
+        Some("essai-service") => resultat(essai_service(args.get(1).map(String::as_str))),
+        #[cfg(windows)]
+        Some("essai-ecran") => resultat(essai_ecran(&args[1..])),
         Some("--version" | "-V") => {
             println!("accio-pc {}", env!("CARGO_PKG_VERSION"));
             ExitCode::SUCCESS
@@ -38,6 +74,108 @@ fn main() -> ExitCode {
             eprintln!("{USAGE}");
             ExitCode::from(2)
         }
+    }
+}
+
+fn resultat(r: Result<(), String>) -> ExitCode {
+    match r {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(e) => {
+            eprintln!("{e}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+fn dossier_dev() -> Result<PathBuf, String> {
+    std::env::var_os("LOCALAPPDATA")
+        .map(|d| Path::new(&d).join("AccioPC-dev"))
+        .ok_or_else(|| "LOCALAPPDATA absent".into())
+}
+
+/// Service d'essai : lance le moteur d'essai (`outils/moteur-essai.ps1 -Preparer`)
+#[cfg(windows)]
+fn essai_service(action: Option<&str>) -> Result<(), String> {
+    const NOM: &str = "AccioPCEssai";
+    let journal = std::env::var_os("ProgramData")
+        .map(|d| Path::new(&d).join("AccioPC-essai").join("service.log"))
+        .ok_or("ProgramData absent")?;
+    match action {
+        Some("installer") => {
+            let moteur = dossier_dev()?.join("moteur");
+            if !moteur.join("sunshine.exe").exists() {
+                return Err(format!(
+                    "moteur d'essai absent de {} (outils/moteur-essai.ps1 -Preparer)",
+                    moteur.display()
+                ));
+            }
+            if let Some(d) = journal.parent() {
+                std::fs::create_dir_all(d).map_err(|e| format!("{} : {e}", d.display()))?;
+            }
+            service::installer(NOM, "Accio PC (essai)", &moteur, &journal)?;
+            println!(
+                "Service {NOM} installé et démarré. Journal : {}",
+                journal.display()
+            );
+            Ok(())
+        }
+        Some("retirer") => {
+            service::retirer(NOM)?;
+            println!("Service {NOM} arrêté et supprimé.");
+            Ok(())
+        }
+        _ => Err("essai-service installer|retirer".into()),
+    }
+}
+
+/// Écran virtuel : installation, affichage à une définition donnée, masquage, retrait
+#[cfg(windows)]
+fn essai_ecran(args: &[String]) -> Result<(), String> {
+    let dossier = std::env::var_os("ProgramData")
+        .map(|d| Path::new(&d).join("Accio PC").join("EcranVirtuel"))
+        .ok_or("ProgramData absent")?;
+    let nombre = |i: usize| {
+        args.get(i)
+            .and_then(|v| v.parse::<u32>().ok())
+            .ok_or_else(|| format!("nombre attendu en position {i}"))
+    };
+    match args.first().map(String::as_str) {
+        Some("installer") => {
+            let inf = args
+                .get(1)
+                .map(PathBuf::from)
+                .ok_or("chemin de l'INF attendu")?;
+            ecran_virtuel::preparer(&dossier)?;
+            ecran_virtuel::ecrire_reglages(&dossier, 0, 1920, 1080, 60)?;
+            let redemarrer = ecran_virtuel::installer(&inf)?;
+            println!(
+                "Pilote installé{}",
+                if redemarrer {
+                    " (Windows demande un redémarrage)"
+                } else {
+                    ""
+                }
+            );
+            Ok(())
+        }
+        Some("afficher") => {
+            ecran_virtuel::ecrire_reglages(&dossier, 1, nombre(1)?, nombre(2)?, nombre(3)?)?;
+            ecran_virtuel::commande("RELOAD_DRIVER")
+        }
+        Some("masquer") => {
+            ecran_virtuel::ecrire_reglages(&dossier, 0, 1920, 1080, 60)?;
+            ecran_virtuel::commande("RELOAD_DRIVER")
+        }
+        Some("retirer") => {
+            let n = ecran_virtuel::retirer()?;
+            ecran_virtuel::nettoyer(&dossier)?;
+            println!("Périphériques retirés : {n}");
+            Ok(())
+        }
+        _ => Err(
+            "essai-ecran installer <inf> | afficher <largeur> <hauteur> <hz> | masquer | retirer"
+                .into(),
+        ),
     }
 }
 
@@ -73,9 +211,7 @@ struct MoteurEssai {
 }
 
 fn essai_association(retirer_ensuite: bool) -> Result<(), String> {
-    let dossier = std::env::var_os("LOCALAPPDATA")
-        .map(|d| Path::new(&d).join("AccioPC-dev"))
-        .ok_or("LOCALAPPDATA absent")?;
+    let dossier = dossier_dev()?;
     let infos = dossier.join("moteur").join("accio-essai.json");
     let texte = std::fs::read_to_string(&infos).map_err(|e| {
         format!(
@@ -107,7 +243,16 @@ fn essai_association(retirer_ensuite: bool) -> Result<(), String> {
     let fin = Instant::now() + Duration::from_secs(5 * 60);
     while Instant::now() < fin {
         let demandes = moteur.demandes_appairage()?;
-        if let Some(d) = association::choisir_demande(&demandes, assoc.jeton(), true) {
+        // Moonlight n'envoie pas le jeton (son nom d'appareil est toujours « roth ») : l'essai
+        // accepte aussi une demande venue de ce PC. Le produit n'accepte que le jeton.
+        let demande = association::choisir_demande(&demandes, assoc.jeton()).or_else(|| {
+            demandes.iter().find(|d| {
+                d.address
+                    .parse::<std::net::IpAddr>()
+                    .is_ok_and(|a| a.is_loopback())
+            })
+        });
+        if let Some(d) = demande {
             println!("Demande reçue de {} (nom « {} »)", d.address, d.name);
             if !moteur.appairer(&d.id, assoc.code(), "Essai d'association")? {
                 return Err("le moteur a refusé le code".into());

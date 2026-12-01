@@ -1,0 +1,46 @@
+# Pilote d'écran virtuel d'Accio PC
+
+Pilote IddCx en mode utilisateur (UMDF 2.25) : un écran qui n'existe pas, à la définition et à la fréquence de l'appareil connecté. Le moteur de streaming filme cet écran.
+
+## Origine
+
+- [Virtual Display Driver](https://github.com/VirtualDrivers/Virtual-Display-Driver), licence MIT (`LICENSE-amont`).
+- Commit `d724496` du 2026-06-22 (dernier de `master`, après la version 25.7.23).
+- Fichiers repris : dossier `Virtual Display Driver (HDR)/MttVDD/` et `Common/Include/AdapterOption.h`.
+
+## Modifications
+
+Chacune est marquée `Accio PC` dans le code.
+
+| Quoi | Pourquoi |
+|---|---|
+| Tube de commande `\\.\pipe\AccioPCEcranVirtuel`, ouvert au système et aux administrateurs seulement (`D:P(A;;GA;;;SY)(A;;GA;;;BA)`), connexions par le réseau refusées (`PIPE_REJECT_REMOTE_CLIENTS`) | L'original l'ouvre à tout le monde (`D:(A;;GA;;;WD)`), réseau compris : n'importe quel programme pouvait ajouter des écrans, changer de carte graphique ou remplir le disque de journaux |
+| Tampon des commandes mis à zéro ; `SETGPU` sans nom refusé | Un paramètre absent lisait la pile ; `SETGPU` sans nom faisait planter l'hôte du pilote (`substr` hors limites) |
+| Registre `HKLM\SOFTWARE\Accio PC\EcranVirtuel`, dossier par défaut `C:\ProgramData\Accio PC\EcranVirtuel` | Propres à Accio PC : pas de conflit avec un Virtual Display Driver installé à côté |
+| Identifiant matériel `Root\AccioVDD`, DLL `AccioVDD.dll`, service UMDF `AccioVDD`, groupe `AccioVDDGroup` | Même raison |
+| Nom de l'écran « Accio PC » (EDID, descripteur 0xFC, somme de contrôle recalculée), fabricant et nom du point de sortie « Accio PC » | Ce que Windows affiche dans ses réglages d'affichage |
+| INF en UTF-16 LE, service `WUDFRd` déclaré par `Include=WUDFRD.inf` / `Needs=WUDFRD.NT.Services` | InfVerif refuse l'UTF-8 dès qu'il y a un accent, et signalait le service déclaré à la main (avertissement 2084) |
+| Copie de `vdd_settings.xml` après compilation retirée, chemins d'inclusion de l'original retirés | Le compagnon écrit lui-même les réglages ; ces chemins n'existent pas ici |
+
+## Compiler
+
+Prérequis : Visual Studio 2022, WDK 10.0.26100 et son composant Visual Studio (`Component.Microsoft.Windows.DriverKit`), bibliothèques Spectre (`Microsoft.VisualStudio.Component.VC.Runtimes.x86.x64.Spectre`).
+
+MSBuild **64 bits** obligatoire : le WDK 10.0.26100 ne fournit InfVerif qu'en 64 bits, et MSBuild 32 bits échoue sur `x86\InfVerif.dll`.
+
+```
+"C:\Program Files\Microsoft Visual Studio\2022\Community\MSBuild\Current\Bin\amd64\MSBuild.exe" AccioVDD.vcxproj /t:Rebuild /p:Configuration=Release /p:Platform=x64 /p:WindowsTargetPlatformVersion=10.0.26100.0 /p:SignMode=Off
+```
+
+Résultat : `x64\Release\AccioVDD\` (`AccioVDD.dll`, `AccioVDD.inf`, `acciovdd.cat`). Aucun avertissement.
+
+## Signer
+
+- Publication : SignPath Foundation signe la DLL et le catalogue compilés par GitHub Actions. Aucun certificat racine n'est ajouté chez l'utilisateur.
+- Essais sur le PC de développement : certificat de développement d'un jour, ajouté aux magasins Root et TrustedPublisher de la machine le temps de l'essai, puis retiré.
+
+## Reprendre une nouvelle version de l'original
+
+1. Comparer le commit `d724496` à la nouvelle version, pour les fichiers repris seulement.
+2. Reporter les changements utiles, en gardant chaque modification du tableau ci-dessus.
+3. Recompiler sans avertissement, réessayer (affichage, masquage, tube refusé sans droits), mettre à jour le commit cité ici.

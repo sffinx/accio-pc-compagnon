@@ -3,6 +3,7 @@
 # d'administrateur, aucun service, rien de partagé avec un Sunshine déjà installé.
 #
 #   pwsh -File outils/moteur-essai.ps1              prépare (première fois) et démarre
+#   pwsh -File outils/moteur-essai.ps1 -Preparer    prépare seulement (le service d'essai le lancera)
 #   pwsh -File outils/moteur-essai.ps1 -Arreter     arrête
 #   pwsh -File outils/moteur-essai.ps1 -Supprimer   arrête et supprime la copie
 #
@@ -11,6 +12,7 @@
 
 [CmdletBinding()]
 param(
+    [switch] $Preparer,
     [switch] $Arreter,
     [switch] $Supprimer,
     [string] $Source = 'C:\Program Files\Sunshine',
@@ -72,6 +74,8 @@ min_log_level = info
         ConvertTo-Json | Set-Content -Path $infos -Encoding utf8
     Write-Output "Moteur d'essai préparé : $dossier (port $Port)"
 }
+
+if ($Preparer) { return }
 
 $enMarche = Get-CimInstance Win32_Process -Filter "Name = 'sunshine.exe'" | Where-Object { $_.ExecutablePath -eq $exe }
 if ($enMarche) {

@@ -88,28 +88,12 @@ impl Association {
     }
 }
 
-/// Demande à accepter : celle qui porte le jeton. `essai_local` accepte aussi une demande venue
-/// de ce PC, pour les essais avec un client Moonlight qui n'envoie pas de jeton.
+/// Demande à accepter : seulement celle qui porte le jeton du QR code
 pub fn choisir_demande<'a>(
     demandes: &'a [DemandeAppairage],
     jeton: &str,
-    essai_local: bool,
 ) -> Option<&'a DemandeAppairage> {
-    demandes.iter().find(|d| d.name == jeton).or_else(|| {
-        if essai_local {
-            demandes.iter().find(|d| est_boucle_locale(&d.address))
-        } else {
-            None
-        }
-    })
-}
-
-fn est_boucle_locale(adresse: &str) -> bool {
-    match adresse.parse::<IpAddr>() {
-        Ok(IpAddr::V4(a)) => a.is_loopback(),
-        Ok(IpAddr::V6(a)) => a.is_loopback() || a.to_ipv4_mapped().is_some_and(|m| m.is_loopback()),
-        Err(_) => false,
-    }
+    demandes.iter().find(|d| d.name == jeton)
 }
 
 /// Adresse IPv4 par laquelle ce PC sort sur son réseau. Aucun paquet n'est envoyé : relier un
@@ -283,23 +267,16 @@ mod tests {
 
     #[test]
     fn seule_la_demande_au_jeton_est_choisie() {
-        let d = |name: &str, address: &str| DemandeAppairage {
+        let d = |name: &str| DemandeAppairage {
             id: "0".repeat(32),
             name: name.into(),
-            address: address.into(),
+            address: "192.168.1.30".into(),
         };
-        let demandes = [
-            d("roth", "192.168.1.30"),
-            d("ABCDEFGHIJKLMNOP", "192.168.1.31"),
-        ];
+        let demandes = [d("roth"), d("ABCDEFGHIJKLMNOP")];
         assert_eq!(
-            choisir_demande(&demandes, "ABCDEFGHIJKLMNOP", false).map(|x| x.address.as_str()),
-            Some("192.168.1.31")
+            choisir_demande(&demandes, "ABCDEFGHIJKLMNOP").map(|x| x.name.as_str()),
+            Some("ABCDEFGHIJKLMNOP")
         );
-        assert!(choisir_demande(&demandes, "QRSTUVWXYZ234567", false).is_none());
-        // En essai, une demande de ce PC passe ; une demande d'ailleurs, jamais
-        let locales = [d("roth", "127.0.0.1")];
-        assert!(choisir_demande(&locales, "QRSTUVWXYZ234567", true).is_some());
-        assert!(choisir_demande(&demandes, "QRSTUVWXYZ234567", true).is_none());
+        assert!(choisir_demande(&demandes, "QRSTUVWXYZ234567").is_none());
     }
 }

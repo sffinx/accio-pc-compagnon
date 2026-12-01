@@ -1,3 +1,5 @@
 * text=auto eol=lf
 *.png binary
 *.ico binary
+# INF de pilote : UTF-16 LE dans le dossier de travail (exigé par InfVerif), UTF-8 dans Git
+*.inf text working-tree-encoding=UTF-16LE-BOM eol=crlf

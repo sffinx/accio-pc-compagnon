@@ -1,4 +1,4 @@
-module accio-pc/reseau
+module accio-pc/reseau/mesure
 
 go 1.27.4
 

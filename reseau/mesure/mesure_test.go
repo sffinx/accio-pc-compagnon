@@ -1,4 +1,4 @@
-package reseau
+package mesure
 
 // Coût du relais UDP par Tailscale intégré (tsnet), au débit d'une session.
 //

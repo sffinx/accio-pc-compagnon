@@ -1,3 +1,6 @@
 /target/
-/reseau/sortie/
+/reseau/*/sortie/
+/pilote/*/x64/
+/pilote/*/ARM64/
+*.vcxproj.user
 *.pdb
