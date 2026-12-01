@@ -183,8 +183,9 @@ pub fn afficher(
     largeur: u32,
     hauteur: u32,
     frequence: u32,
+    journal: bool,
 ) -> Result<String, String> {
-    ecrire_reglages(dossier, 1, largeur, hauteur, frequence)?;
+    ecrire_reglages(dossier, 1, largeur, hauteur, frequence, journal)?;
     if ecran_branche().is_some() {
         commande("RELOAD_DRIVER")?;
     } else if activer(true)? == 0 {
@@ -467,13 +468,16 @@ pub fn retirer() -> Result<usize, String> {
 }
 
 /// Écrit les réglages du pilote : un mode unique (celui de l'appareil), `ecrans` écrans.
-/// Écriture dans un fichier temporaire puis renommage : jamais de fichier à moitié écrit.
+/// `journal` : journal détaillé du pilote dans `<dossier>\Logs`, lu au chargement du pilote
+/// (diagnostic seulement : il grossit vite). Écriture dans un fichier temporaire puis
+/// renommage : jamais de fichier à moitié écrit.
 pub fn ecrire_reglages(
     dossier: &Path,
     ecrans: u32,
     largeur: u32,
     hauteur: u32,
     frequence: u32,
+    journal: bool,
 ) -> Result<(), String> {
     let mut xml = String::from("<?xml version='1.0' encoding='utf-8'?>\n<vdd_settings>\n");
     let _ = write!(
@@ -489,8 +493,9 @@ pub fn ecrire_reglages(
         xml,
         "    <resolutions>\n        <resolution>\n            <width>{largeur}</width>\n            <height>{hauteur}</height>\n            <refresh_rate>{frequence}</refresh_rate>\n        </resolution>\n    </resolutions>\n"
     );
-    xml.push_str(
-        "    <options>\n        <CustomEdid>false</CustomEdid>\n        <PreventSpoof>false</PreventSpoof>\n        <EdidCeaOverride>false</EdidCeaOverride>\n        <HardwareCursor>true</HardwareCursor>\n        <SDR10bit>false</SDR10bit>\n        <HDRPlus>false</HDRPlus>\n        <logging>false</logging>\n        <debuglogging>false</debuglogging>\n    </options>\n</vdd_settings>\n",
+    let _ = write!(
+        xml,
+        "    <options>\n        <CustomEdid>false</CustomEdid>\n        <PreventSpoof>false</PreventSpoof>\n        <EdidCeaOverride>false</EdidCeaOverride>\n        <HardwareCursor>true</HardwareCursor>\n        <SDR10bit>false</SDR10bit>\n        <HDRPlus>false</HDRPlus>\n        <logging>{journal}</logging>\n        <debuglogging>{journal}</debuglogging>\n    </options>\n</vdd_settings>\n"
     );
     let fichier = dossier.join("vdd_settings.xml");
     let temporaire = dossier.join("vdd_settings.xml.tmp");
@@ -620,9 +625,10 @@ mod tests {
     fn reglages_un_seul_mode() {
         let dossier = std::env::temp_dir().join(format!("accio-vdd-{}", std::process::id()));
         std::fs::create_dir_all(&dossier).expect("dossier");
-        ecrire_reglages(&dossier, 1, 2796, 1290, 120).expect("écriture");
+        ecrire_reglages(&dossier, 1, 2796, 1290, 120, false).expect("écriture");
         let xml = std::fs::read_to_string(dossier.join("vdd_settings.xml")).expect("lecture");
         assert!(xml.contains("<count>1</count>"));
+        assert!(xml.contains("<logging>false</logging>"));
         assert!(xml.contains("<width>2796</width>") && xml.contains("<height>1290</height>"));
         assert_eq!(xml.matches("<resolution>").count(), 1);
         assert!(!dossier.join("vdd_settings.xml.tmp").exists());

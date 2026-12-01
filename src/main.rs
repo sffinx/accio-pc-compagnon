@@ -27,7 +27,7 @@ use std::time::{Duration, Instant};
 const USAGE: &str = "Usage : accio-pc materiel [--json]
        accio-pc essai-association [--retirer-ensuite]
        accio-pc essai-service installer|retirer
-       accio-pc essai-ecran installer <inf> | afficher <largeur> <hauteur> <hz> | masquer | retirer";
+       accio-pc essai-ecran installer <inf> | afficher <largeur> <hauteur> <hz> [--journal] | masquer | lister | retirer";
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -146,7 +146,7 @@ fn essai_ecran(args: &[String]) -> Result<(), String> {
                 .map(PathBuf::from)
                 .ok_or("chemin de l'INF attendu")?;
             ecran_virtuel::preparer(&dossier)?;
-            ecran_virtuel::ecrire_reglages(&dossier, 0, 1920, 1080, 60)?;
+            ecran_virtuel::ecrire_reglages(&dossier, 0, 1920, 1080, 60, false)?;
             let redemarrer = ecran_virtuel::installer(&inf)?;
             // Hors session, aucun écran virtuel : le pilote en affiche toujours au moins un
             ecran_virtuel::activer(false)?;
@@ -161,7 +161,9 @@ fn essai_ecran(args: &[String]) -> Result<(), String> {
             Ok(())
         }
         Some("afficher") => {
-            let nom = ecran_virtuel::afficher(&dossier, nombre(1)?, nombre(2)?, nombre(3)?)?;
+            let journal = args.iter().any(|a| a == "--journal");
+            let nom =
+                ecran_virtuel::afficher(&dossier, nombre(1)?, nombre(2)?, nombre(3)?, journal)?;
             println!("Écran virtuel affiché : {nom}");
             Ok(())
         }
