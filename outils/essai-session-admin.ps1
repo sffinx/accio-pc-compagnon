@@ -40,7 +40,11 @@ $moteur = Join-Path $env:LOCALAPPDATA 'AccioPC-dev\moteur'
 $sunshine = Join-Path $moteur 'sunshine.exe'
 $conf = Join-Path $moteur 'config\sunshine.conf'
 $journalMoteur = Join-Path $moteur 'config\sunshine.log'
-$moonlightExe = Join-Path $Moonlight 'Moonlight.exe'
+# Copie neuve de Moonlight portable, sans configuration ni identité, refaite à chaque essai et
+# supprimée à la fin : l'original n'est jamais touché, et aucun hôte d'un essai précédent ne s'y
+# mêle (le 2026-12-02, un ancien « Accio PC (essai) » gardé par l'original bloquait l'appairage)
+$moonlightEssai = Join-Path $env:LOCALAPPDATA 'AccioPC-dev\moonlight'
+$moonlightExe = Join-Path $moonlightEssai 'Moonlight.exe'
 $journalSession = Join-Path $env:ProgramData 'Accio PC\EcranVirtuel\session.log'
 $racineService = Join-Path $env:ProgramData 'AccioPC-essai'
 $journalService = Join-Path $racineService 'service.log'
@@ -51,7 +55,7 @@ $hote = '127.0.0.1:51989'
 . (Join-Path $PSScriptRoot 'commun-essais.ps1')
 
 foreach ($requis in $exe, $pont, (Join-Path $paquet 'AccioVDD.dll'), (Join-Path $paquet 'AccioVDD.inf'), (Join-Path $paquet 'acciovdd.cat'),
-    $sunshine, $conf, (Join-Path $moteur 'accio-essai.json'), $moonlightExe, (Join-Path $Moonlight 'portable.dat')) {
+    $sunshine, $conf, (Join-Path $moteur 'accio-essai.json'), (Join-Path $Moonlight 'Moonlight.exe'), (Join-Path $Moonlight 'portable.dat')) {
     if (-not (Test-Path $requis)) { throw "Absent : $requis (voir l'en-tête de ce script)" }
 }
 New-Item -ItemType Directory -Force $sortieEssais | Out-Null
@@ -89,12 +93,39 @@ function Wait-Journal([string] $chemin, [int] $deja, [string] $motif, [int] $sec
 function Get-ProcessusChemin([string] $chemin) {
     @(Get-CimInstance Win32_Process -Filter "Name = '$(Split-Path $chemin -Leaf)'" | Where-Object { $_.ExecutablePath -eq $chemin })
 }
-function Start-Moonlight([string] $arguments) {
-    Start-Process -FilePath $moonlightExe -WorkingDirectory $Moonlight -PassThru -ArgumentList $arguments
+function Start-Moonlight([string] $arguments, [string] $etape) {
+    # Journal de Moonlight gardé à côté du rapport : sans lui, un flux qui ne démarre pas ne dit rien
+    Start-Process -FilePath $moonlightExe -WorkingDirectory $moonlightEssai -PassThru -ArgumentList $arguments `
+        -RedirectStandardOutput (Join-Path $sortieEssais "$nom-moonlight-$etape.txt") `
+        -RedirectStandardError (Join-Path $sortieEssais "$nom-moonlight-$etape-erreurs.txt")
 }
+# Résumé du journal de Moonlight : erreurs et étapes du flux
+function Get-ResumeMoonlight([string] $etape) {
+    $lignes = @(Get-LignesJournal (Join-Path $sortieEssais "$nom-moonlight-$etape.txt")) + @(Get-LignesJournal (Join-Path $sortieEssais "$nom-moonlight-$etape-erreurs.txt"))
+    $utiles = @($lignes | Select-String -Pattern 'Error|error|failed|Failed|Critical|Starting RTSP|Received first video|Launch response|status_code' -CaseSensitive | Select-Object -First 4 | ForEach-Object { $_.Line.Trim() })
+    "$($lignes.Count) lignes$(if ($utiles) { ' ; ' + ($utiles -join ' | ') })"
+}
+# Fin du flux comme un appareil qui quitte : l'appli est fermée par l'interface du moteur (la
+# commande de fin de session s'exécute), puis Moonlight s'arrête de lui-même. « Moonlight quit »
+# n'est pas utilisé : le 2026-12-02, il est resté sans fin sans fenêtre visible.
 function Stop-Flux($p) {
-    Start-Process -FilePath $moonlightExe -WorkingDirectory $Moonlight -WindowStyle Hidden -Wait -ArgumentList "quit $hote" | Out-Null
+    $r = Invoke-AccioPC $exe @('essai-moteur', 'fermer-appli') 20
     if (-not $p.WaitForExit(15000)) { Stop-Process -Id $p.Id -Force }
+    $r.Sortie
+}
+# Réglage du moteur d'essai : nos commandes au début et à la fin de chaque session, sans réglage
+# d'écran de sa part. Sans elles (`$Avec` faux), la config revient à celle d'origine, même après
+# un essai interrompu.
+function Set-CommandesSession([bool] $Avec) {
+    $lignes = @(Get-Content $conf | Where-Object { $_ -notmatch '^\s*(global_prep_cmd|dd_configuration_option|min_log_level)\s*=' })
+    # Journal détaillé pendant l'essai : le moteur y note la sortie d'écran qu'il choisit
+    $lignes += "min_log_level = $(if ($Avec) { 'debug' } else { 'info' })"
+    if ($Avec) {
+        $chemin = $exe.Replace('\', '\\')
+        $lignes += 'dd_configuration_option = disabled'
+        $lignes += 'global_prep_cmd = [{"do":"\"' + $chemin + '\" session-ecran debut","undo":"\"' + $chemin + '\" session-ecran fin","elevated":true}]'
+    }
+    [IO.File]::WriteAllText($conf, ($lignes -join "`r`n") + "`r`n", [Text.UTF8Encoding]::new($false))
 }
 function Get-CaptureMoteur([int] $deja) {
     @(Get-LignesJournal $journalMoteur | Select-Object -Skip $deja | Select-String 'Desktop resolution \[([^\]]+)\]' | ForEach-Object { $_.Matches[0].Groups[1].Value })
@@ -105,14 +136,25 @@ function Test-Session([string] $etiquette, [int] $largeur, [int] $hauteur, [int]
     $dejaSession = (Get-LignesJournal $journalSession).Count
     $dejaMoteur = (Get-LignesJournal $journalMoteur).Count
     $t = Get-Date
-    $flux = Start-Moonlight "stream $hote Desktop --resolution ${largeur}x$hauteur --fps $frequence --bitrate 5000 --display-mode windowed --quit-after --audio-on-host"
+    $etape = $etiquette.Replace(' ', '').ToLower()
+    $flux = Start-Moonlight "stream $hote Desktop --resolution ${largeur}x$hauteur --fps $frequence --bitrate 5000 --display-mode windowed --quit-after --audio-on-host" $etape
     $debut = Wait-Journal $journalSession $dejaSession 'Début de session' 45
     Write-Note ('{0} : {1} ({2:N1} s après le lancement de Moonlight)' -f $etiquette, ($(if ($debut.Vu) { $debut.Lignes -join ' ' } else { 'aucun début de session' })), ((Get-Date) - $t).TotalSeconds)
+    if (-not $debut.Vu) {
+        Write-Note "  Moonlight : $(Get-ResumeMoonlight $etape)"
+        if (-not $flux.HasExited) { Stop-Process -Id $flux.Id -Force }
+        throw "$etiquette : la session n'a pas commencé"
+    }
     $attendu = "$largeur × $hauteur à $frequence Hz en (0, 0)"
     $ecarts = 0
     $premierEcart = $null
+    # Sorties d'écran vues par DirectX, comme le moteur les voit pour capturer
+    $materiel = Invoke-AccioPC $exe @('materiel', '--json') 20
+    $sorties = try { ($materiel.Sortie | ConvertFrom-Json).ecrans | ForEach-Object { '{0} {1} × {2} à {3} Hz (carte {4})' -f $_.nom_systeme, $_.largeur, $_.hauteur, $_.frequence_hz, $_.carte } } catch { "illisibles : $($materiel.Sortie)" }
+    Write-Note "  Sorties DirectX branchées : $($sorties -join ' | ')"
     for ($i = 0; $i -lt $secondes; $i++) {
-        $d = Get-Disposition
+        # @() : une fonction qui rend une seule ligne la rend en texte, et [0] lirait son premier caractère
+        $d = @(Get-Disposition)
         if ($d.Count -ne 1 -or $d[0] -notlike "*$attendu") {
             $ecarts++
             if (-not $premierEcart) { $premierEcart = "à $i s : $($d -join ' | ')" }
@@ -122,13 +164,21 @@ function Test-Session([string] $etiquette, [int] $largeur, [int] $hauteur, [int]
     Write-Note "  Disposition pendant $secondes s : $(if ($ecarts -eq 0) { "écran virtuel seul, $attendu, à chaque relevé" } else { "$ecarts écart(s), premier $premierEcart" })"
     Write-Note "  Capture du moteur : $((Get-CaptureMoteur $dejaMoteur) -join ', ') ; Moonlight encore en flux : $(-not $flux.HasExited)"
     $t = Get-Date
-    Stop-Flux $flux
+    $arret = Stop-Flux $flux
     $fin = Wait-Journal $journalSession $dejaSession 'Fin de session' 30
     $revenue = Wait-Condition { ((Get-Disposition) -join ' | ') -eq ($avant -join ' | ') } 10
-    Write-Note ('  {0} ({1:N1} s) ; disposition d''avant revenue : {2}' -f ($(if ($fin.Vu) { $fin.Lignes -join ' ' } else { 'aucune fin de session' })), ((Get-Date) - $t).TotalSeconds, $revenue)
+    Write-Note ('  {0} : {1} ({2:N1} s) ; disposition d''avant revenue : {3}' -f $arret, ($(if ($fin.Vu) { $fin.Lignes -join ' ' } else { 'aucune fin de session' })), ((Get-Date) - $t).TotalSeconds, $revenue)
+    Write-Note "  Moonlight : $(Get-ResumeMoonlight $etape)"
 }
 
+Stop-EssaisFiges $Moonlight | ForEach-Object { Write-Note $_ }
+Stop-EssaisFiges $moonlightEssai | ForEach-Object { Write-Note $_ }
+if (Test-Path $moonlightEssai) { Remove-Item $moonlightEssai -Recurse -Force }
+New-Item -ItemType Directory $moonlightEssai | Out-Null
+Get-ChildItem $Moonlight | Where-Object { $_.Name -notin 'Moonlight Game Streaming Project', 'cache' -and $_.Name -notlike 'Moonlight-*.log' } |
+    Copy-Item -Destination $moonlightEssai -Recurse
 Remove-RestesEssai $exe $sortieEssais $nom | ForEach-Object { Write-Note $_ }
+Set-CommandesSession $false
 # Session d'un autre logiciel en cours : on attend qu'elle finisse, sinon on ne touche à rien
 if (-not (Wait-Condition { (Get-AutresVirtuels).Count -eq 0 } 300)) {
     Write-Note "Annulé : un autre écran virtuel est allumé ($((Get-AutresVirtuels) -join ' ; ')), une session d'un autre logiciel serait coupée."
@@ -140,18 +190,11 @@ Write-Note "Disposition d'avant : $($avant -join ' | ')"
 $debut = Get-Date
 $cert = $null
 $cer = Join-Path $sortieEssais "$nom.cer"
-$confAvant = $null
 try {
     $cert = New-SignatureDev $paquet $cer
     Write-Note 'Pilote signé (certificat de développement d''un jour)'
     Measure-Etape 'Installation du pilote' @('essai-ecran', 'installer', (Join-Path $paquet 'AccioVDD.inf'))
-
-    # Moteur d'essai : nos commandes au début et à la fin de chaque session, sans réglage
-    # d'écran de sa part
-    $confAvant = [IO.File]::ReadAllText($conf)
-    $chemin = $exe.Replace('\', '\\')
-    $commandes = 'global_prep_cmd = [{"do":"\"' + $chemin + '\" session-ecran debut","undo":"\"' + $chemin + '\" session-ecran fin","elevated":true}]'
-    [IO.File]::WriteAllText($conf, $confAvant.TrimEnd() + "`r`ndd_configuration_option = disabled`r`n$commandes`r`n", [Text.UTF8Encoding]::new($false))
+    Set-CommandesSession $true
     Measure-Etape 'Service d''essai' @('essai-service', 'installer')
     # Premier démarrage d'un moteur remis à zéro : certificats créés et encodeurs essayés,
     # environ 35 s le 2026-12-02
@@ -166,10 +209,11 @@ try {
     Wait-Condition { (Get-LignesJournal $sortieAssoc) -match "Code d'appairage : \d{4}" } 20 | Out-Null
     $code = [regex]::Match(((Get-LignesJournal $sortieAssoc) -join "`n"), "Code d'appairage : (\d{4})").Groups[1].Value
     if (-not $code) { throw 'Code d''appairage absent' }
-    $paire = Start-Moonlight "pair $hote --pin $code"
+    $paire = Start-Moonlight "pair $hote --pin $code" 'appairage'
     $fini = $assoc.WaitForExit(60000)
     Write-Note "Appairage de Moonlight : $(if ($fini -and ((Get-LignesJournal $sortieAssoc) -match 'Appairé')) { 'fait' } else { 'échec' })"
-    if (-not $paire.HasExited) { $paire.CloseMainWindow() | Out-Null; if (-not $paire.WaitForExit(5000)) { Stop-Process -Id $paire.Id -Force } }
+    # La fenêtre d'appairage de Moonlight reste ouverte : arrêtée et attendue avant le flux
+    if (-not $paire.WaitForExit(5000)) { Stop-Process -Id $paire.Id -Force; $paire.WaitForExit(5000) | Out-Null }
 
     Test-Session 'Session 1' 2796 1290 120 30
     Test-Session 'Session 2' 1920 1080 60 10
@@ -177,7 +221,7 @@ try {
     # Session 3 : le moteur s'arrête en pleine session, sans sa commande de fin
     $dejaSession = (Get-LignesJournal $journalSession).Count
     $dejaService = (Get-LignesJournal $journalService).Count
-    $flux = Start-Moonlight "stream $hote Desktop --resolution 2796x1290 --fps 120 --bitrate 5000 --display-mode windowed --quit-after --audio-on-host"
+    $flux = Start-Moonlight "stream $hote Desktop --resolution 2796x1290 --fps 120 --bitrate 5000 --display-mode windowed --quit-after --audio-on-host" 'session3'
     $vu = (Wait-Journal $journalSession $dejaSession 'Début de session' 45).Vu
     Start-Sleep -Seconds 3
     Write-Note "Session 3 : début vu $vu ; disposition : $((Get-Disposition) -join ' | ')"
@@ -190,10 +234,12 @@ try {
 }
 finally {
     Get-ProcessusChemin $moonlightExe | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
+    Start-Sleep -Milliseconds 500
+    if (Test-Path $moonlightEssai) { Remove-Item $moonlightEssai -Recurse -Force -ErrorAction SilentlyContinue }
     if (Get-Service AccioPCEssai -ErrorAction SilentlyContinue) {
         Write-Note "Retrait du service : $((Invoke-AccioPC $exe @('essai-service', 'retirer') 90).Sortie)"
     }
-    if ($null -ne $confAvant) { [IO.File]::WriteAllText($conf, $confAvant, [Text.UTF8Encoding]::new($false)) }
+    Set-CommandesSession $false
     foreach ($j in @(@($journalSession, 'session'), @($journalService, 'service'))) {
         if (Test-Path $j[0]) { Copy-Item $j[0] (Join-Path $sortieEssais "$nom-$($j[1]).txt") }
     }

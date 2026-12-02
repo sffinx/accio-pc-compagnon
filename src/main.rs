@@ -7,6 +7,7 @@
 //!   dans la session ouverte (droits d'administrateur).
 //! - `accio-pc essai-ecran installer <inf> | afficher <largeur> <hauteur> <hz> | masquer | retirer` :
 //!   écran virtuel d'Accio PC (droits d'administrateur).
+//! - `accio-pc essai-moteur fermer-appli` : ferme l'appli en cours du moteur d'essai (essais).
 //! - `accio-pc essai-reseau [--base <port>]` : pont réseau (accès partout) vers le moteur d'essai,
 //!   commandes au clavier ; `accio-pc-reseau.exe` doit être à côté (voir `reseau/pont`).
 //! - `accio-pc service --nom <nom> --moteur <dossier> --journal <fichier> [--reseau <dossier>
@@ -38,6 +39,7 @@ const USAGE: &str = "Usage : accio-pc materiel [--json]
        accio-pc essai-association [--retirer-ensuite]
        accio-pc essai-service installer|retirer
        accio-pc essai-reseau [--base <port>]
+       accio-pc essai-moteur fermer-appli
        accio-pc essai-ecran installer <inf> | afficher <largeur> <hauteur> <hz> [--journal] | masquer | lister | disposition | retirer
        accio-pc session-ecran debut [<largeur> <hauteur> <hz>] | fin";
 
@@ -89,6 +91,7 @@ fn main() -> ExitCode {
             None => resultat(Err("numéro de processus attendu".into())),
         },
         Some("essai-reseau") => resultat(essai_reseau(&args[1..])),
+        Some("essai-moteur") => resultat(essai_moteur(&args[1..])),
         #[cfg(windows)]
         Some("essai-service") => resultat(essai_service(args.get(1).map(String::as_str))),
         #[cfg(windows)]
@@ -404,9 +407,9 @@ struct MoteurEssai {
     config: PathBuf,
 }
 
-fn essai_association(retirer_ensuite: bool) -> Result<(), String> {
-    let dossier = dossier_dev()?;
-    let infos = dossier.join("moteur").join("accio-essai.json");
+/// Le moteur d'essai, décrit par `outils/moteur-essai.ps1`, et son interface
+fn ouvrir_moteur_essai() -> Result<(MoteurEssai, moteur::Moteur), String> {
+    let infos = dossier_dev()?.join("moteur").join("accio-essai.json");
     let texte = std::fs::read_to_string(&infos).map_err(|e| {
         format!(
             "{} : {e} (lancer d'abord outils/moteur-essai.ps1)",
@@ -415,13 +418,35 @@ fn essai_association(retirer_ensuite: bool) -> Result<(), String> {
     })?;
     let essai: MoteurEssai =
         serde_json::from_str(texte.trim_start_matches('\u{feff}')).map_err(|e| e.to_string())?;
-
     let moteur = moteur::Moteur::ouvrir(
         &essai.config,
         essai.port,
         &essai.utilisateur,
         &essai.mot_de_passe,
     )?;
+    Ok((essai, moteur))
+}
+
+/// `essai-moteur fermer-appli` : ferme l'appli en cours du moteur d'essai, comme un appareil qui
+/// quitte (les commandes de fin de session s'exécutent)
+fn essai_moteur(args: &[String]) -> Result<(), String> {
+    match args.first().map(String::as_str) {
+        Some("fermer-appli") => {
+            let (_, moteur) = ouvrir_moteur_essai()?;
+            let fermee = moteur.fermer_appli()?;
+            println!(
+                "Appli du moteur d'essai {}",
+                if fermee { "fermée" } else { "non fermée" }
+            );
+            Ok(())
+        }
+        _ => Err("essai-moteur fermer-appli".into()),
+    }
+}
+
+fn essai_association(retirer_ensuite: bool) -> Result<(), String> {
+    let dossier = dossier_dev()?;
+    let (essai, moteur) = ouvrir_moteur_essai()?;
     let avant: Vec<String> = moteur.appareils()?.into_iter().map(|a| a.uuid).collect();
     let adresse = association::adresse_locale().unwrap_or(std::net::Ipv4Addr::LOCALHOST);
     let assoc = association::Association::nouvelle(moteur.empreinte(), adresse, essai.port)?;

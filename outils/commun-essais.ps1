@@ -76,6 +76,28 @@ function Invoke-AccioPC([string] $Exe, [string[]] $Arguments, [int] $Secondes = 
     [pscustomobject]@{ Code = $p.ExitCode; Sortie = (($sortie.Result + ' ' + $erreurs.Result).Trim() -replace '\s*\r?\n\s*', ' ') }
 }
 
+# Essais élevés restés figés (lancés par « pwsh -EncodedCommand » avec un de ces scripts) et
+# Moonlight lancés par eux : arrêtés. Le processus courant et son parent sont épargnés. Rend
+# les lignes à noter.
+function Stop-EssaisFiges([string] $DossierMoonlight) {
+    $epargnes = @($PID, (Get-CimInstance Win32_Process -Filter "ProcessId = $PID").ParentProcessId)
+    foreach ($p in Get-CimInstance Win32_Process -Filter "Name = 'pwsh.exe'") {
+        if ($p.ProcessId -in $epargnes -or $p.CommandLine -notmatch '-EncodedCommand\s+(\S+)') { continue }
+        $texte = try { [Text.Encoding]::Unicode.GetString([Convert]::FromBase64String($Matches[1])) } catch { '' }
+        if ($texte -match 'essai-(ecran|session|service)-admin\.ps1') {
+            Stop-Process -Id $p.ProcessId -Force
+            "Reste : essai figé arrêté (processus $($p.ProcessId), lancé le $($p.CreationDate))"
+        }
+    }
+    if ($DossierMoonlight) {
+        $moonlight = Join-Path $DossierMoonlight 'Moonlight.exe'
+        foreach ($p in Get-CimInstance Win32_Process -Filter "Name = 'Moonlight.exe'" | Where-Object { $_.ExecutablePath -eq $moonlight }) {
+            Stop-Process -Id $p.ProcessId -Force
+            "Reste : Moonlight arrêté (processus $($p.ProcessId))"
+        }
+    }
+}
+
 # Restes d'un essai précédent : service d'essai, pilote (journal copié avant), certificats.
 # Rend les lignes à noter.
 function Remove-RestesEssai([string] $Exe, [string] $Sortie, [string] $Nom) {

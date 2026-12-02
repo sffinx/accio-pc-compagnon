@@ -128,6 +128,13 @@ impl Moteur {
         Ok(r["status"].as_bool() == Some(true))
     }
 
+    /// Ferme l'appli en cours, comme un appareil qui quitte : les commandes de fin de session
+    /// s'exécutent
+    pub fn fermer_appli(&self) -> Result<bool, String> {
+        let r = self.requete("POST", "/api/apps/close", Some(json!({})))?;
+        Ok(r["status"].as_bool() == Some(true))
+    }
+
     /// Une requête, une connexion : l'interface sert peu, et jamais en continu
     fn requete(&self, methode: &str, chemin: &str, corps: Option<Value>) -> Result<Value, String> {
         let adresse = SocketAddr::from((Ipv4Addr::LOCALHOST, self.port_web));
