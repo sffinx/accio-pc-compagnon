@@ -16,6 +16,7 @@ Chacune est marquée `Accio PC` dans le code.
 |---|---|
 | Tube de commande `\\.\pipe\AccioPCEcranVirtuel`, ouvert au système et aux administrateurs seulement (`D:P(A;;GA;;;SY)(A;;GA;;;BA)`), connexions par le réseau refusées (`PIPE_REJECT_REMOTE_CLIENTS`) | L'original l'ouvre à tout le monde (`D:(A;;GA;;;WD)`), réseau compris : n'importe quel programme pouvait ajouter des écrans, changer de carte graphique ou remplir le disque de journaux |
 | Arrêt du tube par annulation de l'attente bloquante (`CancelSynchronousIo`), répétée jusqu'à l'arrêt du fil, au lieu d'une connexion au tube | L'hôte du pilote (LocalService) n'a plus le droit d'ouvrir le tube : l'original attendait alors 60 s à chaque arrêt du périphérique (désactivation, retrait) |
+| Cache des périphériques Direct3D vidé au déchargement du pilote (`ReleaseDeviceCache`, appelé par `EvtDriverUnload`) | Gardé jusqu'à la destruction des variables statiques de la DLL, il était libéré sous le verrou du chargeur de Windows : interblocage. Windows tuait l'hôte du pilote au bout de 60 s à chaque désactivation d'un écran affiché (événements 10111 et 10120) |
 | Indicateur de marche du tube remis à vrai au démarrage | Pilote rechargé dans le même hôte : le tube ne repartait pas |
 | Tampon des commandes mis à zéro ; `SETGPU` sans nom refusé | Un paramètre absent lisait la pile ; `SETGPU` sans nom faisait planter l'hôte du pilote (`substr` hors limites) |
 | Registre `HKLM\SOFTWARE\Accio PC\EcranVirtuel`, dossier par défaut `C:\ProgramData\Accio PC\EcranVirtuel` | Propres à Accio PC : pas de conflit avec un Virtual Display Driver installé à côté |
@@ -45,4 +46,4 @@ Résultat : `x64\Release\AccioVDD\` (`AccioVDD.dll`, `AccioVDD.inf`, `acciovdd.c
 
 1. Comparer le commit `d724496` à la nouvelle version, pour les fichiers repris seulement.
 2. Reporter les changements utiles, en gardant chaque modification du tableau ci-dessus.
-3. Recompiler sans avertissement, réessayer (affichage, masquage, tube refusé sans droits), mettre à jour le commit cité ici.
+3. Recompiler sans avertissement, réessayer (`outils/essai-ecran-admin.ps1` : affichage, masquage en 1 à 2 s ; tube refusé sans droits), mettre à jour le commit cité ici.

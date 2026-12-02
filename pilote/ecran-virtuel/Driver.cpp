@@ -2400,6 +2400,7 @@ EvtDriverUnload(
 )
 {
 	UNREFERENCED_PARAMETER(Driver);
+	IndirectDeviceContext::ReleaseDeviceCache(); // Accio PC : avant la libération de la DLL
 	StopNamedPipeServer();
 	vddlog("i", "Driver Unloaded");
 }
@@ -3630,6 +3631,24 @@ std::shared_ptr<Direct3DDevice> IndirectDeviceContext::GetOrCreateDevice(LUID Re
 	}
 
 	return Device;
+}
+
+// Accio PC : les périphériques Direct3D du cache sont libérés au déchargement du pilote. Gardés
+// jusqu'à la destruction des variables statiques de la DLL, ils étaient libérés sous le verrou du
+// chargeur de Windows : interblocage. Windows tuait alors l'hôte du pilote au bout de 60 s, à chaque
+// arrêt du périphérique après l'affichage d'un écran (événements 10111 et 10120 de
+// DriverFrameworks-UserMode).
+void IndirectDeviceContext::ReleaseDeviceCache()
+{
+	std::map<LUID, std::shared_ptr<Direct3DDevice>, LuidComparator> released;
+	{
+		std::lock_guard<std::mutex> lock(s_DeviceCacheMutex);
+		released.swap(s_DeviceCache);
+	}
+	stringstream logStream;
+	logStream << "Releasing " << released.size() << " cached Direct3DDevice(s) before unload.";
+	vddlog("d", logStream.str().c_str());
+	// `released` est détruit ici, hors du verrou du chargeur
 }
 
 void IndirectDeviceContext::CleanupExpiredDevices()

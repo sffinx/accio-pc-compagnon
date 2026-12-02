@@ -118,6 +118,9 @@ namespace Microsoft
             void AssignSwapChain(IDDCX_MONITOR Monitor, IDDCX_SWAPCHAIN SwapChain, LUID RenderAdapter, HANDLE NewFrameEvent);
             void UnassignSwapChain(IDDCX_MONITOR Monitor);
 
+            // Accio PC : à appeler au déchargement du pilote (voir Driver.cpp)
+            static void ReleaseDeviceCache();
+
         protected:
 
             WDFDEVICE m_WdfDevice;
