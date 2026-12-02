@@ -107,3 +107,45 @@ jobs:
           name: mesure-reseau
           path: reseau/mesure/sortie/
           retention-days: 30
+
+  pont:
+    name: Pont réseau (Go)
+    runs-on: windows-latest
+    defaults:
+      run:
+        working-directory: reseau/pont
+    env:
+      # Sans cette étiquette, Tailscale enverrait ses journaux (lien de connexion compris) à ses
+      # serveurs ; le module refuse de compiler sans elle (sans_envoi_journaux.go)
+      GOFLAGS: -tags=ts_omit_logtail
+      CGO_ENABLED: "0"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: reseau/pont/go.mod
+          cache-dependency-path: reseau/pont/go.sum
+
+      - name: Modules à jour
+        run: go mod tidy -diff
+
+      - name: Mise en forme (gofmt)
+        run: |
+          $ecarts = gofmt -d .
+          if ($ecarts) { $ecarts; exit 1 }
+
+      - name: Analyse (go vet)
+        run: go vet ./...
+
+      - name: Essais (coordination locale, faux moteur, exécutable)
+        run: go test -v -count=1 -timeout 10m ./...
+
+      - name: Compilation
+        run: go build -trimpath -ldflags="-s -w" -o accio-pc-reseau.exe .
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: pont-reseau
+          path: reseau/pont/accio-pc-reseau.exe
+          retention-days: 30

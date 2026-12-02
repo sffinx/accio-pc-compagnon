@@ -4,3 +4,6 @@
 /pilote/*/ARM64/
 *.vcxproj.user
 *.pdb
+
+# Pont réseau compilé
+/reseau/pont/accio-pc-reseau.exe
