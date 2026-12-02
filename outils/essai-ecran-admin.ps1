@@ -52,6 +52,11 @@ function Measure-Etape([string] $etape, [string[]] $arguments) {
     $sortie = & $exe @arguments 2>&1
     Write-Note ('{0} : {1} (code {2}, {3:N1} s)' -f $etape, ($sortie -join ' '), $LASTEXITCODE, ((Get-Date) - $t).TotalSeconds)
 }
+# Écran virtuel encore branché au bureau ? Un autre programme qui gère les écrans peut l'éteindre :
+# le masquage ne serait alors pas essayé sur un écran affiché.
+function Test-Branche {
+    [bool](& $exe essai-ecran lister 2>$null | Where-Object { $_ -match '\|\s*Root\\AccioVDD\s*\|\s*branché\s*$' })
+}
 
 $debut = Get-Date
 $cert = $null
@@ -72,13 +77,15 @@ try {
     for ($cycle = 1; $cycle -le $Cycles; $cycle++) {
         Measure-Etape "Afficher $cycle" @('essai-ecran', 'afficher', "$Largeur", "$Hauteur", "$Frequence", '--journal')
         Start-Sleep -Seconds 3
+        Write-Note "Branché juste avant le masquage $cycle : $(if (Test-Branche) { 'oui' } else { 'non, éteint par un autre programme' })"
         Measure-Etape "Masquer $cycle" @('essai-ecran', 'masquer')
     }
 
     # Journal du pilote, avant que le retrait ne supprime son dossier
     $journal = @(Get-ChildItem (Join-Path $reglages 'Logs') -File -ErrorAction SilentlyContinue | ForEach-Object { Get-Content $_.FullName })
     $journal | Set-Content (Join-Path $sortieEssais "$nom-pilote.txt") -Encoding utf8
-    Write-Note "Journal du pilote : $($journal.Count) lignes, libérations du cache Direct3D : $(@($journal | Select-String 'cached Direct3DDevice').Count)"
+    $liberes = @($journal | Select-String 'Releasing (\d+) cached Direct3DDevice' | ForEach-Object { $_.Matches[0].Groups[1].Value })
+    Write-Note "Journal du pilote : $($journal.Count) lignes ; périphériques Direct3D libérés à chaque déchargement : $($liberes -join ', ')"
 }
 finally {
     Measure-Etape 'Retrait' @('essai-ecran', 'retirer')
