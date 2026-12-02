@@ -60,7 +60,7 @@ func TestNomReseau(t *testing.T) {
 func TestReglagesRefuses(t *testing.T) {
 	rien := func(Etat) {}
 	muet := func(string) {}
-	if _, err := Nouveau(Config{Dossier: t.TempDir(), Base: 48989, Cible: netip.MustParseAddr("192.168.1.10")}, rien, muet); err == nil {
+	if _, err := Nouveau(Config{Dossier: t.TempDir(), Base: 48989, Cible: netip.MustParseAddr("192.0.2.10")}, rien, muet); err == nil {
 		t.Error("moteur hors de la boucle locale accepté")
 	}
 	if _, err := Nouveau(Config{Dossier: t.TempDir(), Base: 65530, Cible: netip.MustParseAddr("127.0.0.1")}, rien, muet); err == nil {
