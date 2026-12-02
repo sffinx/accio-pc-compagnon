@@ -37,6 +37,7 @@ $etatPont = Join-Path $racine 'reseau'
 $journalService = Join-Path $racine 'service.log'
 $sortieEssais = Join-Path $env:LOCALAPPDATA 'AccioPC-dev\essais'
 $nom = 'essai-service-{0:yyyy-MM-dd-HHmmss}' -f (Get-Date)
+. (Join-Path $PSScriptRoot 'commun-essais.ps1')
 $rapport = Join-Path $sortieEssais "$nom.txt"
 
 foreach ($requis in $exe, $pont, $sunshine, (Join-Path $moteur 'accio-essai.json')) {
@@ -70,15 +71,14 @@ function Write-Droits([string] $etiquette, [string] $chemin) {
     Write-Note "$etiquette : propriétaire $(Get-Sid $acl.Owner), protégé $($acl.AreAccessRulesProtected), droits : $($regles -join ' ; ')"
 }
 
-# Reste d'un essai précédent
-if (Get-Service AccioPCEssai -ErrorAction SilentlyContinue) { & $exe essai-service retirer 2>&1 | Out-Null }
+Remove-RestesEssai $exe $sortieEssais $nom | ForEach-Object { Write-Note $_ }
 if (Test-Path $racine) { Remove-Item $racine -Recurse -Force }
 
 try {
     $t = Get-Date
-    $sortie = & $exe essai-service installer 2>&1
-    Write-Note ('Installation : {0} (code {1}, {2:N1} s)' -f ($sortie -join ' '), $LASTEXITCODE, ((Get-Date) - $t).TotalSeconds)
-    if ($LASTEXITCODE -ne 0) { throw 'Installation du service impossible' }
+    $r = Invoke-AccioPC $exe @('essai-service', 'installer') 90
+    Write-Note ('Installation : {0} (code {1}, {2:N1} s)' -f $r.Sortie, $r.Code, ((Get-Date) - $t).TotalSeconds)
+    if ($r.Code -ne 0) { throw 'Installation du service impossible' }
 
     $lances = Wait-Condition { (Get-Processus $sunshine).Count -ge 1 -and (Get-Processus $pont).Count -ge 1 } 30
     Write-Note ('Moteur et pont lancés : {0} ({1:N1} s après l''installation)' -f $lances, ((Get-Date) - $t).TotalSeconds)
@@ -108,8 +108,8 @@ try {
 }
 finally {
     $t = Get-Date
-    $sortie = & $exe essai-service retirer 2>&1
-    Write-Note ('Retrait : {0} (code {1}, {2:N1} s)' -f ($sortie -join ' '), $LASTEXITCODE, ((Get-Date) - $t).TotalSeconds)
+    $r = Invoke-AccioPC $exe @('essai-service', 'retirer') 90
+    Write-Note ('Retrait : {0} (code {1}, {2:N1} s)' -f $r.Sortie, $r.Code, ((Get-Date) - $t).TotalSeconds)
     $arretes = Wait-Condition { (Get-Processus $sunshine).Count -eq 0 -and (Get-Processus $pont).Count -eq 0 } 30
     Write-Note "Moteur et pont arrêtés : $arretes ; service encore présent : $([bool](Get-Service AccioPCEssai -ErrorAction SilentlyContinue))"
     if (Test-Path $journalService) {

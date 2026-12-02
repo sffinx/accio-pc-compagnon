@@ -166,6 +166,7 @@ fn boucle(r: &'static Reglages) -> Result<(), String> {
         .set_service_status(etat(ServiceState::Running, acceptes))
         .map_err(|e| e.to_string())?;
     journaliser(r, "Service démarré");
+    retirer_ecran_virtuel(r, "au démarrage du service");
 
     let pont = r
         .reseau
@@ -221,9 +222,49 @@ fn surveiller(r: &Reglages, arret: Evenement, session: Evenement) -> Result<(), 
         );
         let arreter_service = attendre(r, &lance, arret, session, id_session);
         lance.fermer();
+        // Moteur arrêté en pleine session, sans sa commande de fin : l'écran du PC ne doit pas
+        // rester éteint
+        retirer_ecran_virtuel(r, "après l'arrêt du moteur");
         if arreter_service {
             return Ok(());
         }
+    }
+}
+
+/// Filet de sécurité : l'écran virtuel encore actif hors session est retiré et les écrans du PC
+/// rallumés. Par la commande de fin de session, lancée dans la session de la console : seule
+/// elle peut rallumer les écrans du PC si la désactivation ne répond pas. Sans session ouverte,
+/// désactivation directe.
+fn retirer_ecran_virtuel(r: &Reglages, quand: &str) {
+    match crate::ecran_virtuel::virtuel_actif() {
+        Ok(false) => return,
+        Ok(true) => {}
+        Err(e) => {
+            journaliser(
+                r,
+                &format!("État de l'écran virtuel illisible {quand} : {e}"),
+            );
+            return;
+        }
+    }
+    // SAFETY: fonction sans paramètre.
+    let id_session = unsafe { WTSGetActiveConsoleSessionId() };
+    let resultat = if id_session == u32::MAX {
+        crate::ecran_virtuel::retirer_sans_session().map(|_| ())
+    } else {
+        jeton_pour_session(id_session).and_then(|jeton| {
+            let fin = lancer_aide(jeton, "session-ecran fin", 30_000);
+            // SAFETY: jeton ouvert ci-dessus, fermé une fois.
+            let _ = unsafe { CloseHandle(jeton) };
+            fin
+        })
+    };
+    match resultat {
+        Ok(()) => journaliser(r, &format!("Écran virtuel retiré {quand}")),
+        Err(e) => journaliser(
+            r,
+            &format!("Écran virtuel retiré {quand} avec un problème (voir session.log) : {e}"),
+        ),
     }
 }
 
@@ -377,8 +418,14 @@ fn arreter_moteur(r: &Reglages, m: &MoteurLance) {
 }
 
 fn lancer_aide_arret(m: &MoteurLance) -> Result<(), String> {
+    lancer_aide(m.jeton, &format!("arreter-moteur {}", m.pid), 10_000)
+}
+
+/// Lance ce même exécutable avec `arguments`, sous `jeton` (compte système dans la session
+/// voulue), et attend sa fin au plus `delai` ms ; au-delà, il est arrêté
+fn lancer_aide(jeton: HANDLE, arguments: &str, delai: u32) -> Result<(), String> {
     let exe = std::env::current_exe().map_err(|e| e.to_string())?;
-    let mut ligne = large(&format!("\"{}\" arreter-moteur {}", exe.display(), m.pid));
+    let mut ligne = large(&format!("\"{}\" {arguments}", exe.display()));
     let exe_w = large(&exe.to_string_lossy());
     let mut bureau = large("winsta0\\default");
     let mut demarrage = STARTUPINFOW {
@@ -387,10 +434,10 @@ fn lancer_aide_arret(m: &MoteurLance) -> Result<(), String> {
     };
     demarrage.lpDesktop = PWSTR(bureau.as_mut_ptr());
     let mut info = PROCESS_INFORMATION::default();
-    // SAFETY: chaînes terminées par un zéro, vivantes pendant l'appel ; jeton du moteur valide.
+    // SAFETY: chaînes terminées par un zéro, vivantes pendant l'appel ; jeton valide.
     unsafe {
         CreateProcessAsUserW(
-            Some(m.jeton),
+            Some(jeton),
             PCWSTR(exe_w.as_ptr()),
             Some(PWSTR(ligne.as_mut_ptr())),
             None,
@@ -406,16 +453,24 @@ fn lancer_aide_arret(m: &MoteurLance) -> Result<(), String> {
     .map_err(|e| format!("processus d'aide : {e}"))?;
     let mut code = 1u32;
     // SAFETY: handles rendus par CreateProcessAsUserW, fermés ici.
-    unsafe {
-        WaitForSingleObject(info.hProcess, 10_000);
-        let _ = GetExitCodeProcess(info.hProcess, &mut code);
+    let fini = unsafe {
+        let fini = WaitForSingleObject(info.hProcess, delai) == WAIT_OBJECT_0;
+        if fini {
+            let _ = GetExitCodeProcess(info.hProcess, &mut code);
+        } else {
+            let _ = TerminateProcess(info.hProcess, 1);
+        }
         let _ = CloseHandle(info.hThread);
         let _ = CloseHandle(info.hProcess);
-    }
-    if code == 0 {
-        Ok(())
-    } else {
-        Err(format!("processus d'aide : code {code}"))
+        fini
+    };
+    match (fini, code) {
+        (false, _) => Err(format!(
+            "processus d'aide ({arguments}) sans réponse en {} s, arrêté",
+            delai / 1000
+        )),
+        (true, 0) => Ok(()),
+        (true, code) => Err(format!("processus d'aide ({arguments}) : code {code}")),
     }
 }
 

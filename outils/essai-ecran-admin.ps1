@@ -31,13 +31,13 @@ $ErrorActionPreference = 'Stop'
 $depot = Split-Path $PSScriptRoot -Parent
 $exe = Join-Path $depot 'target\debug\accio-pc.exe'
 $paquet = Join-Path $depot 'pilote\ecran-virtuel\x64\Release\AccioVDD'
-$kits = Join-Path ${env:ProgramFiles(x86)} 'Windows Kits\10\bin\10.0.26100.0\x64\signtool.exe'
+. (Join-Path $PSScriptRoot 'commun-essais.ps1')
 $reglages = Join-Path $env:ProgramData 'Accio PC\EcranVirtuel'
 $sortieEssais = Join-Path $env:LOCALAPPDATA 'AccioPC-dev\essais'
 $nom = 'essai-ecran-{0:yyyy-MM-dd-HHmmss}' -f (Get-Date)
 $rapport = Join-Path $sortieEssais "$nom.txt"
 
-foreach ($requis in $exe, (Join-Path $paquet 'AccioVDD.dll'), (Join-Path $paquet 'AccioVDD.inf'), (Join-Path $paquet 'acciovdd.cat'), $kits) {
+foreach ($requis in $exe, (Join-Path $paquet 'AccioVDD.dll'), (Join-Path $paquet 'AccioVDD.inf'), (Join-Path $paquet 'acciovdd.cat')) {
     if (-not (Test-Path $requis)) { throw "Absent : $requis (compiler d'abord, voir l'en-tête de ce script)" }
 }
 New-Item -ItemType Directory -Force $sortieEssais | Out-Null
@@ -49,8 +49,8 @@ function Write-Note([string] $texte) {
 }
 function Measure-Etape([string] $etape, [string[]] $arguments) {
     $t = Get-Date
-    $sortie = & $exe @arguments 2>&1
-    Write-Note ('{0} : {1} (code {2}, {3:N1} s)' -f $etape, ($sortie -join ' '), $LASTEXITCODE, ((Get-Date) - $t).TotalSeconds)
+    $r = Invoke-AccioPC $exe $arguments
+    Write-Note ('{0} : {1} (code {2}, {3:N1} s)' -f $etape, $r.Sortie, $(if ($null -eq $r.Code) { 'aucun' } else { $r.Code }), ((Get-Date) - $t).TotalSeconds)
 }
 # Écran virtuel encore branché au bureau ? Un autre programme qui gère les écrans peut l'éteindre :
 # le masquage ne serait alors pas essayé sur un écran affiché.
@@ -58,19 +58,12 @@ function Test-Branche {
     [bool](& $exe essai-ecran lister 2>$null | Where-Object { $_ -match '\|\s*Root\\AccioVDD\s*\|\s*branché\s*$' })
 }
 
+Remove-RestesEssai $exe $sortieEssais $nom | ForEach-Object { Write-Note $_ }
 $debut = Get-Date
 $cert = $null
 $cer = Join-Path $sortieEssais "$nom.cer"
 try {
-    $cert = New-SelfSignedCertificate -Type CodeSigningCert -Subject 'CN=Accio PC - développement' -KeyAlgorithm RSA -KeyLength 3072 `
-        -CertStoreLocation Cert:\LocalMachine\My -KeyExportPolicy NonExportable -NotAfter (Get-Date).AddDays(1)
-    Export-Certificate -Cert $cert -FilePath $cer | Out-Null
-    Import-Certificate -FilePath $cer -CertStoreLocation Cert:\LocalMachine\Root | Out-Null
-    Import-Certificate -FilePath $cer -CertStoreLocation Cert:\LocalMachine\TrustedPublisher | Out-Null
-    foreach ($f in 'AccioVDD.dll', 'acciovdd.cat') {
-        & $kits sign /fd sha256 /sm /s My /sha1 $cert.Thumbprint (Join-Path $paquet $f) 2>&1 | Out-Null
-        if ($LASTEXITCODE -ne 0) { throw "Signature impossible : $f" }
-    }
+    $cert = New-SignatureDev $paquet $cer
     Write-Note 'Pilote signé (certificat de développement d''un jour)'
 
     Measure-Etape 'Installation' @('essai-ecran', 'installer', (Join-Path $paquet 'AccioVDD.inf'))
@@ -108,12 +101,7 @@ finally {
     Measure-Etape 'Retrait' @('essai-ecran', 'retirer')
     $reste = [bool](Get-PnpDevice -ErrorAction SilentlyContinue | Where-Object { $_.HardwareID -contains 'Root\AccioVDD' })
     Write-Note "Restes : périphérique $reste, clé $(Test-Path 'HKLM:\SOFTWARE\Accio PC'), dossier $(Test-Path (Join-Path $env:ProgramData 'Accio PC'))"
-    if ($cert) {
-        foreach ($magasin in 'Root', 'TrustedPublisher', 'My') {
-            Get-ChildItem "Cert:\LocalMachine\$magasin" | Where-Object { $_.Thumbprint -eq $cert.Thumbprint } | Remove-Item
-        }
-    }
-    Remove-Item $cer -ErrorAction SilentlyContinue
+    Remove-SignatureDev $cert $cer | Out-Null
     $bloques = @(Get-WinEvent -FilterHashtable @{ LogName = 'System'; StartTime = $debut; Id = 10110, 10111, 10120 } -ErrorAction SilentlyContinue)
     Write-Note "Hôte du pilote bloqué ou tué (événements 10110, 10111, 10120) : $($bloques.Count)"
     $bloques | ForEach-Object { Write-Note ('  {0:HH:mm:ss} {1} : {2}' -f $_.TimeCreated, $_.Id, (($_.Message -split "`n")[0])) }

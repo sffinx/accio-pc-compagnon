@@ -12,6 +12,10 @@
 //! - `accio-pc service --nom <nom> --moteur <dossier> --journal <fichier> [--reseau <dossier>
 //!   --base <port>]` : lancé par Windows ; avec `--reseau`, le service lance aussi le pont réseau.
 //! - `accio-pc arreter-moteur <pid>` : lancé par le service, arrête le moteur proprement.
+//! - `accio-pc session-ecran debut [<largeur> <hauteur> <hz>] | fin` : lancé par le moteur au début
+//!   et à la fin de chaque session (commandes de préparation, élevées) ; écran du PC éteint pendant
+//!   la session, écran virtuel au mode de l'appareil (par défaut `SUNSHINE_CLIENT_WIDTH`, `_HEIGHT`,
+//!   `_FPS`, donnés par le moteur).
 //!
 //! Le reste suit les étapes du document de conception (voir `AGENTS.md`).
 
@@ -34,7 +38,8 @@ const USAGE: &str = "Usage : accio-pc materiel [--json]
        accio-pc essai-association [--retirer-ensuite]
        accio-pc essai-service installer|retirer
        accio-pc essai-reseau [--base <port>]
-       accio-pc essai-ecran installer <inf> | afficher <largeur> <hauteur> <hz> [--journal] | masquer | lister | retirer";
+       accio-pc essai-ecran installer <inf> | afficher <largeur> <hauteur> <hz> [--journal] | masquer | lister | disposition | retirer
+       accio-pc session-ecran debut [<largeur> <hauteur> <hz>] | fin";
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -88,6 +93,8 @@ fn main() -> ExitCode {
         Some("essai-service") => resultat(essai_service(args.get(1).map(String::as_str))),
         #[cfg(windows)]
         Some("essai-ecran") => resultat(essai_ecran(&args[1..])),
+        #[cfg(windows)]
+        Some("session-ecran") => resultat(session_ecran(&args[1..])),
         Some("--version" | "-V") => {
             println!("accio-pc {}", env!("CARGO_PKG_VERSION"));
             ExitCode::SUCCESS
@@ -167,12 +174,69 @@ fn essai_service(action: Option<&str>) -> Result<(), String> {
     }
 }
 
+/// Réglages de l'écran virtuel : `ProgramData\Accio PC\EcranVirtuel`
+#[cfg(windows)]
+fn dossier_ecran() -> Result<PathBuf, String> {
+    std::env::var_os("ProgramData")
+        .map(|d| Path::new(&d).join("Accio PC").join("EcranVirtuel"))
+        .ok_or_else(|| "ProgramData absent".into())
+}
+
+/// Début et fin de session, lancés par le moteur. Chaque résultat va aussi dans
+/// `<réglages de l'écran>\session.log` : le moteur ne garde pas la sortie de ses commandes.
+#[cfg(windows)]
+fn session_ecran(args: &[String]) -> Result<(), String> {
+    let dossier = dossier_ecran()?;
+    let nombre = |i: usize, variable: &str| -> Result<u32, String> {
+        args.get(i)
+            .cloned()
+            .or_else(|| std::env::var(variable).ok())
+            .and_then(|v| v.trim().parse::<u32>().ok())
+            .filter(|&v| v > 0)
+            .ok_or_else(|| format!("{variable} absent ou invalide"))
+    };
+    let r = match args.first().map(String::as_str) {
+        Some("debut") => (|| {
+            let (l, h, f) = (
+                nombre(1, "SUNSHINE_CLIENT_WIDTH")?,
+                nombre(2, "SUNSHINE_CLIENT_HEIGHT")?,
+                nombre(3, "SUNSHINE_CLIENT_FPS")?,
+            );
+            ecran_virtuel::debut_session(&dossier, l, h, f)
+        })()
+        .map(|m| format!("Début de session : {m}"))
+        .map_err(|e| format!("Début de session impossible : {e}")),
+        Some("fin") => ecran_virtuel::fin_session()
+            .map(|m| format!("Fin de session : {m}"))
+            .map_err(|e| format!("Fin de session incomplète : {e}")),
+        _ => return Err("session-ecran debut [<largeur> <hauteur> <hz>] | fin".into()),
+    };
+    let ligne = match &r {
+        Ok(m) | Err(m) => m.clone(),
+    };
+    // SAFETY: fonction sans paramètre d'entrée.
+    let t = unsafe { windows::Win32::System::SystemInformation::GetLocalTime() };
+    let horodatee = format!(
+        "{:04}-{:02}-{:02} {:02}:{:02}:{:02}.{:03} {ligne}\n",
+        t.wYear, t.wMonth, t.wDay, t.wHour, t.wMinute, t.wSecond, t.wMilliseconds
+    );
+    if let Ok(mut f) = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(dossier.join("session.log"))
+    {
+        use std::io::Write as _;
+        let _ = f.write_all(horodatee.as_bytes());
+    }
+    let m = r?;
+    println!("{m}");
+    Ok(())
+}
+
 /// Écran virtuel : installation, affichage à une définition donnée, masquage, retrait
 #[cfg(windows)]
 fn essai_ecran(args: &[String]) -> Result<(), String> {
-    let dossier = std::env::var_os("ProgramData")
-        .map(|d| Path::new(&d).join("Accio PC").join("EcranVirtuel"))
-        .ok_or("ProgramData absent")?;
+    let dossier = dossier_ecran()?;
     let nombre = |i: usize| {
         args.get(i)
             .and_then(|v| v.parse::<u32>().ok())
@@ -208,6 +272,12 @@ fn essai_ecran(args: &[String]) -> Result<(), String> {
         }
         Some("lister") => {
             for ligne in ecran_virtuel::lister() {
+                println!("{ligne}");
+            }
+            Ok(())
+        }
+        Some("disposition") => {
+            for ligne in ecran_virtuel::decrire_disposition()? {
                 println!("{ligne}");
             }
             Ok(())

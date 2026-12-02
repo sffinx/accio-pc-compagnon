@@ -18,6 +18,9 @@ use std::fmt::Write as _;
 use std::path::Path;
 
 use windows::Win32::Devices::DeviceAndDriverInstallation::{
+    CM_DEVNODE_STATUS_FLAGS, CM_Get_DevNode_Status, CM_PROB, CM_PROB_DISABLED, DN_HAS_PROBLEM,
+};
+use windows::Win32::Devices::DeviceAndDriverInstallation::{
     DICD_GENERATE_ID, DICS_FLAG_GLOBAL, DIF_REGISTERDEVICE, DIF_REMOVE, DIGCF_PRESENT, DIREG_DRV,
     GUID_DEVCLASS_DISPLAY, HDEVINFO, INSTALLFLAG_FORCE, SP_DEVINFO_DATA, SPDRP_HARDWAREID,
     SUOI_FORCEDELETE, SetupDiCallClassInstaller, SetupDiCreateDeviceInfoList,
@@ -25,7 +28,20 @@ use windows::Win32::Devices::DeviceAndDriverInstallation::{
     SetupDiGetClassDevsW, SetupDiGetDeviceRegistryPropertyW, SetupDiOpenDevRegKey,
     SetupDiSetDeviceRegistryPropertyW, SetupUninstallOEMInfW, UpdateDriverForPlugAndPlayDevicesW,
 };
-use windows::Win32::Foundation::{CloseHandle, ERROR_FILE_NOT_FOUND, GENERIC_READ, GENERIC_WRITE};
+use windows::Win32::Devices::Display::{
+    DISPLAYCONFIG_DEVICE_INFO_GET_SOURCE_NAME, DISPLAYCONFIG_MODE_INFO,
+    DISPLAYCONFIG_MODE_INFO_TYPE_SOURCE, DISPLAYCONFIG_PATH_INFO, DISPLAYCONFIG_SOURCE_DEVICE_NAME,
+    DisplayConfigGetDeviceInfo, GetDisplayConfigBufferSizes, QDC_ONLY_ACTIVE_PATHS,
+    QueryDisplayConfig, SDC_ALLOW_CHANGES, SDC_APPLY, SDC_SAVE_TO_DATABASE, SDC_TOPOLOGY_EXTEND,
+    SDC_USE_SUPPLIED_DISPLAY_CONFIG, SetDisplayConfig,
+};
+use windows::Win32::Foundation::{
+    CloseHandle, ERROR_FILE_NOT_FOUND, ERROR_INSUFFICIENT_BUFFER, GENERIC_READ, GENERIC_WRITE,
+    POINTL, WIN32_ERROR,
+};
+
+/// Index de mode absent dans un chemin d'affichage (DISPLAYCONFIG_PATH_MODE_IDX_INVALID)
+const MODE_ABSENT: u32 = 0xFFFF_FFFF;
 use windows::Win32::Storage::FileSystem::{
     CreateFileW, FILE_FLAGS_AND_ATTRIBUTES, FILE_SHARE_NONE, OPEN_EXISTING, WriteFile,
 };
@@ -150,9 +166,22 @@ pub fn activer(actif: bool) -> Result<usize, String> {
     Ok(noeuds.len())
 }
 
-/// Affiche l'écran virtuel à ce mode : réglages, activation (ou rechargement s'il l'était déjà),
-/// puis mode imposé dès que Windows a branché l'écran (5 s au plus)
+/// Affiche l'écran virtuel à ce mode (voir `afficher_nom`) ; rend « \\.\DISPLAYn, L × H à F Hz »
 pub fn afficher(
+    dossier: &Path,
+    largeur: u32,
+    hauteur: u32,
+    frequence: u32,
+    journal: bool,
+) -> Result<String, String> {
+    let nom = afficher_nom(dossier, largeur, hauteur, frequence, journal)?;
+    Ok(format!("{nom}, {largeur} × {hauteur} à {frequence} Hz"))
+}
+
+/// Affiche l'écran virtuel à ce mode : réglages, activation (ou rechargement s'il l'était déjà),
+/// puis mode imposé dès que Windows a branché l'écran (5 s au plus), et relu. Rend son nom
+/// système (`\\.\DISPLAYn`).
+fn afficher_nom(
     dossier: &Path,
     largeur: u32,
     hauteur: u32,
@@ -199,30 +228,8 @@ pub fn afficher(
         };
         if dernier == DISP_CHANGE_SUCCESSFUL {
             // Preuve : le mode que Windows applique vraiment à cet écran, relu à l'instant
-            let mut lu = DEVMODEW {
-                dmSize: size_of::<DEVMODEW>() as u16,
-                ..Default::default()
-            };
-            // SAFETY: nom terminé par un zéro ; structure à la taille annoncée.
-            let ok = unsafe {
-                EnumDisplaySettingsW(PCWSTR(nom_w.as_ptr()), ENUM_CURRENT_SETTINGS, &mut lu)
-            }
-            .as_bool();
-            if !ok {
-                return Err(format!("mode de {nom} illisible après réglage"));
-            }
-            if (lu.dmPelsWidth, lu.dmPelsHeight, lu.dmDisplayFrequency)
-                != (largeur, hauteur, frequence)
-            {
-                return Err(format!(
-                    "{nom} est en {} × {} à {} Hz au lieu de {largeur} × {hauteur} à {frequence} Hz",
-                    lu.dmPelsWidth, lu.dmPelsHeight, lu.dmDisplayFrequency
-                ));
-            }
-            return Ok(format!(
-                "{nom}, {} × {} à {} Hz",
-                lu.dmPelsWidth, lu.dmPelsHeight, lu.dmDisplayFrequency
-            ));
+            verifier_mode(&nom, largeur, hauteur, frequence)?;
+            return Ok(nom);
         }
         std::thread::sleep(Duration::from_millis(150));
     }
@@ -230,6 +237,285 @@ pub fn afficher(
         "mode {largeur} × {hauteur} à {frequence} Hz refusé par Windows (code {})",
         dernier.0
     ))
+}
+
+/// Le mode que Windows applique à l'écran `nom`, relu, doit être celui demandé
+fn verifier_mode(nom: &str, largeur: u32, hauteur: u32, frequence: u32) -> Result<(), String> {
+    let nom_w = large(nom);
+    let mut lu = DEVMODEW {
+        dmSize: size_of::<DEVMODEW>() as u16,
+        ..Default::default()
+    };
+    // SAFETY: nom terminé par un zéro ; structure à la taille annoncée.
+    let ok =
+        unsafe { EnumDisplaySettingsW(PCWSTR(nom_w.as_ptr()), ENUM_CURRENT_SETTINGS, &mut lu) }
+            .as_bool();
+    if !ok {
+        return Err(format!("mode de {nom} illisible"));
+    }
+    if (lu.dmPelsWidth, lu.dmPelsHeight, lu.dmDisplayFrequency) != (largeur, hauteur, frequence) {
+        return Err(format!(
+            "{nom} est en {} × {} à {} Hz au lieu de {largeur} × {hauteur} à {frequence} Hz",
+            lu.dmPelsWidth, lu.dmPelsHeight, lu.dmDisplayFrequency
+        ));
+    }
+    Ok(())
+}
+
+// --- Session : écran du PC éteint pendant la session (mode par défaut, conception 3.4) ---
+
+/// Début de session : écran virtuel affiché au mode de l'appareil, **seul allumé** et principal.
+///
+/// La disposition est enregistrée dans Windows (`SDC_SAVE_TO_DATABASE`) pour l'ensemble « écrans
+/// du PC + écran virtuel » : sans cela, Windows rallumait l'écran du PC 1 à 5 s plus tard (constaté
+/// avec vdisplay, d'où le gardien du profil téléphone). À la session suivante, Windows la reprend
+/// dès que l'écran virtuel apparaît. Une ancienne définition enregistrée ne peut pas revenir :
+/// l'écran virtuel n'expose que le mode de l'appareil. La disposition des écrans du PC seuls,
+/// elle, n'est pas touchée : Windows la reprend quand l'écran virtuel disparaît.
+pub fn debut_session(
+    dossier: &Path,
+    largeur: u32,
+    hauteur: u32,
+    frequence: u32,
+) -> Result<String, String> {
+    let nom = afficher_nom(dossier, largeur, hauteur, frequence, false)?;
+    let eteints = garder_seul(&nom)?;
+    verifier_mode(&nom, largeur, hauteur, frequence)?;
+    let d = disposition_active()?;
+    if d.chemins.len() != 1 {
+        return Err(format!(
+            "{} écrans encore allumés au lieu du seul écran virtuel",
+            d.chemins.len()
+        ));
+    }
+    Ok(format!(
+        "{nom}, {largeur} × {hauteur} à {frequence} Hz, seul écran allumé ({eteints} écran(s) du PC éteint(s))"
+    ))
+}
+
+/// Délai maximal d'une désactivation. Constaté une fois le 2026-12-02 : l'appel est resté sans
+/// réponse plus de 9 min, sans que le pilote reçoive de demande d'arrêt (cause inconnue).
+const DELAI_DESACTIVATION: Duration = Duration::from_secs(10);
+
+/// `f` sur un fil, attendu au plus `delai` ; `None` s'il ne répond pas (le fil reste en attente
+/// jusqu'à la fin du processus)
+fn avec_delai<T: Send + 'static>(
+    delai: Duration,
+    f: impl FnOnce() -> T + Send + 'static,
+) -> Option<T> {
+    let (envoi, reception) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let _ = envoi.send(f());
+    });
+    reception.recv_timeout(delai).ok()
+}
+
+/// Fin de session : écran virtuel retiré ; Windows rallume les écrans du PC avec leur
+/// disposition d'avant la session. Si la désactivation ne répond pas, les écrans du PC sont
+/// rallumés quand même : l'écran du PC ne reste jamais éteint.
+pub fn fin_session() -> Result<String, String> {
+    let Some(retires) = avec_delai(DELAI_DESACTIVATION, || activer(false)) else {
+        // SAFETY: drapeaux seuls, sans tableau (topologie « étendre »).
+        let r = unsafe { SetDisplayConfig(None, None, SDC_APPLY | SDC_TOPOLOGY_EXTEND) };
+        return Err(format!(
+            "désactivation de l'écran virtuel sans réponse en {} s : écrans du PC rallumés en mode étendu (code {r})",
+            DELAI_DESACTIVATION.as_secs()
+        ));
+    };
+    let retires = retires?;
+    let debut = Instant::now();
+    while debut.elapsed() < Duration::from_secs(5) {
+        let d = disposition_active()?;
+        if !d.chemins.is_empty() && ecran_branche().is_none() {
+            return Ok(format!(
+                "écran virtuel retiré ({retires} périphérique) ; {} écran(s) du PC allumé(s)",
+                d.chemins.len()
+            ));
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    // Aucun écran rallumé par Windows : on le demande, et on le dit
+    // SAFETY: drapeaux seuls, sans tableau (topologie enregistrée « étendre »).
+    let r = unsafe { SetDisplayConfig(None, None, SDC_APPLY | SDC_TOPOLOGY_EXTEND) };
+    let n = disposition_active()?.chemins.len();
+    Ok(format!(
+        "écran virtuel retiré ; aucun écran du PC rallumé par Windows en 5 s, mode étendu demandé (code {r}) : {n} écran(s) allumé(s)"
+    ))
+}
+
+/// Vrai si un périphérique de l'écran virtuel est actif (pas désactivé)
+pub fn virtuel_actif() -> Result<bool, String> {
+    Ok(noeuds()?.into_iter().any(|noeud| {
+        let mut etat = CM_DEVNODE_STATUS_FLAGS(0);
+        let mut probleme = CM_PROB(0);
+        // SAFETY: nœud de périphérique valide ; sorties dans des variables locales.
+        let lu = unsafe { CM_Get_DevNode_Status(&mut etat, &mut probleme, noeud, 0) };
+        !(lu == CR_SUCCESS && (etat.0 & DN_HAS_PROBLEM.0) != 0 && probleme == CM_PROB_DISABLED)
+    }))
+}
+
+/// Désactivation sans session ouverte (filet de sécurité du service quand personne n'est à la
+/// console), avec le même délai maximal. Rend le nombre de périphériques désactivés.
+pub fn retirer_sans_session() -> Result<usize, String> {
+    avec_delai(DELAI_DESACTIVATION, || activer(false)).unwrap_or_else(|| {
+        Err(format!(
+            "désactivation sans réponse en {} s",
+            DELAI_DESACTIVATION.as_secs()
+        ))
+    })
+}
+
+/// Écrans allumés : « \\.\DISPLAYn L × H à F Hz en (x, y) » (diagnostic, essais)
+pub fn decrire_disposition() -> Result<Vec<String>, String> {
+    let d = disposition_active()?;
+    Ok(d.chemins
+        .iter()
+        .map(|c| {
+            let nom = nom_source(c).unwrap_or_else(|| "?".into());
+            let f = c.targetInfo.refreshRate;
+            let hz = if f.Denominator == 0 {
+                0
+            } else {
+                (f.Numerator + f.Denominator / 2) / f.Denominator
+            };
+            // SAFETY: index simple (sans QDC_VIRTUAL_MODE_AWARE).
+            let i = unsafe { c.sourceInfo.Anonymous.modeInfoIdx } as usize;
+            match d.modes.get(i) {
+                Some(m) if m.infoType == DISPLAYCONFIG_MODE_INFO_TYPE_SOURCE => {
+                    // SAFETY: mode de type source, vérifié ci-dessus.
+                    let s = unsafe { m.Anonymous.sourceMode };
+                    format!(
+                        "{nom} {} × {} à {hz} Hz en ({}, {})",
+                        s.width, s.height, s.position.x, s.position.y
+                    )
+                }
+                _ => format!("{nom} (mode inconnu) à {hz} Hz"),
+            }
+        })
+        .collect())
+}
+
+/// Disposition active des écrans : chemins (écrans allumés) et modes
+struct Disposition {
+    chemins: Vec<DISPLAYCONFIG_PATH_INFO>,
+    modes: Vec<DISPLAYCONFIG_MODE_INFO>,
+}
+
+fn disposition_active() -> Result<Disposition, String> {
+    for _ in 0..5 {
+        let (mut nc, mut nm) = (0u32, 0u32);
+        // SAFETY: sorties dans des variables locales.
+        let r = unsafe { GetDisplayConfigBufferSizes(QDC_ONLY_ACTIVE_PATHS, &mut nc, &mut nm) };
+        if r.is_err() {
+            return Err(format!(
+                "disposition des écrans : {}",
+                windows::core::Error::from_hresult(r.to_hresult())
+            ));
+        }
+        let mut chemins = vec![DISPLAYCONFIG_PATH_INFO::default(); nc as usize];
+        let mut modes = vec![DISPLAYCONFIG_MODE_INFO::default(); nm as usize];
+        // SAFETY: tableaux aux tailles annoncées.
+        let r = unsafe {
+            QueryDisplayConfig(
+                QDC_ONLY_ACTIVE_PATHS,
+                &mut nc,
+                chemins.as_mut_ptr(),
+                &mut nm,
+                modes.as_mut_ptr(),
+                None,
+            )
+        };
+        // La disposition a changé entre les deux appels : on recommence
+        if r == ERROR_INSUFFICIENT_BUFFER {
+            continue;
+        }
+        if r.is_err() {
+            return Err(format!(
+                "disposition des écrans : {}",
+                windows::core::Error::from_hresult(r.to_hresult())
+            ));
+        }
+        chemins.truncate(nc as usize);
+        modes.truncate(nm as usize);
+        return Ok(Disposition { chemins, modes });
+    }
+    Err("disposition des écrans : elle change sans cesse".into())
+}
+
+/// Nom système (`\\.\DISPLAYn`) de la source d'un chemin
+fn nom_source(chemin: &DISPLAYCONFIG_PATH_INFO) -> Option<String> {
+    let mut n = DISPLAYCONFIG_SOURCE_DEVICE_NAME::default();
+    n.header.r#type = DISPLAYCONFIG_DEVICE_INFO_GET_SOURCE_NAME;
+    n.header.size = size_of::<DISPLAYCONFIG_SOURCE_DEVICE_NAME>() as u32;
+    n.header.adapterId = chemin.sourceInfo.adapterId;
+    n.header.id = chemin.sourceInfo.id;
+    // SAFETY: en-tête suivi de sa structure complète, à la taille annoncée.
+    if unsafe { DisplayConfigGetDeviceInfo(&mut n.header) } != 0 {
+        return None;
+    }
+    let fin = n
+        .viewGdiDeviceName
+        .iter()
+        .position(|&c| c == 0)
+        .unwrap_or(n.viewGdiDeviceName.len());
+    Some(String::from_utf16_lossy(&n.viewGdiDeviceName[..fin]))
+}
+
+/// L'écran `nom` seul allumé, en (0, 0) donc principal ; disposition enregistrée dans Windows.
+/// Rend le nombre d'écrans éteints.
+fn garder_seul(nom: &str) -> Result<usize, String> {
+    let d = disposition_active()?;
+    let chemin = d
+        .chemins
+        .iter()
+        .find(|c| nom_source(c).as_deref() == Some(nom))
+        .copied()
+        .ok_or_else(|| format!("{nom} absent des écrans allumés"))?;
+    // SAFETY: lecture des index de mode (sans QDC_VIRTUAL_MODE_AWARE, ce sont des index simples).
+    let (i_source, i_cible) = unsafe {
+        (
+            chemin.sourceInfo.Anonymous.modeInfoIdx as usize,
+            chemin.targetInfo.Anonymous.modeInfoIdx as usize,
+        )
+    };
+    let mut source = *d
+        .modes
+        .get(i_source)
+        .ok_or_else(|| format!("mode de {nom} introuvable"))?;
+    // SAFETY: lecture du mode source (infoType SOURCE, vérifié juste après).
+    let position = unsafe { source.Anonymous.sourceMode.position };
+    if source.infoType != DISPLAYCONFIG_MODE_INFO_TYPE_SOURCE {
+        return Err(format!("mode de {nom} inattendu"));
+    }
+    if d.chemins.len() == 1 && position.x == 0 && position.y == 0 {
+        return Ok(0);
+    }
+    source.Anonymous.sourceMode.position = POINTL { x: 0, y: 0 };
+    let mut p = chemin;
+    let mut modes = vec![source];
+    p.sourceInfo.Anonymous.modeInfoIdx = 0;
+    match d.modes.get(i_cible) {
+        Some(cible) => {
+            modes.push(*cible);
+            p.targetInfo.Anonymous.modeInfoIdx = 1;
+        }
+        None => p.targetInfo.Anonymous.modeInfoIdx = MODE_ABSENT,
+    }
+    // SAFETY: un chemin et ses modes, cohérents entre eux.
+    let r = unsafe {
+        SetDisplayConfig(
+            Some(&[p]),
+            Some(&modes),
+            SDC_APPLY | SDC_USE_SUPPLIED_DISPLAY_CONFIG | SDC_ALLOW_CHANGES | SDC_SAVE_TO_DATABASE,
+        )
+    };
+    if r != 0 {
+        return Err(format!(
+            "écrans du PC impossibles à éteindre : {}",
+            windows::core::Error::from_hresult(WIN32_ERROR(r as u32).to_hresult())
+        ));
+    }
+    Ok(d.chemins.len() - 1)
 }
 
 /// Nom système (`\\.\DISPLAYn`) de l'écran virtuel s'il est branché au bureau
@@ -607,6 +893,18 @@ mod tests {
         assert_eq!(xml.matches("<resolution>").count(), 1);
         assert!(!dossier.join("vdd_settings.xml.tmp").exists());
         let _ = std::fs::remove_dir_all(&dossier);
+    }
+
+    #[test]
+    fn delai_maximal() {
+        assert_eq!(avec_delai(Duration::from_secs(5), || 7), Some(7));
+        let debut = Instant::now();
+        let bloque = avec_delai(Duration::from_millis(200), || {
+            std::thread::sleep(Duration::from_secs(5));
+            7
+        });
+        assert_eq!(bloque, None);
+        assert!(debut.elapsed() < Duration::from_secs(2));
     }
 
     #[test]
