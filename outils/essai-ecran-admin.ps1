@@ -74,8 +74,25 @@ try {
     Write-Note 'Pilote signé (certificat de développement d''un jour)'
 
     Measure-Etape 'Installation' @('essai-ecran', 'installer', (Join-Path $paquet 'AccioVDD.inf'))
+    # Journal d'installation de Windows : autres périphériques que Windows a voulu redémarrer
+    $setup = @(Get-Content (Join-Path $env:windir 'INF\setupapi.dev.log') -Tail 3000)
+    $section = ($setup | Select-String '^>>>  \[Device Install \(UpdateDriverForPlugAndPlayDevices\) - Root\\AccioVDD\]' | Select-Object -Last 1).LineNumber
+    if ($section) {
+        $lignes = $setup[($section - 1)..($setup.Count - 1)]
+        $fin = ($lignes | Select-String '^<<<  \[Exit status' | Select-Object -First 1).LineNumber
+        if ($fin) { $lignes = $lignes[0..($fin - 1)] }
+        $autres = @($lignes | Select-String 'Query-remove: (\S+)' | ForEach-Object { $_.Matches[0].Groups[1].Value })
+        Write-Note "Autres périphériques redémarrés à l'installation : $(if ($autres) { $autres -join ', ' } else { 'aucun' }) ; fichiers copiés hors du magasin : $(if ($lignes -match 'Existing files modified') { 'oui' } else { 'non' })"
+    } else {
+        Write-Note 'Section d''installation introuvable dans setupapi.dev.log'
+    }
+    Write-Note "DLL copiée dans drivers\UMDF : $(Test-Path (Join-Path $env:windir 'System32\drivers\UMDF\AccioVDD.dll'))"
     for ($cycle = 1; $cycle -le $Cycles; $cycle++) {
         Measure-Etape "Afficher $cycle" @('essai-ecran', 'afficher', "$Largeur", "$Hauteur", "$Frequence", '--journal')
+        if ($cycle -eq 1) {
+            $ecran = @(Get-PnpDevice -Class Monitor -PresentOnly -ErrorAction SilentlyContinue | Where-Object { $_.InstanceId -like 'DISPLAY\ACX0001\*' })
+            Write-Note "Écran vu par Windows comme ACX0001 : $(if ($ecran) { 'oui' } else { 'non' })"
+        }
         Start-Sleep -Seconds 3
         Write-Note "Branché juste avant le masquage $cycle : $(if (Test-Branche) { 'oui' } else { 'non, éteint par un autre programme' })"
         Measure-Etape "Masquer $cycle" @('essai-ecran', 'masquer')

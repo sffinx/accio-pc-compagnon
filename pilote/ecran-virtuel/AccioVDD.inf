@@ -13,10 +13,12 @@ Provider=%ManufacturerName%
 CatalogFile=AccioVDD.cat
 DriverVer =
 
+; Accio PC : Windows 11 (build 22000) au minimum, comme le compagnon ; DIRID 13 pour un pilote UMDF
+; demande au moins Windows 10 1803 (17134)
 [Manufacturer]
-%ManufacturerName%=Standard,NT$ARCH$
+%ManufacturerName%=Standard,NT$ARCH$.10.0...22000
 
-[Standard.NT$ARCH$]
+[Standard.NT$ARCH$.10.0...22000]
 %DeviceName%=MyDevice_Install, Root\AccioVDD
 
 [SourceDisksFiles]
@@ -49,11 +51,13 @@ UmdfKernelModeClientPolicy = AllowKernelModeClients
 
 [AccioVDD_Install]
 UmdfLibraryVersion=$UMDFVERSION$
-ServiceBinary=%12%\UMDF\AccioVDD.dll
+ServiceBinary=%13%\AccioVDD.dll
 UmdfExtensions = IddCx0102
 
+; Accio PC : la DLL reste dans le magasin de pilotes (DIRID 13). Une copie dans drivers\UMDF
+; faisait redémarrer par Windows tous les écrans virtuels du PC (même service WUDFRd).
 [DestinationDirs]
-UMDriverCopy=12,UMDF ; drivers\umdf
+UMDriverCopy=13
 
 [UMDriverCopy]
 AccioVDD.dll
