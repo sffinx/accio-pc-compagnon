@@ -7,6 +7,8 @@
 //!   dans la session ouverte (droits d'administrateur).
 //! - `accio-pc essai-ecran installer <inf> | afficher <largeur> <hauteur> <hz> | masquer | retirer` :
 //!   écran virtuel d'Accio PC (droits d'administrateur).
+//! - `accio-pc essai-reseau [--base <port>]` : pont réseau (accès partout) vers le moteur d'essai,
+//!   commandes au clavier ; `accio-pc-reseau.exe` doit être à côté (voir `reseau/pont`).
 //! - `accio-pc service --nom <nom> --moteur <dossier> --journal <fichier>` : lancé par Windows.
 //! - `accio-pc arreter-moteur <pid>` : lancé par le service, arrête le moteur proprement.
 //!
@@ -17,6 +19,7 @@ mod association;
 mod ecran_virtuel;
 mod materiel;
 mod moteur;
+mod reseau;
 #[cfg(windows)]
 mod service;
 
@@ -27,6 +30,7 @@ use std::time::{Duration, Instant};
 const USAGE: &str = "Usage : accio-pc materiel [--json]
        accio-pc essai-association [--retirer-ensuite]
        accio-pc essai-service installer|retirer
+       accio-pc essai-reseau [--base <port>]
        accio-pc essai-ecran installer <inf> | afficher <largeur> <hauteur> <hz> [--journal] | masquer | lister | retirer";
 
 fn main() -> ExitCode {
@@ -62,6 +66,7 @@ fn main() -> ExitCode {
             Some(pid) => resultat(service::envoyer_ctrl_c(pid)),
             None => resultat(Err("numéro de processus attendu".into())),
         },
+        Some("essai-reseau") => resultat(essai_reseau(&args[1..])),
         #[cfg(windows)]
         Some("essai-service") => resultat(essai_service(args.get(1).map(String::as_str))),
         #[cfg(windows)]
@@ -188,6 +193,79 @@ fn essai_ecran(args: &[String]) -> Result<(), String> {
             "essai-ecran installer <inf> | afficher <largeur> <hauteur> <hz> | masquer | retirer"
                 .into(),
         ),
+    }
+}
+
+/// Pont réseau d'essai : le nœud du compagnon, dans le compte de l'utilisateur, relaie vers le
+/// moteur d'essai (`outils/moteur-essai.ps1`, port 51989 par défaut). Sans droits
+/// d'administrateur : son état est dans le dossier de développement.
+fn essai_reseau(args: &[String]) -> Result<(), String> {
+    use std::io::BufRead;
+    let base = match args.iter().position(|a| a == "--base") {
+        Some(i) => args
+            .get(i + 1)
+            .and_then(|v| v.parse::<u16>().ok())
+            .ok_or("port de base attendu après --base")?,
+        None => 51989,
+    };
+    let exe = reseau::chemin_exe()?;
+    if !exe.is_file() {
+        return Err(format!(
+            "{} absent : dans reseau/pont, go build -tags ts_omit_logtail -o {}",
+            exe.display(),
+            exe.display()
+        ));
+    }
+    let dossier = dossier_dev()?.join("reseau");
+    let nom = std::env::var("COMPUTERNAME").unwrap_or_else(|_| "pc".into());
+    let mut pont = reseau::Pont::lancer(
+        &reseau::Reglages {
+            exe: &exe,
+            dossier: &dossier,
+            nom: &nom,
+            base,
+        },
+        afficher_etat_reseau,
+        |ligne| eprintln!("{ligne}"),
+    )?;
+    println!("Commandes : connexion, prolonger, pause, reprise, deconnexion, quitter");
+    for ligne in std::io::stdin().lock().lines() {
+        let ligne = ligne.map_err(|e| e.to_string())?;
+        match ligne.trim() {
+            "" => {}
+            "quitter" => break,
+            _ if !pont.en_marche() => return Err("le pont réseau s'est arrêté".into()),
+            texte => match reseau::Commande::depuis(texte) {
+                Some(c) => pont.commande(c)?,
+                None => eprintln!("Commande inconnue"),
+            },
+        }
+    }
+    println!("Dernier état : {}", pont.etat().resume());
+    pont.arreter(Duration::from_secs(10))
+}
+
+fn afficher_etat_reseau(e: &reseau::EtatReseau) {
+    println!("Accès partout : {}", e.resume());
+    if !e.compte.is_empty() {
+        println!("  compte : {}", e.compte);
+    }
+    if !e.nom.is_empty() {
+        println!("  nom du PC : {}", e.nom);
+    }
+    if e.expiration > 0 {
+        let maintenant = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_secs() as i64)
+            .unwrap_or(0);
+        println!(
+            "  fin de la connexion dans {} jours",
+            (e.expiration - maintenant) / 86_400
+        );
+    }
+    if !e.lien.is_empty() {
+        // Console de l'utilisateur seulement : jamais dans un journal
+        println!("  lien à ouvrir pour se connecter : {}", e.lien);
     }
 }
 
