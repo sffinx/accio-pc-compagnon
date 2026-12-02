@@ -9,12 +9,15 @@
 //!   écran virtuel d'Accio PC (droits d'administrateur).
 //! - `accio-pc essai-reseau [--base <port>]` : pont réseau (accès partout) vers le moteur d'essai,
 //!   commandes au clavier ; `accio-pc-reseau.exe` doit être à côté (voir `reseau/pont`).
-//! - `accio-pc service --nom <nom> --moteur <dossier> --journal <fichier>` : lancé par Windows.
+//! - `accio-pc service --nom <nom> --moteur <dossier> --journal <fichier> [--reseau <dossier>
+//!   --base <port>]` : lancé par Windows ; avec `--reseau`, le service lance aussi le pont réseau.
 //! - `accio-pc arreter-moteur <pid>` : lancé par le service, arrête le moteur proprement.
 //!
 //! Le reste suit les étapes du document de conception (voir `AGENTS.md`).
 
 mod association;
+#[cfg(windows)]
+mod dossiers;
 #[cfg(windows)]
 mod ecran_virtuel;
 mod materiel;
@@ -54,10 +57,24 @@ fn main() -> ExitCode {
                     .and_then(|i| args.get(i + 1))
                     .map(PathBuf::from)
             };
-            match (valeur("--nom"), valeur("--moteur"), valeur("--journal")) {
-                (Some(nom), Some(moteur), Some(journal)) => {
-                    resultat(service::executer(&nom.to_string_lossy(), &moteur, &journal))
+            let base = valeur("--base").map(|b| b.to_string_lossy().parse::<u16>());
+            let reseau = match (valeur("--reseau"), base) {
+                (None, None) => Ok(None),
+                (Some(dossier), Some(Ok(base))) => {
+                    Ok(Some(service::ReseauService { dossier, base }))
                 }
+                _ => Err("--reseau et --base vont ensemble (port valide)".to_owned()),
+            };
+            match (
+                valeur("--nom"),
+                valeur("--moteur"),
+                valeur("--journal"),
+                reseau,
+            ) {
+                (Some(nom), Some(moteur), Some(journal), Ok(reseau)) => resultat(
+                    service::executer(&nom.to_string_lossy(), &moteur, &journal, reseau),
+                ),
+                (_, _, _, Err(e)) => resultat(Err(e)),
                 _ => resultat(Err("paramètres du service incomplets".into())),
             }
         }
@@ -98,26 +115,43 @@ fn dossier_dev() -> Result<PathBuf, String> {
         .ok_or_else(|| "LOCALAPPDATA absent".into())
 }
 
-/// Service d'essai : lance le moteur d'essai (`outils/moteur-essai.ps1 -Preparer`)
+/// Service d'essai : lance le moteur d'essai (`outils/moteur-essai.ps1 -Preparer`) et le pont
+/// réseau vers lui. Tout son état est dans `ProgramData\AccioPC-essai`.
 #[cfg(windows)]
 fn essai_service(action: Option<&str>) -> Result<(), String> {
     const NOM: &str = "AccioPCEssai";
-    let journal = std::env::var_os("ProgramData")
-        .map(|d| Path::new(&d).join("AccioPC-essai").join("service.log"))
+    let racine = std::env::var_os("ProgramData")
+        .map(|d| Path::new(&d).join("AccioPC-essai"))
         .ok_or("ProgramData absent")?;
+    let journal = racine.join("service.log");
     match action {
         Some("installer") => {
             let moteur = dossier_dev()?.join("moteur");
-            if !moteur.join("sunshine.exe").exists() {
+            let infos = moteur.join("accio-essai.json");
+            if !moteur.join("sunshine.exe").exists() || !infos.exists() {
                 return Err(format!(
                     "moteur d'essai absent de {} (outils/moteur-essai.ps1 -Preparer)",
                     moteur.display()
                 ));
             }
-            if let Some(d) = journal.parent() {
-                std::fs::create_dir_all(d).map_err(|e| format!("{} : {e}", d.display()))?;
+            let texte = std::fs::read_to_string(&infos)
+                .map_err(|e| format!("{} : {e}", infos.display()))?;
+            let essai: MoteurEssai = serde_json::from_str(texte.trim_start_matches('\u{feff}'))
+                .map_err(|e| format!("{} : {e}", infos.display()))?;
+            let exe = reseau::chemin_exe()?;
+            if !exe.is_file() {
+                return Err(format!(
+                    "{} absent : dans reseau/pont, go build -tags ts_omit_logtail -o {}",
+                    exe.display(),
+                    exe.display()
+                ));
             }
-            service::installer(NOM, "Accio PC (essai)", &moteur, &journal)?;
+            dossiers::proteger(&racine, dossiers::SYSTEME)?;
+            let reseau = service::ReseauService {
+                dossier: racine.join("reseau"),
+                base: essai.port,
+            };
+            service::installer(NOM, "Accio PC (essai)", &moteur, &journal, Some(&reseau))?;
             println!(
                 "Service {NOM} installé et démarré. Journal : {}",
                 journal.display()

@@ -230,6 +230,13 @@ impl Pont {
         matches!(self.enfant.try_wait(), Ok(None))
     }
 
+    /// Handle du processus, valide tant que `self` vit : le service attend sa fin dessus
+    #[cfg(windows)]
+    pub fn processus(&self) -> std::os::windows::io::RawHandle {
+        use std::os::windows::io::AsRawHandle as _;
+        self.enfant.as_raw_handle()
+    }
+
     pub fn commande(&mut self, c: Commande) -> Result<(), String> {
         let entree = self.entree.as_mut().ok_or("pont réseau arrêté")?;
         entree

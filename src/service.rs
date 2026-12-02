@@ -9,13 +9,18 @@
 //!   nouvelle session ; moteur arrêté seul : relance 3 s plus tard ;
 //! - arrêt propre : Ctrl+C envoyé à la console du moteur par un petit processus d'aide lancé dans
 //!   sa session (`accio-pc arreter-moteur <pid>`), arrêt forcé après 20 s.
+//!
+//! Le pont réseau (accès partout, voir `reseau`) tourne à côté, sous le compte système, en
+//! session 0 : il n'a besoin que du réseau. Son état (la clé du PC dans le réseau) est dans un
+//! dossier réservé au système et aux administrateurs. Relancé s'il s'arrête : 3 s plus tard,
+//! puis jusqu'à 60 s s'il retombe aussitôt ; arrêté avec le service (fin de son entrée).
 
 use std::ffi::{OsStr, OsString, c_void};
 use std::io::Write as _;
 use std::os::windows::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
-use std::sync::OnceLock;
-use std::time::Duration;
+use std::sync::{Mutex, OnceLock};
+use std::time::{Duration, Instant};
 
 use windows::Win32::Foundation::{CloseHandle, GENERIC_WRITE, HANDLE, WAIT_OBJECT_0};
 use windows::Win32::Security::{
@@ -54,15 +59,27 @@ use windows_service::{define_windows_service, service_dispatcher};
 /// Code de sortie du moteur quand Windows s'arrête : le service s'arrête avec lui
 const ERREUR_ARRET_EN_COURS: u32 = 1115; // ERROR_SHUTDOWN_IN_PROGRESS
 const DELAI_RELANCE: u32 = 3000;
+const DELAI_RELANCE_MAX: u32 = 60_000;
 const DELAI_ARRET_PROPRE: u32 = 20_000;
+/// Un pont qui a tourné moins longtemps est « retombé aussitôt » : la pause double
+const MARCHE_STABLE: Duration = Duration::from_secs(30);
+
+/// Accès partout : dossier d'état du pont et port de base du moteur
+pub struct ReseauService {
+    pub dossier: PathBuf,
+    pub base: u16,
+}
 
 struct Reglages {
     nom: String,
     moteur: PathBuf,
     journal: PathBuf,
+    reseau: Option<ReseauService>,
 }
 
 static REGLAGES: OnceLock<Reglages> = OnceLock::new();
+/// Lignes du journal écrites une à la fois (le service et le fil du pont y écrivent)
+static JOURNAL: Mutex<()> = Mutex::new(());
 
 /// Événement Windows partagé avec le gestionnaire de contrôle (objet noyau, sûr entre fils)
 #[derive(Clone, Copy)]
@@ -84,12 +101,18 @@ impl Evenement {
 define_windows_service!(entree_service, principal);
 
 /// Point d'entrée du processus de service (`accio-pc service --nom … --moteur …`)
-pub fn executer(nom: &str, moteur: &Path, journal: &Path) -> Result<(), String> {
+pub fn executer(
+    nom: &str,
+    moteur: &Path,
+    journal: &Path,
+    reseau: Option<ReseauService>,
+) -> Result<(), String> {
     REGLAGES
         .set(Reglages {
             nom: nom.into(),
             moteur: moteur.into(),
             journal: journal.into(),
+            reseau,
         })
         .map_err(|_| "service déjà lancé")?;
     service_dispatcher::start(nom, entree_service)
@@ -103,7 +126,7 @@ fn principal(_arguments: Vec<OsString>) {
     }
 }
 
-fn boucle(r: &Reglages) -> Result<(), String> {
+fn boucle(r: &'static Reglages) -> Result<(), String> {
     // SAFETY: événements anonymes, fermés à la fin de la fonction.
     let arret = Evenement(
         unsafe { CreateEventW(None, true, false, PCWSTR::null()) }.map_err(|e| e.to_string())?,
@@ -144,7 +167,20 @@ fn boucle(r: &Reglages) -> Result<(), String> {
         .map_err(|e| e.to_string())?;
     journaliser(r, "Service démarré");
 
+    let pont = r
+        .reseau
+        .as_ref()
+        .map(|reseau| std::thread::spawn(move || superviser_pont(r, reseau, arret)));
+
     let resultat = surveiller(r, arret, session);
+
+    // Le moteur a pu s'arrêter seul (arrêt de Windows) : le pont s'arrête aussi
+    arret.declencher();
+    if let Some(fil) = pont
+        && fil.join().is_err()
+    {
+        journaliser(r, "Le fil du pont réseau s'est arrêté sur une erreur");
+    }
 
     let _ = statut.set_service_status(etat(ServiceState::Stopped, ServiceControlAccept::empty()));
     // SAFETY: plus personne n'attend ces événements (le gestionnaire ne reçoit plus rien une
@@ -188,6 +224,74 @@ fn surveiller(r: &Reglages, arret: Evenement, session: Evenement) -> Result<(), 
         if arreter_service {
             return Ok(());
         }
+    }
+}
+
+/// Pont réseau : lancé avec le service, relancé s'il s'arrête, arrêté par l'événement `arret`
+fn superviser_pont(r: &'static Reglages, reseau: &'static ReseauService, arret: Evenement) {
+    let pret = reseau
+        .dossier
+        .parent()
+        .map_or(Ok(()), |parent| {
+            crate::dossiers::proteger(parent, crate::dossiers::SYSTEME)
+        })
+        .and_then(|()| crate::dossiers::proteger(&reseau.dossier, crate::dossiers::SYSTEME))
+        .and_then(|()| crate::reseau::chemin_exe());
+    let exe = match pret {
+        Ok(exe) => exe,
+        Err(e) => {
+            journaliser(r, &format!("Accès partout impossible : {e}"));
+            return;
+        }
+    };
+    let nom = std::env::var("COMPUTERNAME").unwrap_or_else(|_| "pc".into());
+    let mut pause = DELAI_RELANCE;
+    loop {
+        let debut = Instant::now();
+        let lance = crate::reseau::Pont::lancer(
+            &crate::reseau::Reglages {
+                exe: &exe,
+                dossier: &reseau.dossier,
+                nom: &nom,
+                base: reseau.base,
+            },
+            // Résumé seulement : ni lien de connexion, ni adresse, ni compte
+            move |e| journaliser(r, &format!("Accès partout : {}", e.resume())),
+            move |ligne| journaliser(r, ligne),
+        );
+        match lance {
+            Ok(mut pont) => {
+                journaliser(r, "Pont réseau lancé");
+                let objets = [arret.0, HANDLE(pont.processus())];
+                // SAFETY: deux handles valides (le processus reste ouvert tant que `pont` vit).
+                let signal = unsafe { WaitForMultipleObjects(&objets, false, INFINITE) };
+                if signal == WAIT_OBJECT_0 {
+                    if let Err(e) = pont.arreter(Duration::from_secs(10)) {
+                        journaliser(r, &e);
+                    }
+                    journaliser(r, "Pont réseau arrêté");
+                    return;
+                }
+                // Déjà arrêté : récupère sa fin et ses dernières lignes
+                let _ = pont.arreter(Duration::from_secs(1));
+                if debut.elapsed() >= MARCHE_STABLE {
+                    pause = DELAI_RELANCE;
+                }
+                journaliser(
+                    r,
+                    &format!(
+                        "Le pont réseau s'est arrêté : relance dans {} s",
+                        pause / 1000
+                    ),
+                );
+            }
+            Err(e) => journaliser(r, &format!("{e} : nouvel essai dans {} s", pause / 1000)),
+        }
+        // SAFETY: handle valide tant que le service tourne (`boucle` attend ce fil).
+        if unsafe { WaitForSingleObject(arret.0, pause) } == WAIT_OBJECT_0 {
+            return;
+        }
+        pause = (pause * 2).min(DELAI_RELANCE_MAX);
     }
 }
 
@@ -536,29 +640,53 @@ fn large(texte: &str) -> Vec<u16> {
 fn journaliser(r: &Reglages, message: &str) {
     // SAFETY: fonction sans paramètre d'entrée.
     let t = unsafe { windows::Win32::System::SystemInformation::GetLocalTime() };
+    let ligne = format!(
+        "{:04}-{:02}-{:02} {:02}:{:02}:{:02}.{:03} {message}\n",
+        t.wYear, t.wMonth, t.wDay, t.wHour, t.wMinute, t.wSecond, t.wMilliseconds
+    );
+    let _verrou = JOURNAL.lock();
     if let Ok(mut f) = std::fs::OpenOptions::new()
         .create(true)
         .append(true)
         .open(&r.journal)
     {
-        let _ = writeln!(
-            f,
-            "{:04}-{:02}-{:02} {:02}:{:02}:{:02}.{:03} {message}",
-            t.wYear, t.wMonth, t.wDay, t.wHour, t.wMinute, t.wSecond, t.wMilliseconds
-        );
+        let _ = f.write_all(ligne.as_bytes());
     }
 }
 
 // --- Installation et retrait (droits d'administrateur) ---
 
 /// Crée et démarre le service, sous le compte système, avec ce même exécutable
-pub fn installer(nom: &str, affichage: &str, moteur: &Path, journal: &Path) -> Result<(), String> {
+pub fn installer(
+    nom: &str,
+    affichage: &str,
+    moteur: &Path,
+    journal: &Path,
+    reseau: Option<&ReseauService>,
+) -> Result<(), String> {
     let gestionnaire = ServiceManager::local_computer(
         None::<&str>,
         ServiceManagerAccess::CONNECT | ServiceManagerAccess::CREATE_SERVICE,
     )
     .map_err(|e| format!("gestionnaire de services (droits d'administrateur ?) : {e}"))?;
     let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+    let mut arguments: Vec<OsString> = vec![
+        "service".into(),
+        "--nom".into(),
+        nom.into(),
+        "--moteur".into(),
+        moteur.into(),
+        "--journal".into(),
+        journal.into(),
+    ];
+    if let Some(reseau) = reseau {
+        arguments.extend([
+            "--reseau".into(),
+            reseau.dossier.clone().into(),
+            "--base".into(),
+            reseau.base.to_string().into(),
+        ]);
+    }
     let info = ServiceInfo {
         name: nom.into(),
         display_name: affichage.into(),
@@ -566,15 +694,7 @@ pub fn installer(nom: &str, affichage: &str, moteur: &Path, journal: &Path) -> R
         start_type: ServiceStartType::OnDemand,
         error_control: ServiceErrorControl::Normal,
         executable_path: exe,
-        launch_arguments: vec![
-            "service".into(),
-            "--nom".into(),
-            nom.into(),
-            "--moteur".into(),
-            moteur.into(),
-            "--journal".into(),
-            journal.into(),
-        ],
+        launch_arguments: arguments,
         dependencies: vec![],
         account_name: None, // compte système
         account_password: None,

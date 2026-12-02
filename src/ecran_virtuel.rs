@@ -25,16 +25,9 @@ use windows::Win32::Devices::DeviceAndDriverInstallation::{
     SetupDiGetClassDevsW, SetupDiGetDeviceRegistryPropertyW, SetupDiOpenDevRegKey,
     SetupDiSetDeviceRegistryPropertyW, SetupUninstallOEMInfW, UpdateDriverForPlugAndPlayDevicesW,
 };
-use windows::Win32::Foundation::{
-    CloseHandle, ERROR_FILE_NOT_FOUND, GENERIC_READ, GENERIC_WRITE, HLOCAL, LocalFree,
-};
-use windows::Win32::Security::Authorization::{
-    ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1,
-};
-use windows::Win32::Security::{PSECURITY_DESCRIPTOR, SECURITY_ATTRIBUTES};
+use windows::Win32::Foundation::{CloseHandle, ERROR_FILE_NOT_FOUND, GENERIC_READ, GENERIC_WRITE};
 use windows::Win32::Storage::FileSystem::{
-    CreateDirectoryW, CreateFileW, FILE_FLAGS_AND_ATTRIBUTES, FILE_SHARE_NONE, OPEN_EXISTING,
-    WriteFile,
+    CreateFileW, FILE_FLAGS_AND_ATTRIBUTES, FILE_SHARE_NONE, OPEN_EXISTING, WriteFile,
 };
 use windows::Win32::System::Pipes::{
     PIPE_READMODE_MESSAGE, SetNamedPipeHandleState, WaitNamedPipeW,
@@ -62,36 +55,17 @@ const TUBE: PCWSTR = w!("\\\\.\\pipe\\AccioPCEcranVirtuel");
 const CLE_REGISTRE: PCWSTR = w!("SOFTWARE\\Accio PC\\EcranVirtuel");
 const CLE_PARENTE: PCWSTR = w!("SOFTWARE\\Accio PC");
 
-/// Dossier des réglages (ACL protégée : système et administrateurs, LocalService en écriture
-/// pour le pilote) et sa déclaration dans le registre
+/// Droits du dossier des réglages : système et administrateurs, LocalService (le pilote) en
+/// écriture ; propriétaire Administrateurs
+const DROITS_REGLAGES: &str = "O:BAD:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;0x1301bf;;;LS)";
+
+/// Dossier des réglages (et son parent `Accio PC`, voir `dossiers`) et sa déclaration dans le
+/// registre
 pub fn preparer(dossier: &Path) -> Result<(), String> {
     if let Some(parent) = dossier.parent() {
-        std::fs::create_dir_all(parent).map_err(|e| format!("{} : {e}", parent.display()))?;
+        crate::dossiers::proteger(parent, crate::dossiers::SYSTEME)?;
     }
-    if !dossier.exists() {
-        let mut sd = PSECURITY_DESCRIPTOR::default();
-        // SAFETY: SDDL constante ; descripteur libéré par LocalFree ci-dessous.
-        unsafe {
-            ConvertStringSecurityDescriptorToSecurityDescriptorW(
-                w!("D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;0x1301bf;;;LS)"),
-                SDDL_REVISION_1,
-                &mut sd,
-                None,
-            )
-        }
-        .map_err(|e| format!("droits du dossier : {e}"))?;
-        let attributs = SECURITY_ATTRIBUTES {
-            nLength: size_of::<SECURITY_ATTRIBUTES>() as u32,
-            lpSecurityDescriptor: sd.0,
-            bInheritHandle: false.into(),
-        };
-        let chemin = large(&dossier.to_string_lossy());
-        // SAFETY: chemin terminé par un zéro, attributs valides pendant l'appel.
-        let cree = unsafe { CreateDirectoryW(PCWSTR(chemin.as_ptr()), Some(&attributs)) };
-        // SAFETY: descripteur alloué par ConvertString…, libéré une fois.
-        unsafe { LocalFree(Some(HLOCAL(sd.0))) };
-        cree.map_err(|e| format!("{} : {e}", dossier.display()))?;
-    }
+    crate::dossiers::proteger(dossier, DROITS_REGLAGES)?;
     let mut cle = HKEY::default();
     // SAFETY: chemin constant ; clé fermée ci-dessous.
     let ouverte = unsafe {
