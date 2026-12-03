@@ -19,6 +19,10 @@ jobs:
       - name: Chaîne Rust
         run: rustup show active-toolchain
 
+      - name: Licences des bibliothèques (logiciel propriétaire)
+        shell: pwsh
+        run: ./outils/verifier-licences.ps1
+
       - name: Mise en forme (rustfmt)
         run: cargo fmt --check
 
@@ -190,6 +194,10 @@ jobs:
 
       - name: Modules à jour
         run: go mod tidy -diff
+
+      - name: Licences des modules (logiciel propriétaire)
+        shell: pwsh
+        run: ../../outils/verifier-licences.ps1 -Go .
 
       - name: Mise en forme (gofmt)
         run: |

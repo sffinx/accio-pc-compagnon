@@ -6,7 +6,7 @@ Le logiciel PC de l'appli iPhone Accio PC : il installe, configure et surveille 
 
 - Windows 11, x64.
 - Écrit en Rust ; accès partout par Tailscale intégré (Go).
-- Licence GPL-3.0.
+- Tous droits réservés (`LICENSE`). Le moteur de streaming, programme distinct, est sous GPL-3.0 (`licences/moteur`).
 
 ## Compiler
 

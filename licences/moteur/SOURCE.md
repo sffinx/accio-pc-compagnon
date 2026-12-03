@@ -10,7 +10,7 @@ Le code source correspondant à l'exécutable livré se compose de :
    - https://github.com/LizardByte/Sunshine/tree/63d35f702ee9e362e43263742981836ec0710384
    - FFmpeg précompilé par LizardByte, version `v2026.910.121303` de https://github.com/LizardByte/build-deps (source et recette dans ce dépôt, au même repère) ;
    - Boost 1.89.0 (https://github.com/boostorg/boost/releases/tag/boost-1.89.0).
-2. **Nos modifications et la recette de compilation**, dans le dépôt du compagnon (https://github.com/sffinx/accio-pc-compagnon), au commit de la version livrée :
+2. **Nos modifications et la recette de compilation**, sous GPL-3.0, jointes à chaque version dans l'archive du source modifié du moteur :
    - `moteur/renommer-source.ps1` ;
    - `moteur/correctifs/*.patch` ;
    - `outils/construire-moteur.ps1` (options de compilation) ;
@@ -34,4 +34,8 @@ Modifié par Accio PC le 2026-12-03 :
 ## Réserves de la page juridique d'origine
 
 - La GPL ne donne aucun droit sur les encodeurs vidéo inclus.
-- Qui vend l'accès au moteur doit obtenir lui-même les licences de brevets des codecs. Accio PC est gratuit, et l'encodage passe par l'encodeur matériel de la carte graphique.
+- Qui vend l'accès au moteur doit obtenir lui-même les licences de brevets des codecs. L'encodage passe par l'encodeur matériel de la carte graphique.
+
+## Marque
+
+Le nom « Accio PC », son logo et son icône ne sont concédés par aucune licence au titre du droit des marques (GPL-3.0, section 7 e). Une version modifiée du moteur ne peut pas les porter.

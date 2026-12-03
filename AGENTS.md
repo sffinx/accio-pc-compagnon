@@ -1,6 +1,6 @@
 # Accio PC, compagnon PC
 
-Codex = tout agent IA. Ce dépôt est **public** : aucune donnée personnelle (nom, adresse, compte, IP, chemin d'une machine), aucun secret, aucune clé privée, ni dans le code, ni dans les commits, ni dans les journaux de compilation.
+Codex = tout agent IA. Ce dépôt est **public pour l'instant** (privé avant la diffusion) : aucune donnée personnelle (nom, adresse, compte, IP, chemin d'une machine), aucun secret, aucune clé privée, ni dans le code, ni dans les commits, ni dans les journaux de compilation.
 
 ## Ce que c'est
 
@@ -162,7 +162,7 @@ La conception complète (architecture, association par QR code, synchronisation,
 
 ## Règles
 
-- **Compiler et tester sur le PC de développement d'abord**, pas en poussant pour voir. GitHub Actions reste la compilation de référence : SignPath ne signe que ce qui en sort, donc les versions publiées viennent de là.
+- **Compiler et tester sur le PC de développement d'abord**, pas en poussant pour voir. GitHub Actions reste la compilation de référence : les versions publiées en sortent.
 - **Rust 1.91.1**, fixé par `rust-toolchain.toml` (ici comme sur GitHub). Avant chaque commit : `cargo fmt`, `cargo clippy --all-targets -- -D warnings`, `cargo test`. Aucun avertissement accepté.
 - **Go 1.27.4** sur le PC de développement : installé pour l'utilisateur (`%LOCALAPPDATA%\Programs\Go`, archive officielle, SHA-256 vérifié), sans droits d'administrateur. Avant chaque commit dans `reseau/` : `gofmt -l .`, `go mod tidy -diff`, `go vet ./...` (dans `reseau/pont`, toujours avec `-tags ts_omit_logtail`), et les essais du module.
 - **Go** : mêmes versions que le pont de l'appli iPhone (Go 1.27.4, `tailscale.com` v1.106.1). Changer les deux ensemble.
@@ -176,6 +176,9 @@ La conception complète (architecture, association par QR code, synchronisation,
 
 ## Licence
 
-GPL-3.0 (`LICENSE`). Composants tiers : moteur dérivé de Sunshine (GPL-3.0 ; licence, source exact et modifications datées dans `licences/moteur`), Tailscale (BSD-3-Clause), Virtual Display Driver (MIT). Leurs licences et mentions seront livrées avec l'installateur.
+**Logiciel propriétaire, tous droits réservés** (`LICENSE`, décision du 2026-12-03). Ne jamais présenter le projet comme libre ou open source.
 
-À chaque version publiée : joindre l'archive du source modifié du moteur et celle de `build-deps` (FFmpeg) au repère indiqué (`licences/moteur/SOURCE.md`).
+- **Bibliothèques** : licences permissives seulement (MIT, Apache-2.0, ISC, BSD, Zlib, Unicode, Unlicense, CC0, BSL-1.0) ; MPL-2.0 admise sans modification ; Slint sous sa licence gratuite de bureau (`LicenseRef-Slint-Royalty-free-2.0`), avec la mention Slint dans « À propos ». Aucune GPL, LGPL ni AGPL. Vérifié à chaque compilation GitHub (`outils/verifier-licences.ps1`, Rust et pont Go) ; le lancer avant d'ajouter une dépendance.
+- **Moteur** : programme distinct sous GPL-3.0 (`moteur/`, `outils/construire-moteur.ps1`, `licences/moteur`). Ne jamais lier son code dans `accio-pc.exe` : processus séparé, ligne de commande et API locale seulement. À chaque version publiée : joindre l'archive du source modifié du moteur (correctifs et scripts compris) et celle de `build-deps` (FFmpeg) au repère indiqué (`licences/moteur/SOURCE.md`).
+- **Pilote d'écran** : dérivé de code sous MIT (Virtual Display Driver), mentions gardées (`pilote/ecran-virtuel/LICENSE-amont`).
+- Tailscale (BSD-3-Clause) et les autres licences tierces seront livrées avec l'installateur.
