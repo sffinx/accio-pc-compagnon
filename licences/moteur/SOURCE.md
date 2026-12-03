@@ -28,7 +28,8 @@ Modifié par Accio PC le 2026-12-03 :
 - noms « Sunshine » et « Moonlight » remplacés dans les identifiants et les chaînes du programme. Messages, fenêtre, profil du pilote NVIDIA, certificat, variables `ACCIO_CLIENT_*` et états `ACCIO_SERVER_*` ;
 - exécutable renommé `accio-pc-moteur.exe` ; ressources de version et icône d'Accio PC ;
 - interface web, icône de notification et outils annexes retirés de la compilation ;
-- test des encodeurs refait seulement quand les cartes graphiques changent, et non à chaque changement d'écran.
+- test des encodeurs refait seulement quand les cartes graphiques changent, et non à chaque changement d'écran ;
+- commande `--remove-nvprefs-profile`, qui retire le profil du pilote NVIDIA créé par le moteur (désinstallation).
 
 ## Réserves de la page juridique d'origine
 

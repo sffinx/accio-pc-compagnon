@@ -26,7 +26,8 @@ Aucun réglage ne les enlève. Décision du 2026-12-03 : compiler le moteur nous
    - ni interface web (jamais ouverte ; plus de Node.js à la compilation), ni outils annexes ;
    - nom du moteur donné au code : « Accio PC ».
 3. **Test des encodeurs gardé** (`correctifs/02-cache-encodeurs.patch`) : Sunshine refaisait ce test (environ 3 s) à chaque session, car l'écran virtuel change la liste des écrans. Il n'est refait que si les cartes graphiques elles-mêmes changent (identifiant, pilote, mémoire). Correctif écrit pour le profil téléphone du PC de développement, essayé sur 12 vraies connexions le 2026-12-02.
-4. **Compilation** (`outils/construire-moteur.ps1`) :
+4. **Retrait du profil NVIDIA à la désinstallation** (`correctifs/03-retrait-profil-nvidia.patch`) : `accio-pc-moteur.exe <config> --remove-nvprefs-profile` supprime le profil « Accio PC » du pilote, créé par le moteur à chaque lancement. Sans cela, il resterait dans le panneau NVIDIA après la désinstallation.
+5. **Compilation** (`outils/construire-moteur.ps1`) :
    - pas d'icône de notification (`SUNSHINE_ENABLE_TRAY=OFF`), icône `ressources/accio-pc.ico` ;
    - chemins de compilation retirés de l'exécutable (`-ffile-prefix-map`), horodatage PE à zéro, symboles retirés.
 

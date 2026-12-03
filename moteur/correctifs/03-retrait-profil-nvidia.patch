@@ -1,0 +1,185 @@
+diff --git a/src/entry_handler.cpp b/src/entry_handler.cpp
+index 27a626a..965d7fc 100644
+--- a/src/entry_handler.cpp
++++ b/src/entry_handler.cpp
+@@ -67,6 +67,16 @@ namespace args {
+     }
+     return 0;
+   }
++
++  int remove_nvprefs_profile() {
++    if (!nvprefs_instance.load()) {
++      // No NVIDIA driver: no profile
++      return 0;
++    }
++    const bool removed = nvprefs_instance.delete_application_profile();
++    nvprefs_instance.unload();
++    return removed ? 0 : 1;
++  }
+ #endif
+ }  // namespace args
+ 
+diff --git a/src/entry_handler.h b/src/entry_handler.h
+index 0e78eae..320dc18 100644
+--- a/src/entry_handler.h
++++ b/src/entry_handler.h
+@@ -82,6 +82,15 @@ namespace args {
+    * @return Process exit code from restoring NVIDIA profile preferences.
+    */
+   int restore_nvprefs_undo();
++
++  /**
++   * @brief Delete the engine NVIDIA application profile (Accio PC: called at uninstall).
++   *
++   * Without an NVIDIA driver there is nothing to delete.
++   *
++   * @return 0 when the profile is absent afterwards, 1 otherwise.
++   */
++  int remove_nvprefs_profile();
+ #endif
+ }  // namespace args
+ 
+diff --git a/src/main.cpp b/src/main.cpp
+index 31e1ea3..12ac219 100644
+--- a/src/main.cpp
++++ b/src/main.cpp
+@@ -92,6 +92,9 @@ std::map<std::string_view, std::function<int(const char *name, int argc, char **
+   {"restore-nvprefs-undo"sv, [](const char *name, int argc, char **argv) {
+      return args::restore_nvprefs_undo();
+    }},
++  {"remove-nvprefs-profile"sv, [](const char *name, int argc, char **argv) {
++     return args::remove_nvprefs_profile();
++   }},
+ #endif
+ };
+ 
+diff --git a/src/platform/windows/nvprefs/driver_settings.cpp b/src/platform/windows/nvprefs/driver_settings.cpp
+index d368338..ffd7c5d 100644
+--- a/src/platform/windows/nvprefs/driver_settings.cpp
++++ b/src/platform/windows/nvprefs/driver_settings.cpp
+@@ -307,4 +307,35 @@ namespace nvprefs {
+     return true;
+   }
+ 
++  bool driver_settings_t::delete_application_profile(bool &deleted) {
++    deleted = false;
++    if (!session_handle) {
++      return false;
++    }
++
++    NvAPI_UnicodeString profile_name = {};
++    fill_nvapi_string(profile_name, accio_application_profile_name);
++
++    NvDRSProfileHandle profile_handle = nullptr;
++    auto status = NvAPI_DRS_FindProfileByName(session_handle, profile_name, &profile_handle);
++    if (status == NVAPI_PROFILE_NOT_FOUND) {
++      return true;
++    }
++    if (status != NVAPI_OK) {
++      nvapi_error_message(status);
++      error_message("NvAPI_DRS_FindProfileByName() failed");
++      return false;
++    }
++
++    status = NvAPI_DRS_DeleteProfile(session_handle, profile_handle);
++    if (status != NVAPI_OK) {
++      nvapi_error_message(status);
++      error_message("NvAPI_DRS_DeleteProfile() failed");
++      return false;
++    }
++
++    deleted = true;
++    return true;
++  }
++
+ }  // namespace nvprefs
+diff --git a/src/platform/windows/nvprefs/driver_settings.h b/src/platform/windows/nvprefs/driver_settings.h
+index 7e1f4b2..6c42591 100644
+--- a/src/platform/windows/nvprefs/driver_settings.h
++++ b/src/platform/windows/nvprefs/driver_settings.h
+@@ -93,6 +93,14 @@ namespace nvprefs {
+      */
+     bool check_and_modify_application_profile(bool &modified);
+ 
++    /**
++     * @brief Delete the engine application profile, if present (Accio PC: uninstall).
++     *
++     * @param deleted Whether the profile existed and was deleted (settings need saving).
++     * @return True when the NVIDIA driver-settings operation succeeds.
++     */
++    bool delete_application_profile(bool &deleted);
++
+   private:
+     NvDRSSessionHandle session_handle = nullptr;
+   };
+diff --git a/src/platform/windows/nvprefs/nvapi_opensource_wrapper.cpp b/src/platform/windows/nvprefs/nvapi_opensource_wrapper.cpp
+index 735a580..27f1b3b 100644
+--- a/src/platform/windows/nvprefs/nvapi_opensource_wrapper.cpp
++++ b/src/platform/windows/nvprefs/nvapi_opensource_wrapper.cpp
+@@ -169,6 +169,17 @@ NVAPI_INTERFACE NvAPI_DRS_FindProfileByName(NvDRSSessionHandle hSession, NvAPI_U
+   return call_interface<decltype(NvAPI_DRS_FindProfileByName)>("NvAPI_DRS_FindProfileByName", hSession, profileName, phProfile);
+ }
+ 
++/**
++ * @brief Forward NvAPI_DRS_DeleteProfile to the loaded NVAPI DLL (Accio PC: uninstall).
++ *
++ * @param hSession Driver settings session handle.
++ * @param hProfile Profile to delete.
++ * @return NVAPI status returned by the driver.
++ */
++NVAPI_INTERFACE NvAPI_DRS_DeleteProfile(NvDRSSessionHandle hSession, NvDRSProfileHandle hProfile) {
++  return call_interface<decltype(NvAPI_DRS_DeleteProfile)>("NvAPI_DRS_DeleteProfile", hSession, hProfile);
++}
++
+ /**
+  * @brief Forward NvAPI_DRS_CreateApplication to the loaded NVAPI DLL.
+  *
+diff --git a/src/platform/windows/nvprefs/nvprefs_interface.cpp b/src/platform/windows/nvprefs/nvprefs_interface.cpp
+index fd2872b..d36bed3 100644
+--- a/src/platform/windows/nvprefs/nvprefs_interface.cpp
++++ b/src/platform/windows/nvprefs/nvprefs_interface.cpp
+@@ -220,4 +220,26 @@ namespace nvprefs {
+     return true;
+   }
+ 
++  bool nvprefs_interface::delete_application_profile() {
++    if (!pimpl->loaded) {
++      return false;
++    }
++
++    bool deleted = false;
++    if (!pimpl->driver_settings.delete_application_profile(deleted)) {
++      error_message("Couldn't delete application profile");
++      return false;
++    }
++    if (!deleted) {
++      info_message("No application profile to delete");
++      return true;
++    }
++    if (!pimpl->driver_settings.save_settings()) {
++      error_message("Couldn't save settings after deleting application profile");
++      return false;
++    }
++    info_message("Deleted application profile");
++    return true;
++  }
++
+ }  // namespace nvprefs
+diff --git a/src/platform/windows/nvprefs/nvprefs_interface.h b/src/platform/windows/nvprefs/nvprefs_interface.h
+index 1f682ce..e492f77 100644
+--- a/src/platform/windows/nvprefs/nvprefs_interface.h
++++ b/src/platform/windows/nvprefs/nvprefs_interface.h
+@@ -64,6 +64,13 @@ namespace nvprefs {
+      */
+     bool restore_global_profile();
+ 
++    /**
++     * @brief Delete the engine application profile from the driver settings (Accio PC: uninstall).
++     *
++     * @return True when the profile is absent afterwards.
++     */
++    bool delete_application_profile();
++
+   private:
+     struct impl;
+     std::unique_ptr<impl> pimpl;
