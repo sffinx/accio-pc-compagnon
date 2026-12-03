@@ -12,7 +12,7 @@ absent de ce PC de développement : à signaler à chaque version).
 | Cas | À faire | Statut |
 |---|---|---|
 | Windows 11 Famille, Pro, Entreprise, Éducation (22H2 et plus) | Même installation partout ; Windows Sandbox seulement en Pro pour les essais | à faire |
-| Windows 10 | Le moteur exige Windows 11 (conception 3.1) : refus clair à l'installation, tant qu'aucune solution sûre n'existe | à faire |
+| Windows 10 | Le moteur exige Windows 11 (conception 3.1). Décision du 2026-12-03 : refus clair à l'installation pour l'instant ; prise en charge étudiée plus tard | à faire |
 | Mode S | Installation impossible hors du Store : refus clair | à faire |
 | Smart App Control actif | Il **bloque** tout exécutable non signé : signature obligatoire (SignPath), message clair tant qu'elle manque | à faire |
 | Processeur ARM64 (Snapdragon) | Pilote d'écran ARM64 (le dérivé le permet) ; moteur et encodeur à vérifier : sinon refus clair | ici impossible |
