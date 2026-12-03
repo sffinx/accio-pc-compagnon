@@ -3,7 +3,7 @@
 //!
 //! - Le choix appartient à l'appareil (réglage « Écran du PC » de l'appli) ; le PC dit ce qu'il
 //!   sait faire. Le dernier choix de chaque appareil est gardé ici, sous le nom que le moteur lui
-//!   donne (celui de l'appairage, `SUNSHINE_CLIENT_NAME` à chaque session). Sans choix : Éteint.
+//!   donne (celui de l'appairage, `ACCIO_CLIENT_NAME` à chaque session). Sans choix : Éteint.
 //! - Ce que l'écran sait faire se relève dans la session de la console (`accio-pc ecran-etat`) :
 //!   le service, en session 0, ne voit aucun écran (essai du 2026-12-03 : `QueryDisplayConfig`
 //!   refusé, aucun périphérique d'affichage, DXGI sans sortie).

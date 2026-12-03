@@ -1,0 +1,47 @@
+# Moteur de streaming
+
+`accio-pc-moteur.exe` : le moteur qui capture l'écran, encode et envoie le flux à l'appli iPhone. C'est Sunshine v2026.914.233613 (GPL-3.0), la version que l'appli iPhone connaît, compilé par nos soins avec un seul changement de fond : **aucun nom « Sunshine » ni « Moonlight » n'apparaît nulle part** dans ce qui est livré. Ni à l'écran, ni dans un fichier, une fenêtre cachée, le pilote NVIDIA, le certificat ou le journal. Seuls les textes de licence (`licences/moteur`) et « À propos » nomment le projet d'origine, comme la GPL l'exige.
+
+## Pourquoi le compiler
+
+Le binaire officiel, même renommé et avec ses ressources réécrites, gardait (constaté le 2026-12-03) :
+
+- un profil du pilote NVIDIA « SunshineStream » pour « sunshine.exe », visible dans le panneau NVIDIA ;
+- une fenêtre cachée « Sunshine Session Monitor Window » ;
+- 282 « Sunshine » et 5 « Moonlight » dans le code : messages du journal, et donc du rapport de diagnostic ;
+- un certificat « Sunshine Gamestream Host » ;
+- les variables `SUNSHINE_CLIENT_*` données aux commandes de session ;
+- le nom de secours « Sunshine » sur le réseau.
+
+Aucun réglage ne les enlève. Décision du 2026-12-03 : compiler le moteur nous-mêmes.
+
+## Ce qui change par rapport au source d'origine
+
+1. **Noms** (`renommer-source.ps1`, mécanique, dans `src\`) : identifiants C++ (gardés dans l'exécutable pour les exceptions et les fonctions), chaînes (messages, fenêtre, profil NVIDIA, certificat, variables d'environnement `ACCIO_CLIENT_*`, états `ACCIO_SERVER_FREE` / `_BUSY`). Les commentaires et les macros données par CMake ne changent pas : ils n'entrent pas dans l'exécutable.
+   - L'appli iPhone ne lit que la fin de l'état du serveur (`_SERVER_BUSY`) : le protocole reste compatible.
+   - Le profil du pilote NVIDIA s'appelle « Accio PC » et vise `accio-pc-moteur.exe` seulement.
+2. **Construction et ressources** (`correctifs/01-construction-et-ressources.patch`) :
+   - exécutable `accio-pc-moteur.exe` ;
+   - ressources de version « Accio PC - diffusion » ;
+   - ni interface web (jamais ouverte ; plus de Node.js à la compilation), ni outils annexes ;
+   - nom du moteur donné au code : « Accio PC ».
+3. **Test des encodeurs gardé** (`correctifs/02-cache-encodeurs.patch`) : Sunshine refaisait ce test (environ 3 s) à chaque session, car l'écran virtuel change la liste des écrans. Il n'est refait que si les cartes graphiques elles-mêmes changent (identifiant, pilote, mémoire). Correctif écrit pour le profil téléphone du PC de développement, essayé sur 12 vraies connexions le 2026-12-02.
+4. **Retrait du profil NVIDIA à la désinstallation** (`correctifs/03-retrait-profil-nvidia.patch`) : `accio-pc-moteur.exe <config> --remove-nvprefs-profile` supprime le profil « Accio PC » du pilote, créé par le moteur à chaque lancement. Sans cela, il resterait dans le panneau NVIDIA après la désinstallation.
+5. **Compilation** (`outils/construire-moteur.ps1`) :
+   - pas d'icône de notification (`SUNSHINE_ENABLE_TRAY=OFF`), icône `ressources/accio-pc.ico` ;
+   - chemins de compilation retirés de l'exécutable (`-ffile-prefix-map`), horodatage PE à zéro, symboles retirés.
+
+## Construire
+
+- Outils : MSYS2 (UCRT64) avec les paquets de la tâche `moteur` de `.github/workflows/ci.yml` : GCC, CMake, Ninja, Boost, OpenSSL, Opus, libvpl, MinHook… Gratuits.
+- `pwsh -File outils/construire-moteur.ps1 -Msys2 <dossier de MSYS2>` : clone le source (ou réutilise `target\moteur\source`), le remet à neuf au commit épinglé, applique renommage et correctifs, compile, assemble `target\engine`, puis vérifie : aucun nom interdit (ASCII et UTF-16) dans aucun fichier livré, aucun chemin de la machine, ressources Accio PC, seulement des DLL de Windows.
+- Boost 1.89.0 est compilé depuis son source (empreinte épinglée par Sunshine) ; FFmpeg vient des binaires précompilés de `LizardByte/build-deps` (version épinglée par le sous-module).
+- La compilation GitHub fait de même (tâche `moteur`) et publie le dossier dans l'artefact `moteur`, avec `construction.txt` (commit, correctifs, outils, empreinte).
+- Les versions des outils de MSYS2 suivent leur dépôt, et l'exécutable change même d'une compilation à l'autre avec les mêmes outils (cause non cherchée). Son empreinte n'est donc pas épinglée ; le source, les correctifs et la recette, eux, sont figés.
+
+## Changer de version de Sunshine
+
+1. Nouveau commit et version dans `outils/construire-moteur.ps1`.
+2. Relancer le script : le renommage est mécanique ; un correctif qui ne s'applique plus s'arrête avec une erreur, à refaire sur le nouveau source.
+3. La vérification finale trouve tout nom nouveau : l'ajouter à `renommer-source.ps1`.
+4. Essayer avec l'appli iPhone, puis mettre à jour `licences/moteur/SOURCE.md`.
