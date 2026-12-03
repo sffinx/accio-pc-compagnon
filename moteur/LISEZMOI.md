@@ -36,7 +36,7 @@ Aucun réglage ne les enlève. Décision du 2026-12-03 : compiler le moteur nous
 - `pwsh -File outils/construire-moteur.ps1 -Msys2 <dossier de MSYS2>` : clone le source (ou réutilise `target\moteur\source`), le remet à neuf au commit épinglé, applique renommage et correctifs, compile, assemble `target\engine`, puis vérifie : aucun nom interdit (ASCII et UTF-16) dans aucun fichier livré, aucun chemin de la machine, ressources Accio PC, seulement des DLL de Windows.
 - Boost 1.89.0 est compilé depuis son source (empreinte épinglée par Sunshine) ; FFmpeg vient des binaires précompilés de `LizardByte/build-deps` (version épinglée par le sous-module).
 - La compilation GitHub fait de même (tâche `moteur`) et publie le dossier dans l'artefact `moteur`, avec `construction.txt` (commit, correctifs, outils, empreinte).
-- Les versions des outils de MSYS2 suivent leur dépôt : deux compilations à des dates différentes peuvent donner des exécutables différents. Le source, les correctifs et la recette, eux, sont figés.
+- Les versions des outils de MSYS2 suivent leur dépôt, et l'exécutable change même d'une compilation à l'autre avec les mêmes outils (cause non cherchée). Son empreinte n'est donc pas épinglée ; le source, les correctifs et la recette, eux, sont figés.
 
 ## Changer de version de Sunshine
 

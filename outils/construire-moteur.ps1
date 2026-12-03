@@ -133,8 +133,9 @@ New-Item -ItemType Directory -Force (Join-Path $engine 'assets') | Out-Null
 $exe = Join-Path $engine 'accio-pc-moteur.exe'
 & $bash -lc "strip --strip-all -o '$(ConvertTo-Unix $exe)' '$bldU/accio-pc-moteur.exe'"
 if ($LASTEXITCODE -ne 0) { throw 'strip a échoué' }
-Copy-Item (Join-Path $compilation 'assets\box.png') (Join-Path $engine 'assets')
-Copy-Item (Join-Path $compilation 'assets\shaders') (Join-Path $engine 'assets') -Recurse
+# Ressources prises dans le source (l'empaquetage de CMake, qui les copiait, est retiré)
+Copy-Item (Join-Path $source 'src_assets\common\assets\box.png') (Join-Path $engine 'assets')
+Copy-Item (Join-Path $source 'src_assets\windows\assets\shaders') (Join-Path $engine 'assets') -Recurse
 # Comme le paquet d'origine : OpenSSL charge zlib1.dll à la demande ; livrée à côté, aucune autre
 # n'est prise ailleurs
 Copy-Item (Join-Path $Msys2 'ucrt64\bin\zlib1.dll') $engine

@@ -207,10 +207,11 @@ function Get-Etat { (Invoke-Canal 'etat').Reponse.donnees }
 # Ouvre le Gestionnaire des tâches (lancé élevé, comme pour un administrateur), cherche le
 # processus par son numéro, relève les noms affichés dans les onglets Processus et Détails
 # (Automation UI) et fait une capture de chaque onglet (`$Capture-processus.png`,
-# `-details.png`), puis le referme sur l'onglet Processus. Sauté s'il est déjà ouvert (celui de
-# l'utilisateur n'est pas touché). Rend les lignes à noter ; « TRACE » si un nom interdit
-# apparaît ou si le nom attendu manque.
-function Get-GestionnaireTaches([int] $Processus, [string] $Attendu, [string] $Capture) {
+# `-details.png`), puis le referme sur l'onglet Processus. `$Attendus` : nom attendu par onglet
+# (Processus : la description du programme ; Détails : le nom du fichier). Sauté s'il est déjà
+# ouvert (celui de l'utilisateur n'est pas touché). Rend les lignes à noter ; « TRACE » si un nom
+# interdit apparaît ou si le nom attendu manque.
+function Get-GestionnaireTaches([int] $Processus, [hashtable] $Attendus, [string] $Capture) {
     if (Get-Process Taskmgr -ErrorAction SilentlyContinue) { return @('Gestionnaire des tâches déjà ouvert : vérification sautée') }
     Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes, System.Drawing
     $A = [Windows.Automation.AutomationElement]
@@ -249,13 +250,18 @@ function Get-GestionnaireTaches([int] $Processus, [string] $Attendu, [string] $C
             $nav = Get-Noeuds $fenetre | Where-Object { $_.Type -eq 'ControlType.ListItem' -and $_.Nom -eq $onglet } | Select-Object -First 1
             if ($nav) { $nav.E.GetCurrentPattern([Windows.Automation.SelectionItemPattern]::Pattern).Select() }
             Start-Sleep -Seconds 3
-            $vus = @(Get-Noeuds $fenetre | Where-Object { $_.Type -in 'ControlType.TreeItem', 'ControlType.DataItem', 'ControlType.Text', 'ControlType.Edit' -and $_.Nom } |
-                ForEach-Object Nom | Where-Object { $_ -match 'accio|sunshine|moonlight|diffusion' } | Sort-Object -Unique)
+            # Tous les éléments, quel que soit leur type (lignes de l'onglet Détails comprises)
+            $vus = @(Get-Noeuds $fenetre | Where-Object Nom | ForEach-Object Nom |
+                Where-Object { $_ -match 'accio|sunshine|moonlight|diffusion' } | Sort-Object -Unique)
             $interdits = @($vus | Where-Object { $_ -match 'sunshine|moonlight' })
-            $trace = $interdits -or -not ($vus -contains $Attendu)
             $fichier = "$Capture-$(if ($onglet -eq 'Processus') { 'processus' } else { 'details' }).png"
             Save-Capture $fenetre $fichier
-            $notes += "$(if ($trace) { 'TRACE ' })Gestionnaire des tâches, onglet $onglet, processus $Processus : $(if ($vus) { ($vus | ForEach-Object { "« $_ »" }) -join ', ' } else { 'aucun nom' }) (capture $(Split-Path $fichier -Leaf))"
+            # La grille de l'onglet Détails n'expose pas ses lignes à Automation UI (essai du
+            # 2026-12-03) : seule sa capture les montre
+            $lisible = $vus -or $onglet -ne 'Détails'
+            $trace = $interdits -or ($lisible -and -not ($vus -contains $Attendus[$onglet]))
+            $texte = if ($vus) { ($vus | ForEach-Object { "« $_ »" }) -join ', ' } elseif ($lisible) { 'aucun nom' } else { "lignes non lisibles par Automation UI, attendu « $($Attendus[$onglet]) » : voir la capture" }
+            $notes += "$(if ($trace) { 'TRACE ' })Gestionnaire des tâches, onglet $onglet, processus $Processus : $texte (capture $(Split-Path $fichier -Leaf))"
         }
         # Rendu comme trouvé : onglet Processus, recherche vide
         $nav = Get-Noeuds $fenetre | Where-Object { $_.Type -eq 'ControlType.ListItem' -and $_.Nom -eq 'Processus' } | Select-Object -First 1

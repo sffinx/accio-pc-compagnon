@@ -219,7 +219,7 @@ try {
 
     # Ce que l'utilisateur voit du moteur au repos
     $processusMoteur = @(Get-ProcessusChemin $moteurExe)[0]
-    Get-GestionnaireTaches $processusMoteur.ProcessId 'Accio PC - diffusion' (Join-Path $sortieEssais "$nom-gestionnaire") | ForEach-Object { Write-Note $_ }
+    Get-GestionnaireTaches $processusMoteur.ProcessId @{ 'Processus' = 'Accio PC - diffusion'; 'Détails' = 'accio-pc-moteur.exe' } (Join-Path $sortieEssais "$nom-gestionnaire") | ForEach-Object { Write-Note $_ }
     Get-TracesMoteur $moteurExe $journalMoteur $sortieMoteur $iconesAvant | ForEach-Object { Write-Note $_ }
 
     # Appairage de Moonlight par le canal, code donné par le compagnon (service d'essai). Un
