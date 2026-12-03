@@ -1,0 +1,77 @@
+# Compatibilité : n'importe quel PC
+
+Exigence : le compagnon marche sur n'importe quel PC Windows, quels que soient le processeur, la
+carte graphique, le compte et le réseau. Chaque module en tient compte. Ce qui ne peut pas
+marcher est **détecté et dit clairement** à l'utilisateur, jamais une panne silencieuse.
+
+Statut : **à faire**, **fait** (code), **vérifié** (essai réel), **ici impossible** (matériel
+absent de ce PC de développement : à signaler à chaque version).
+
+## Système
+
+| Cas | À faire | Statut |
+|---|---|---|
+| Windows 11 Famille, Pro, Entreprise, Éducation (22H2 et plus) | Même installation partout ; Windows Sandbox seulement en Pro pour les essais | à faire |
+| Windows 10 | Le moteur exige Windows 11 (conception 3.1) : refus clair à l'installation, tant qu'aucune solution sûre n'existe | à faire |
+| Mode S | Installation impossible hors du Store : refus clair | à faire |
+| Smart App Control actif | Il **bloque** tout exécutable non signé : signature obligatoire (SignPath), message clair tant qu'elle manque | à faire |
+| Processeur ARM64 (Snapdragon) | Pilote d'écran ARM64 (le dérivé le permet) ; moteur et encodeur à vérifier : sinon refus clair | ici impossible |
+| Langue de Windows autre que le français | Aucun nom de groupe ou de compte écrit en toutes lettres : SID seulement ; interface en français, puis anglais | à faire |
+| Nom de compte ou chemin avec accents, espaces, caractères non latins | Chemins en UTF-16 partout | fait (essais sur ce PC, chemins accentués) |
+
+## Processeur et carte graphique
+
+| Cas | À faire | Statut |
+|---|---|---|
+| NVIDIA (NVENC) | Encodeur HEVC ou H.264 selon la génération | vérifié (RTX 3070) |
+| AMD (AMF) | Encodeur choisi par `src/materiel.rs`, config du moteur adaptée | ici impossible |
+| Intel (Quick Sync) | Idem | ici impossible |
+| Portable hybride (Intel ou AMD intégré + NVIDIA ou AMD dédié) | L'écran virtuel rend et le moteur encode **sur la même carte** : choisir la carte de l'encodeur, la donner au pilote (`<gpu>`) et au moteur (`adapter_name`) | à faire |
+| Plusieurs cartes, carte externe débranchée | Détection sur événement, choix refait | à faire |
+| Aucun encodeur matériel | Encodage logiciel limité à 30 i/s, message clair (conception 9) | à faire |
+| Carte sans HEVC | H.264 | à faire |
+| Processeurs AMD ou Intel, vieux ou récents | Rien de spécifique au processeur dans le code ; Windows 11 garantit le minimum | fait |
+
+## Écrans
+
+| Cas | À faire | Statut |
+|---|---|---|
+| PC sans écran branché | L'écran virtuel suffit ; `ecran.modes` : `cote`, `meme` et `telquel` en `aucun_ecran` | à faire |
+| Plusieurs écrans, HDR, haute fréquence, portrait, échelle de 100 à 300 % | Disposition d'avant restaurée telle quelle ; HDR de la session selon l'appareil | à faire |
+| Autre logiciel d'écran virtuel (Parsec, SudoVDA, Virtual Display Driver) | Coexistence : installation sans les redémarrer (vérifié), session sans les toucher | vérifié pour l'installation |
+| Autre logiciel qui rallume les écrans (gestion d'écran d'un autre Sunshine) | Détecté dans le diagnostic (constaté sur ce PC, conception 3.6) | à faire |
+
+## Comptes et sessions
+
+| Cas | À faire | Statut |
+|---|---|---|
+| Compte sans droits d'administrateur | Installation : l'UAC demande un mot de passe d'administrateur ; ensuite tout marche pour ce compte | à faire |
+| Plusieurs comptes, changement rapide d'utilisateur | Le service suit la session de la console (fait) ; le canal vers l'interface est recréé pour le nouveau compte | fait pour le moteur |
+| Session verrouillée, fenêtre UAC | Capturées (moteur sous le compte système) | vérifié |
+| Bureau à distance (RDP) ouvert | Pas de session de console : le dire, ne rien casser | à faire |
+
+## Réseau
+
+| Cas | À faire | Statut |
+|---|---|---|
+| Ports déjà pris (autre Sunshine, Apollo, profil personnel sur 48984-49010) | **Détecter et choisir une plage libre**, la même pour le moteur, le pont et le pare-feu, et l'annoncer à l'appli (QR code) | à faire |
+| Tailscale officiel déjà installé | Coexistence : notre nœud intégré à côté | vérifié (essai réel du 2026-12-02) |
+| Réseau d'entreprise, proxy, Tailscale bloqué | L'accès partout le dit ; le réseau local reste possible | à faire |
+| IPv6 seulement, VPN, Wi-Fi | À essayer ; adresses lues sans supposer IPv4 | à faire |
+| Pare-feu d'un antivirus tiers | Le diagnostic le signale si les ports ne répondent pas | à faire |
+
+## Énergie et matériel annexe
+
+| Cas | À faire | Statut |
+|---|---|---|
+| Portable sur batterie, veille moderne, veille prolongée | Prévenir l'iPhone avant la veille ; réveil par le réseau si la carte le permet | à faire |
+| Manette : pilote de manette virtuelle absent | Le moteur en a besoin pour les manettes : l'installer avec le compagnon (licence et nom affiché à vérifier), sinon manette indisponible avec un message | à faire |
+| Aucune sortie audio | Son indisponible, image normale | à faire |
+
+## Sécurité et logiciels tiers
+
+| Cas | À faire | Statut |
+|---|---|---|
+| Antivirus (faux positifs) | Pas de compression d'exécutable ; envoi à Microsoft si détection (conception 7) | à faire |
+| Dossiers squattés sous ProgramData | Refusés (`src/dossiers.rs`) | vérifié |
+| Sunshine ou Tailscale déjà installés par l'utilisateur | Détectés, jamais modifiés | à faire |

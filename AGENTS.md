@@ -8,6 +8,8 @@ Le côté PC de l'appli iPhone Accio PC (dépôt `sffinx/moonlight-ios-bureau`).
 
 La conception complète (architecture, association par QR code, synchronisation, signature, tests, décisions) est dans le document « Compagnon PC - conception.md » du dossier de gestion du PC, hors de ce dépôt. Le lire avant une décision d'architecture.
 
+**Exigence : n'importe quel PC** (processeur, carte graphique AMD, Intel ou NVIDIA, compte, réseau). Voir `docs/compatibilite.md` : chaque module en tient compte, et ce qui ne peut pas marcher est détecté et dit clairement.
+
 ## État
 
 - `accio-pc materiel [--json]` : cartes graphiques et encodeur attendu, écrans (définition, fréquence, échelle), version de Windows.
