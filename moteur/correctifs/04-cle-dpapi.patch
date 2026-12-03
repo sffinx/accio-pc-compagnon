@@ -1,0 +1,221 @@
+diff --git a/cmake/compile_definitions/windows.cmake b/cmake/compile_definitions/windows.cmake
+--- a/cmake/compile_definitions/windows.cmake
++++ b/cmake/compile_definitions/windows.cmake
+@@ -89,6 +89,7 @@
+ list(PREPEND PLATFORM_LIBRARIES
+         ${CURL_STATIC_LIBRARIES}
+         avrt
++        crypt32
+         d3d11
+         D3DCompiler
+         dwmapi
+diff --git a/src/confighttp.cpp b/src/confighttp.cpp
+--- a/src/confighttp.cpp
++++ b/src/confighttp.cpp
+@@ -2317,7 +2317,7 @@
+     const auto port_https = net::map_port(PORT_HTTPS);
+     const auto address_family = net::af_from_enum_string(config::accio.address_family);
+ 
+-    https_server_t server {config::nvhttp.cert, config::nvhttp.pkey};
++    https_server_t server {config::nvhttp.cert, SimpleWeb::PrivateKeyPem {http::read_pkey(config::nvhttp.pkey)}};
+ 
+     // Helper to create page handler lambdas without repeating the signature
+     auto page_handler = [](const char *file, bool require_auth = true, bool redirect_if_username = false) {
+diff --git a/src/httpcommon.cpp b/src/httpcommon.cpp
+--- a/src/httpcommon.cpp
++++ b/src/httpcommon.cpp
+@@ -6,6 +6,7 @@
+ 
+ // standard includes
+ #include <filesystem>
++#include <fstream>
+ #include <utility>
+ 
+ // lib includes
+@@ -32,6 +33,12 @@
+ #include "utility.h"
+ #include "uuid.h"
+ 
++// Windows headers after Boost.Asio (it includes winsock2.h first)
++#ifdef _WIN32
++  #include <windows.h>
++  #include <dpapi.h>
++#endif
++
+ namespace http {
+   using namespace std::literals;
+   namespace fs = std::filesystem;
+@@ -148,6 +155,64 @@
+     return 0;
+   }
+ 
++  namespace {
++    // Accio PC: the private key file ends with ".dpapi" and is encrypted by DPAPI with the
++    // machine key. Same entropy as the Accio PC service, which reads it (src/identite.rs).
++    constexpr std::string_view pkey_entropy = "Accio PC - cle du moteur"sv;
++
++    bool is_dpapi(const std::string &path) {
++      return path.ends_with(".dpapi"sv);
++    }
++
++    std::string read_binary(const std::string &path) {
++      std::ifstream in(path, std::ios::binary);
++      return std::string {(std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>()};
++    }
++
++    int write_pkey(const std::string &path, const std::string &pem) {
++      if (!is_dpapi(path)) {
++        return file_handler::write_file(path.c_str(), pem);
++      }
++#ifdef _WIN32
++      DATA_BLOB clear {(DWORD) pem.size(), (BYTE *) pem.data()};
++      DATA_BLOB entropy {(DWORD) pkey_entropy.size(), (BYTE *) pkey_entropy.data()};
++      DATA_BLOB sealed {};
++      if (!CryptProtectData(&clear, nullptr, &entropy, nullptr, nullptr, CRYPTPROTECT_UI_FORBIDDEN | CRYPTPROTECT_LOCAL_MACHINE, &sealed)) {
++        BOOST_LOG(error) << "Couldn't encrypt the private key: "sv << GetLastError();
++        return -1;
++      }
++      std::ofstream out(path, std::ios::binary | std::ios::trunc);
++      out.write((const char *) sealed.pbData, sealed.cbData);
++      LocalFree(sealed.pbData);
++      return out.good() ? 0 : -1;
++#else
++      return -1;
++#endif
++    }
++  }  // namespace
++
++  std::string read_pkey(const std::string &path) {
++    if (!is_dpapi(path)) {
++      return file_handler::read_file(path.c_str());
++    }
++#ifdef _WIN32
++    auto sealed = read_binary(path);
++    DATA_BLOB in {(DWORD) sealed.size(), (BYTE *) sealed.data()};
++    DATA_BLOB entropy {(DWORD) pkey_entropy.size(), (BYTE *) pkey_entropy.data()};
++    DATA_BLOB clear {};
++    if (sealed.empty() || !CryptUnprotectData(&in, nullptr, &entropy, nullptr, nullptr, CRYPTPROTECT_UI_FORBIDDEN, &clear)) {
++      BOOST_LOG(error) << "Couldn't decrypt the private key ["sv << path << "]: "sv << GetLastError();
++      return {};
++    }
++    std::string pem((const char *) clear.pbData, clear.cbData);
++    SecureZeroMemory(clear.pbData, clear.cbData);
++    LocalFree(clear.pbData);
++    return pem;
++#else
++    return {};
++#endif
++  }
++
+   /**
+    * @brief Generate HTTPS credential files from the provided key and certificate paths.
+    */
+@@ -175,7 +240,7 @@
+       return -1;
+     }
+ 
+-    if (file_handler::write_file(pkey.c_str(), creds.pkey)) {
++    if (write_pkey(pkey, creds.pkey)) {
+       BOOST_LOG(error) << "Couldn't open ["sv << config::nvhttp.pkey << ']';
+       return -1;
+     }
+diff --git a/src/httpcommon.h b/src/httpcommon.h
+--- a/src/httpcommon.h
++++ b/src/httpcommon.h
+@@ -27,6 +27,14 @@
+    * @return Created creds object or status.
+    */
+   int create_creds(const std::string &pkey, const std::string &cert);
++  /**
++   * @brief Read the private key PEM. A file ending with ".dpapi" holds it encrypted by DPAPI
++   *        with the machine key (Accio PC); the PEM is then never written in clear.
++   *
++   * @param path Private key file path.
++   * @return Private key PEM, or an empty string when it cannot be read.
++   */
++  std::string read_pkey(const std::string &path);
+   int save_user_creds(
+     const std::string &file,
+     const std::string &username,
+diff --git a/src/nvhttp.cpp b/src/nvhttp.cpp
+--- a/src/nvhttp.cpp
++++ b/src/nvhttp.cpp
+@@ -69,16 +69,16 @@
+      * @brief Initialize the HTTPS server with Sunshine's certificate and key files.
+      *
+      * @param certification_file Path to the server certificate file.
+-     * @param private_key_file Path to the matching private key file.
++     * @param private_key Matching private key, PEM (see http::read_pkey).
+      */
+-    AccioHTTPSServer(const std::string &certification_file, const std::string &private_key_file):
++    AccioHTTPSServer(const std::string &certification_file, const std::string &private_key):
+         ServerBase<AccioHTTPS>::ServerBase(443),
+         context(boost::asio::ssl::context::tls_server) {
+       // Disabling TLS 1.0 and 1.1 (see RFC 8996)
+       context.set_options(boost::asio::ssl::context::no_tlsv1);
+       context.set_options(boost::asio::ssl::context::no_tlsv1_1);
+       context.use_certificate_chain_file(certification_file);
+-      context.use_private_key_file(private_key_file, boost::asio::ssl::context::pem);
++      context.use_private_key(boost::asio::buffer(private_key), boost::asio::ssl::context::pem);
+     }
+ 
+     std::function<int(SSL *)> verify;  ///< Callback that validates a client's TLS certificate after handshake.
+@@ -1615,7 +1615,7 @@
+       load_state();
+     }
+ 
+-    auto pkey = file_handler::read_file(config::nvhttp.pkey.c_str());
++    auto pkey = http::read_pkey(config::nvhttp.pkey);
+     auto cert = file_handler::read_file(config::nvhttp.cert.c_str());
+     setup(pkey, cert);
+ 
+@@ -1623,7 +1623,7 @@
+     // launch will store it in host_audio
+     bool host_audio {};
+ 
+-    https_server_t https_server {config::nvhttp.cert, config::nvhttp.pkey};
++    https_server_t https_server {config::nvhttp.cert, pkey};
+     http_server_t http_server;
+ 
+     // Verify certificates after establishing connection
+diff --git a/third-party/Simple-Web-Server/server_https.hpp b/third-party/Simple-Web-Server/server_https.hpp
+--- a/third-party/Simple-Web-Server/server_https.hpp
++++ b/third-party/Simple-Web-Server/server_https.hpp
+@@ -15,6 +15,11 @@
+ namespace SimpleWeb {
+   using HTTPS = asio::ssl::stream<asio::ip::tcp::socket>;
+ 
++  /// Private key given as PEM text instead of a file (Accio PC: the file is encrypted)
++  struct PrivateKeyPem {
++    std::string pem;
++  };
++
+   template <>
+   class Server<HTTPS> : public ServerBase<HTTPS> {
+     bool set_session_id_context = false;
+@@ -48,6 +53,25 @@
+       }
+     }
+ 
++    /**
++     * Constructs a server object with its private key in memory.
++     *
++     * @param certification_file Sends the given certification file to client.
++     * @param private_key        PEM text of the private key for certification_file.
++     */
++    Server(const std::string &certification_file, const PrivateKeyPem &private_key)
++        : ServerBase<HTTPS>::ServerBase(443),
++#if (defined(ASIO_STANDALONE) && ASIO_VERSION >= 101300) || BOOST_ASIO_VERSION >= 101300
++          context(asio::ssl::context::tls_server) {
++      context.set_options(asio::ssl::context::no_tlsv1);
++      context.set_options(asio::ssl::context::no_tlsv1_1);
++#else
++          context(asio::ssl::context::tlsv12) {
++#endif
++      context.use_certificate_chain_file(certification_file);
++      context.use_private_key(asio::buffer(private_key.pem), asio::ssl::context::pem);
++    }
++
+   protected:
+     asio::ssl::context context;
+ 

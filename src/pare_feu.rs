@@ -39,7 +39,7 @@ use windows::core::{BSTR, Interface};
 pub const GROUPE: &str = "Accio PC";
 
 /// Écart du collage depuis la base (servi par le compagnon, pas par le moteur)
-const ECART_COLLAGE: i32 = -3;
+const ECART_COLLAGE: i32 = crate::collage::ECART;
 
 /// Programmes et port de base du moteur
 pub struct Programmes {

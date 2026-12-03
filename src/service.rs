@@ -19,6 +19,11 @@
 //! la session et de l'écran, demandes de l'interface. Ce que l'écran sait faire se relève dans
 //! la session de la console (`accio-pc ecran-etat`, lancé comme les autres processus d'aide) ;
 //! `session-ecran` prévient le service par un événement à la fin et au début de chaque session.
+//!
+//! Le canal à double certificat avec l'appli Accio PC (`collage`) tourne aussi sur ses fils :
+//! presse-papiers (par un processus d'aide dans la session de la console, `presse_papiers`),
+//! état du PC, modes de l'écran, code manuel d'association. Veille, verrouillage et arrêt lui
+//! sont signalés par le gestionnaire de contrôle.
 
 use std::ffi::{OsStr, OsString, c_void};
 use std::io::Write as _;
@@ -54,8 +59,9 @@ use windows::Win32::System::Threading::{
 };
 use windows::core::{PCWSTR, PWSTR};
 use windows_service::service::{
-    ServiceAccess, ServiceControl, ServiceControlAccept, ServiceErrorControl, ServiceExitCode,
-    ServiceInfo, ServiceStartType, ServiceState, ServiceStatus, ServiceType,
+    PowerEventParam, ServiceAccess, ServiceControl, ServiceControlAccept, ServiceErrorControl,
+    ServiceExitCode, ServiceInfo, ServiceStartType, ServiceState, ServiceStatus, ServiceType,
+    SessionChangeReason,
 };
 use windows_service::service_control_handler::{self, ServiceControlHandlerResult};
 use windows_service::service_manager::{ServiceManager, ServiceManagerAccess};
@@ -185,19 +191,34 @@ fn boucle(r: &'static Reglages) -> Result<(), String> {
     let session_canal = evenement(false)?;
     let session_ecran = evenement(false)?;
     let relancer = evenement(false)?;
+    // Veille, verrouillage, arrêt : envoyés à l'appli Accio PC par le canal à double certificat
+    let evenements_pc = Arc::new(crate::collage::Evenements::default());
 
+    let pc = Arc::clone(&evenements_pc);
     let gestionnaire = move |controle| match controle {
         ServiceControl::Stop | ServiceControl::Preshutdown => {
+            pc.signaler("arret");
             arret.declencher();
             ServiceControlHandlerResult::NoError
         }
-        ServiceControl::SessionChange(_) => {
+        ServiceControl::SessionChange(changement) => {
+            match changement.reason {
+                SessionChangeReason::SessionLock => pc.signaler("verrouillage"),
+                SessionChangeReason::SessionUnlock => pc.signaler("deverrouillage"),
+                _ => {}
+            }
             session.declencher();
             session_canal.declencher();
             session_ecran.declencher();
             ServiceControlHandlerResult::NoError
         }
-        ServiceControl::Interrogate => ServiceControlHandlerResult::NoError,
+        ServiceControl::PowerEvent(PowerEventParam::Suspend) => {
+            pc.signaler("veille");
+            ServiceControlHandlerResult::NoError
+        }
+        ServiceControl::PowerEvent(_) | ServiceControl::Interrogate => {
+            ServiceControlHandlerResult::NoError
+        }
         _ => ServiceControlHandlerResult::NotImplemented,
     };
     let statut =
@@ -213,7 +234,8 @@ fn boucle(r: &'static Reglages) -> Result<(), String> {
     };
     let acceptes = ServiceControlAccept::STOP
         | ServiceControlAccept::PRESHUTDOWN
-        | ServiceControlAccept::SESSION_CHANGE;
+        | ServiceControlAccept::SESSION_CHANGE
+        | ServiceControlAccept::POWER_EVENT;
     statut
         .set_service_status(etat(ServiceState::Running, acceptes))
         .map_err(|e| e.to_string())?;
@@ -263,6 +285,10 @@ fn boucle(r: &'static Reglages) -> Result<(), String> {
         std::thread::spawn(move || suivre_sessions(r, &coeur, arret, session_ecran))
     };
     coeur.actualiser_ecran();
+    let collage = {
+        let coeur = Arc::clone(&coeur);
+        std::thread::spawn(move || superviser_collage(r, base, coeur, evenements_pc, arret))
+    };
 
     let pont = r.reseau.as_ref().map(|reseau| {
         let coeur = Arc::clone(&coeur);
@@ -276,6 +302,7 @@ fn boucle(r: &'static Reglages) -> Result<(), String> {
     for (fil, nom) in [
         (pont, "du pont réseau"),
         (Some(canal), "du canal"),
+        (Some(collage), "du collage"),
         (Some(signaux), "des sessions"),
     ] {
         if let Some(fil) = fil
@@ -355,6 +382,67 @@ fn suivre_sessions(
     }
     // SAFETY: handle créé ci-dessus, plus attendu.
     let _ = unsafe { CloseHandle(signal.0) };
+}
+
+/// Canal à double certificat (`collage`) sur le port de base − 3, de toutes les adresses du PC
+/// (le pare-feu ne l'ouvre qu'au réseau local ; le pont réseau y vient par 127.0.0.1). Port
+/// pris : nouvel essai toutes les 10 s. Arrêté avec le service.
+fn superviser_collage(
+    r: &'static Reglages,
+    base: u16,
+    coeur: Arc<crate::coeur::Coeur>,
+    evenements: Arc<crate::collage::Evenements>,
+    arret: Evenement,
+) {
+    let Some(port) = crate::ports::port(base, crate::collage::ECART) else {
+        journaliser(r, "Collage indisponible : port invalide");
+        return;
+    };
+    let Some(dossier) = r.canal.identifiants.parent().map(Path::to_path_buf) else {
+        journaliser(r, "Collage indisponible : dossier du moteur inconnu");
+        return;
+    };
+    let agent = match crate::presse_papiers::Agent::nouveau() {
+        Ok(a) => a,
+        Err(e) => {
+            journaliser(r, &format!("Collage indisponible : {e}"));
+            return;
+        }
+    };
+    let hote: Arc<dyn crate::collage::Hote> =
+        Arc::new(crate::collage::HoteService::nouveau(coeur, agent, dossier));
+    let mut signale = false;
+    let serveur = loop {
+        match crate::collage::Serveur::demarrer(
+            Arc::clone(&hote),
+            Arc::clone(&evenements),
+            std::net::SocketAddr::from((std::net::Ipv4Addr::UNSPECIFIED, port)),
+        ) {
+            Ok(s) => break s,
+            Err(e) if !signale => {
+                journaliser(
+                    r,
+                    &format!("Collage indisponible : {e} ; nouvel essai toutes les 10 s"),
+                );
+                signale = true;
+            }
+            Err(_) => {}
+        }
+        // SAFETY: événement valide tant que `boucle` tourne ; elle attend ce fil avant de le fermer.
+        if unsafe { WaitForSingleObject(arret.0, 10_000) } == WAIT_OBJECT_0 {
+            return;
+        }
+    };
+    journaliser(
+        r,
+        &format!(
+            "Collage : à l'écoute sur le port {}",
+            serveur.adresse().port()
+        ),
+    );
+    // SAFETY: idem.
+    unsafe { WaitForSingleObject(arret.0, INFINITE) };
+    serveur.arreter();
 }
 
 /// Config du moteur écrite, identifiants créés s'il n'en a pas (`config_moteur`)
@@ -751,7 +839,7 @@ fn lancer_moteur(r: &Reglages, id_session: u32, config: &Path) -> Result<MoteurL
 }
 
 /// Jeton du service (compte système) placé dans la session de la console
-fn jeton_pour_session(id_session: u32) -> Result<HANDLE, String> {
+pub(crate) fn jeton_pour_session(id_session: u32) -> Result<HANDLE, String> {
     let mut propre = HANDLE::default();
     let mut jeton = HANDLE::default();
     // SAFETY: pseudo-handle du processus courant ; sorties dans des variables locales.

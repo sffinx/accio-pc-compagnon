@@ -29,7 +29,8 @@ Modifié par Accio PC le 2026-12-03 :
 - exécutable renommé `accio-pc-moteur.exe` ; ressources de version et icône d'Accio PC ;
 - interface web, icône de notification et outils annexes retirés de la compilation ;
 - test des encodeurs refait seulement quand les cartes graphiques changent, et non à chaque changement d'écran ;
-- commande `--remove-nvprefs-profile`, qui retire le profil du pilote NVIDIA créé par le moteur (désinstallation).
+- commande `--remove-nvprefs-profile`, qui retire le profil du pilote NVIDIA créé par le moteur (désinstallation) ;
+- clé privée du certificat chiffrée par DPAPI avec la clé de la machine quand son fichier se termine par `.dpapi` : jamais écrite en clair.
 
 ## Réserves de la page juridique d'origine
 

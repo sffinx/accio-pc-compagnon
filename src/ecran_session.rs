@@ -212,6 +212,11 @@ pub fn choix_de(dossier: &Path, appareil: Option<&str>) -> Mode {
 
 // --- Ce que l'écran sait faire ---
 
+/// Fichier de ce que l'écran sait faire (sa date dit s'il a changé)
+pub fn chemin_etat_ecran(dossier: &Path) -> PathBuf {
+    dossier.join(FICHIER_ETAT)
+}
+
 pub fn lire_etat_ecran(dossier: &Path) -> EtatEcran {
     lire(&dossier.join(FICHIER_ETAT))
 }

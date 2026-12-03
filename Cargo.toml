@@ -16,6 +16,7 @@ ring = "0.17.14"
 rustls = { version = "0.23.46", default-features = false, features = ["ring", "std", "tls12"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+spake2 = "0.4.0"
 
 [target.'cfg(windows)'.dependencies]
 windows-service = "0.8.1"
@@ -51,6 +52,10 @@ features = [
     "Win32_System_Variant",
     # Moteur : identifiants chiffrés (DPAPI)
     "Win32_Security_Cryptography",
+    # Canal à double certificat : presse-papiers de la session (processus d'aide)
+    "Win32_System_DataExchange",
+    "Win32_System_Memory",
+    "Win32_UI_WindowsAndMessaging",
 ]
 
 [profile.release]
@@ -58,3 +63,6 @@ lto = true
 codegen-units = 1
 panic = "abort"
 strip = true
+
+[dev-dependencies]
+rcgen = { version = "0.14", default-features = false, features = ["ring", "pem"] }

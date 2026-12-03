@@ -68,7 +68,7 @@ illisible."}`. Les événements du service n'ont pas d'`id`.
 | `acces.connexion` | — | rien ; le lien arrive dans l'état (`acces.lien`), en 5 à 10 s |
 | `acces.prolonger`, `acces.pause`, `acces.reprise`, `acces.deconnexion` | — | rien |
 | `acces.rappel_vu` | — | rien ; `acces.appareil_reste_liste` repasse à faux |
-| `association.demarrer` | — | `{"qr_svg":"…","code":null,"expire_a":<secondes Unix>}` |
+| `association.demarrer` | — | `{"qr_svg":"…","code":"ABCD-EFGH-JKLM","expire_a":<secondes Unix>}` |
 | `association.annuler` | — | rien |
 | `appareils.retirer` | `{"id":"<identifiant>"}` | rien |
 | `reglages.ecrire` | `{"cle":"…","valeur":<booléen>}` | rien |
@@ -78,8 +78,10 @@ illisible."}`. Les événements du service n'ont pas d'`id`.
 - L'interface ouvre le lien d'accès partout **déjà publié** dans l'état : le pont en prépare un tout
   seul au démarrage, et `acces.connexion` en force un neuf qui rend l'ancien inutilisable. Elle
   n'envoie `acces.connexion` que s'il n'y a pas de lien, ou s'il a expiré.
-- `association.demarrer` relance une association s'il y en a une : nouveau QR code. `code` vaut
-  `null` tant que le code manuel (conception 4.2) n'est pas conçu : le QR code suffit. L'appareil
+- `association.demarrer` relance une association s'il y en a une : nouveau QR code et nouveau code.
+  `code` : le code manuel (conception 4.2), à afficher tel quel à côté du QR code pour l'iPhone qui
+  ne peut pas le lire. Même durée que le QR code, un seul usage ; annulé avec l'association après
+  5 échanges sans succès (`association.etat` : `bloquee`). Échange : `docs/collage.md`. L'appareil
   associé est nommé « iPhone », « iPhone 2 »… dans le moteur (nom unique : il sert aussi de clé à
   son choix d'écran).
 - `diagnostic.creer` : rapport texte dans `<dossier du service>\Diagnostics`, lisible par
@@ -88,7 +90,7 @@ illisible."}`. Les événements du service n'ont pas d'`id`.
 - Réglages connus : `demarrage_avec_windows`, `mises_a_jour_auto`. Le service les garde ; leur effet
   appartient à l'interface (icône à l'ouverture de session) et aux mises à jour.
 - Service d'essai seulement (`--essai`) : la réponse d'`association.demarrer` porte aussi
-  `essai_code`, pour appairer Moonlight, qui n'envoie pas le jeton du QR code.
+  `essai_code`, pour appairer le client d'essai, qui n'envoie pas le jeton du QR code.
 
 Textes d'erreur possibles : « Demande inconnue. », « Demande illisible. », « Le PC se prépare.
 Réessayez dans un instant. », « Accès partout indisponible pour le moment. », « Aucun réseau. »,
@@ -125,7 +127,8 @@ Réessayez. », « Réglage inconnu. », « Valeur invalide. », « Rapport impo
 - `acces.appareil_reste_liste` : vrai après une déconnexion, jusqu'à `acces.rappel_vu` (l'interface
   a dit à l'utilisateur que l'appareil reste dans la liste de son compte Tailscale). Gardé entre
   deux démarrages.
-- `association.etat` : `aucune`, `attente`, `appaire` (avec `appareil`), `expiree`, `refusee`.
+- `association.etat` : `aucune`, `attente`, `appaire` (avec `appareil`), `expiree`, `refusee`,
+  `bloquee` (code manuel annulé après 5 échanges sans succès : recommencer l'association).
 - `appareils[].derniere_connexion` : début de la dernière session (secondes Unix), 0 si aucune.
 - `ecran.modes` : `possible`, `aucun_ecran` ou `impossible` (conception, section 3.4). Relevés dans
   la session de la console au démarrage, à chaque changement de session, à chaque abonnement et

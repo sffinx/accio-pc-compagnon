@@ -9,15 +9,19 @@
 #   pwsh -File outils/moteur-essai.ps1 -Arreter     arrête
 #   pwsh -File outils/moteur-essai.ps1 -Supprimer   arrête et supprime la copie
 #
+# Sa clé est chiffrée par DPAPI (`cle.dpapi`), comme celle du moteur du service.
+#
 # Le premier lancement fait apparaître la question du pare-feu de Windows pour la copie de
 # accio-pc-moteur.exe : « Annuler » suffit, les essais passent par la boucle locale (mais
 # l'annuler crée des règles de blocage, retirées par `accio-pc essai-pare-feu installer`).
+# Avec -BoucleLocale (à la préparation), il n'écoute que sur 127.0.0.1 : aucune question.
 
 [CmdletBinding()]
 param(
     [switch] $Preparer,
     [switch] $Arreter,
     [switch] $Supprimer,
+    [switch] $BoucleLocale,
     [string] $Source = (Join-Path (Split-Path $PSScriptRoot -Parent) 'target\engine'),
     [int] $Port = 51989
 )
@@ -59,6 +63,7 @@ if (-not (Test-Path $exe)) {
 accio_name = Accio PC (essai)
 port = $Port
 origin_web_ui_allowed = pc
+$(if ($BoucleLocale) { 'bind_address = 127.0.0.1' })
 upnp = disabled
 address_family = ipv4
 lan_encryption_mode = 2
@@ -68,7 +73,7 @@ file_apps = $config\applis.json
 credentials_file = $config\acces.json
 file_state = $config\etat.json
 cert = $config\certificat.pem
-pkey = $config\cle.pem
+pkey = $config\cle.dpapi
 log_path = $config\moteur.log
 "@ | Set-Content -Path $conf -Encoding utf8NoBOM
     '{"env":{},"apps":[{"name":"Bureau"}]}' | Set-Content -Path (Join-Path $config 'applis.json') -Encoding utf8NoBOM

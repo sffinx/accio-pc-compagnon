@@ -1,11 +1,12 @@
 //! Rapport de diagnostic (`diagnostic.creer` du canal) : état du compagnon, matériel, pare-feu,
 //! journaux récents. **Rien de personnel** : ni adresse (IP, MAC), ni lien, ni compte, ni nom du
-//! PC ou de l'utilisateur, ni code, ni texte collé (le journal du collage n'y est pas). Chaque
-//! ligne de journal passe par [`nettoyer`] ; une ligne qui parle d'un code ou d'un mot de passe
-//! est retirée entière.
+//! PC ou de l'utilisateur, ni code, ni texte collé (les lignes du collage ne portent que le nom de
+//! l'appareil dans le moteur et des nombres de caractères). Chaque ligne de journal passe par
+//! [`nettoyer`] ; une ligne qui parle d'un code ou d'un mot de passe est retirée entière.
 //!
 //! Rapports dans `<dossier du service>\Diagnostics`, lisibles par l'utilisateur de la console ;
-//! les 5 plus récents sont gardés.
+//! les 5 plus récents sont gardés. Les rapports de l'appli Accio PC (`MBDIAG1` du collage) y vont
+//! aussi, en `appli-<date>.json`, complétés par celui du PC ; 5 gardés.
 
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
@@ -46,26 +47,66 @@ pub fn avertissements(ligne: &str) -> bool {
 /// Crée le rapport et rend son chemin. `lecteur` : SID de l'utilisateur qui pourra le lire.
 #[cfg(windows)]
 pub fn creer(dossier: &Path, contenu: &Contenu, lecteur: Option<&str>) -> Result<PathBuf, String> {
+    ecrire(
+        dossier,
+        "diagnostic",
+        "txt",
+        rediger(contenu).as_bytes(),
+        lecteur,
+    )
+}
+
+/// Rapport envoyé par l'appli Accio PC (canal à double certificat, `collage`), complété par
+/// l'état du PC : `appli-<date>.json`, `{"recu", "appareil", "appli", "pc"}`. `appli` : le JSON
+/// de l'appli tel quel (texte s'il n'en est pas) ; `pc` : les lignes du rapport du PC.
+#[cfg(windows)]
+pub fn creer_appli(
+    dossier: &Path,
+    appareil: &str,
+    appli: &[u8],
+    contenu: &Contenu,
+    lecteur: Option<&str>,
+) -> Result<PathBuf, String> {
+    let appli = serde_json::from_slice::<serde_json::Value>(appli)
+        .unwrap_or_else(|_| serde_json::Value::String(String::from_utf8_lossy(appli).into()));
+    let rapport = serde_json::json!({
+        "recu": crate::ecran_session::maintenant(),
+        "appareil": appareil,
+        "appli": appli,
+        "pc": rediger(contenu).lines().collect::<Vec<_>>(),
+    });
+    let texte = serde_json::to_vec_pretty(&rapport).map_err(|e| e.to_string())?;
+    ecrire(dossier, "appli", "json", &texte, lecteur)
+}
+
+/// Écrit `<prefixe>-<date>.<extension>`, lisible par `lecteur`, et garde les plus récents
+#[cfg(windows)]
+fn ecrire(
+    dossier: &Path,
+    prefixe: &str,
+    extension: &str,
+    octets: &[u8],
+    lecteur: Option<&str>,
+) -> Result<PathBuf, String> {
     crate::dossiers::proteger(dossier, crate::dossiers::SYSTEME)?;
-    let texte = rediger(contenu);
     // SAFETY: fonction sans paramètre d'entrée.
     let t = unsafe { windows::Win32::System::SystemInformation::GetLocalTime() };
     let chemin = dossier.join(format!(
-        "diagnostic-{:04}-{:02}-{:02}-{:02}{:02}{:02}.txt",
+        "{prefixe}-{:04}-{:02}-{:02}-{:02}{:02}{:02}.{extension}",
         t.wYear, t.wMonth, t.wDay, t.wHour, t.wMinute, t.wSecond
     ));
-    std::fs::write(&chemin, texte).map_err(|e| format!("{} : {e}", chemin.display()))?;
+    std::fs::write(&chemin, octets).map_err(|e| format!("{} : {e}", chemin.display()))?;
     let mut droits = String::from("D:P(A;;FA;;;SY)(A;;FA;;;BA)");
     if let Some(sid) = lecteur {
         let _ = write!(droits, "(A;;FR;;;{sid})");
     }
     crate::dossiers::appliquer(&chemin, &droits)?;
-    nettoyer_anciens(dossier);
+    nettoyer_anciens(dossier, prefixe, extension);
     Ok(chemin)
 }
 
 /// Garde les rapports les plus récents
-fn nettoyer_anciens(dossier: &Path) {
+fn nettoyer_anciens(dossier: &Path, prefixe: &str, extension: &str) {
     let Ok(entrees) = std::fs::read_dir(dossier) else {
         return;
     };
@@ -73,9 +114,10 @@ fn nettoyer_anciens(dossier: &Path) {
         .filter_map(Result::ok)
         .map(|e| e.path())
         .filter(|p| {
-            p.file_name()
-                .and_then(|n| n.to_str())
-                .is_some_and(|n| n.starts_with("diagnostic-") && n.ends_with(".txt"))
+            p.file_name().and_then(|n| n.to_str()).is_some_and(|n| {
+                n.strip_prefix(prefixe)
+                    .is_some_and(|r| r.starts_with('-') && r.ends_with(&format!(".{extension}")))
+            })
         })
         .collect();
     // Le nom porte la date : l'ordre alphabétique est l'ordre chronologique
