@@ -56,8 +56,20 @@ pub fn proteger(chemin: &Path, sddl: &str) -> Result<(), String> {
         ));
     }
     verifier_proprietaire(chemin, &nom)?;
-
     // Droits réappliqués, protégés : rien n'est hérité de ProgramData
+    appliquer_descripteur(chemin, &nom, &descripteur)
+}
+
+/// Applique les droits `sddl` (protégés : rien d'hérité) à un fichier ou un dossier existant
+pub fn appliquer(chemin: &Path, sddl: &str) -> Result<(), String> {
+    appliquer_descripteur(chemin, &large(chemin), &Descripteur::depuis(sddl)?)
+}
+
+fn appliquer_descripteur(
+    chemin: &Path,
+    nom: &[u16],
+    descripteur: &Descripteur,
+) -> Result<(), String> {
     let mut present = BOOL(0);
     let mut defaut = BOOL(0);
     let mut dacl: *mut ACL = std::ptr::null_mut();

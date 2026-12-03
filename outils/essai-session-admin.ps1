@@ -11,16 +11,20 @@
 # Ce qu'il fait et vérifie :
 #   - pilote installé (signature d'un jour) ; moteur d'essai réglé pour lancer
 #     « accio-pc session-ecran debut|fin » à chaque session ; service d'essai installé ;
-#   - Moonlight appairé au moteur d'essai, puis trois sessions :
+#   - Moonlight appairé au moteur d'essai, puis des sessions :
 #     1. 2796 × 1290 à 120 Hz : l'écran virtuel seul allumé, au bon mode, relevé chaque seconde
 #        pendant 30 s (l'écran du PC ne doit pas se rallumer) ; à la fin, la disposition d'avant ;
 #     2. 1920 × 1080 à 60 Hz : idem sur 10 s ;
+#     modes choisis pour l'appareil (`essai-ecran choix`), 10 s chacun : Côte à côte (écran
+#     virtuel principal, écran du PC à droite), Même image (une seule source pour les deux),
+#     Tel quel (aucun écran virtuel), puis Éteint ; à chaque fois, ce que le moteur capture et
+#     l'état de la session vu par le canal de l'interface ;
 #     3. moteur tué en pleine session : le service retire l'écran virtuel, l'écran du PC revient ;
 #   - tout est retiré (service, pilote, certificat, réglage du moteur d'essai), puis les
 #     événements de l'hôte du pilote sont relevés.
-# L'écran du PC est éteint pendant les sessions (environ 1 min 30 en tout). Si un autre écran
+# L'écran du PC change pendant les sessions (environ 2 min 30 en tout). Si un autre écran
 # virtuel est allumé (session d'un autre logiciel), l'essai attend 5 min qu'il s'éteigne, puis
-# s'annule plutôt que de la couper.
+# s'annule plutôt que de la couper ; s'il s'allume pendant l'essai, l'essai s'arrête et range.
 # Rapport : %LOCALAPPDATA%\AccioPC-dev\essais\essai-session-<date>.txt, journaux à côté.
 
 #Requires -RunAsAdministrator
@@ -132,7 +136,20 @@ function Get-CaptureMoteur([int] $deja) {
 }
 
 # Une session : flux, vérifications pendant `$secondes`, fin, disposition revenue
-function Test-Session([string] $etiquette, [int] $largeur, [int] $hauteur, [int] $frequence, [int] $secondes) {
+# Disposition attendue pendant une session, selon le mode
+function Test-Disposition([string[]] $d, [string] $mode, [int] $largeur, [int] $hauteur, [int] $frequence) {
+    $virtuel = "$largeur × $hauteur à $frequence Hz en (0, 0)"
+    switch ($mode) {
+        'eteint' { $d.Count -eq 1 -and $d[0] -like "*$virtuel" }
+        'cote' { $d.Count -eq 2 -and @($d | Where-Object { $_ -like "*$virtuel" }).Count -eq 1 -and @($d | Where-Object { $_ -like "*$script:definitionPc à * Hz en ($largeur, 0)" }).Count -eq 1 }
+        'meme' { $d.Count -eq 2 -and @($d | Where-Object { $_ -like "* $largeur × $hauteur à * Hz en (0, 0)" }).Count -eq 2 -and @($d | ForEach-Object { ($_ -split ' ')[0] } | Select-Object -Unique).Count -eq 1 }
+        'telquel' { ($d -join ' | ') -eq ($avant -join ' | ') }
+    }
+}
+
+function Test-Session([string] $etiquette, [int] $largeur, [int] $hauteur, [int] $frequence, [int] $secondes, [string] $mode = 'eteint') {
+    $choix = Invoke-AccioPC $exe @('essai-ecran', 'choix', $appareil, $mode) 20
+    if ($choix.Code -ne 0) { throw "Choix du mode $mode impossible : $($choix.Sortie)" }
     $dejaSession = (Get-LignesJournal $journalSession).Count
     $dejaMoteur = (Get-LignesJournal $journalMoteur).Count
     $t = Get-Date
@@ -145,24 +162,29 @@ function Test-Session([string] $etiquette, [int] $largeur, [int] $hauteur, [int]
         if (-not $flux.HasExited) { Stop-Process -Id $flux.Id -Force }
         throw "$etiquette : la session n'a pas commencé"
     }
-    $attendu = "$largeur × $hauteur à $frequence Hz en (0, 0)"
     $ecarts = 0
     $premierEcart = $null
     # Sorties d'écran vues par DirectX, comme le moteur les voit pour capturer
     $materiel = Invoke-AccioPC $exe @('materiel', '--json') 20
     $sorties = try { ($materiel.Sortie | ConvertFrom-Json).ecrans | ForEach-Object { '{0} {1} × {2} à {3} Hz (carte {4})' -f $_.nom_systeme, $_.largeur, $_.hauteur, $_.frequence_hz, $_.carte } } catch { "illisibles : $($materiel.Sortie)" }
     Write-Note "  Sorties DirectX branchées : $($sorties -join ' | ')"
+    $premiere = @(Get-Disposition)
     for ($i = 0; $i -lt $secondes; $i++) {
+        if ((Get-AutresVirtuels).Count -gt 0) { throw "Un autre écran virtuel s'est allumé (session d'un autre logiciel) : essai arrêté" }
         # @() : une fonction qui rend une seule ligne la rend en texte, et [0] lirait son premier caractère
         $d = @(Get-Disposition)
-        if ($d.Count -ne 1 -or $d[0] -notlike "*$attendu") {
+        if (-not (Test-Disposition $d $mode $largeur $hauteur $frequence)) {
             $ecarts++
             if (-not $premierEcart) { $premierEcart = "à $i s : $($d -join ' | ')" }
         }
         Start-Sleep -Seconds 1
     }
-    Write-Note "  Disposition pendant $secondes s : $(if ($ecarts -eq 0) { "écran virtuel seul, $attendu, à chaque relevé" } else { "$ecarts écart(s), premier $premierEcart" })"
-    Write-Note "  Capture du moteur : $((Get-CaptureMoteur $dejaMoteur) -join ', ') ; Moonlight encore en flux : $(-not $flux.HasExited)"
+    Write-Note "  Disposition (mode $mode) : $($premiere -join ' | ') ; pendant $secondes s : $(if ($ecarts -eq 0) { 'conforme à chaque relevé' } else { "$ecarts écart(s), premier $premierEcart" })"
+    $etat = (Invoke-AccioPC $exe @('essai-canal', 'etat') 20).Lignes | ForEach-Object { try { $_ | ConvertFrom-Json -Depth 20 } catch { } } | Where-Object { $_.id -eq 1 } | Select-Object -First 1
+    Write-Note "  Canal : moteur $($etat.donnees.moteur.etat), session active $($etat.donnees.session.active), appareil « $($etat.donnees.session.appareil) », $($etat.donnees.session.definition)"
+    $captureAttendue = if ($mode -eq 'telquel') { $script:definitionPc -replace ' × ', 'x' } else { "${largeur}x$hauteur" }
+    $captures = @(Get-CaptureMoteur $dejaMoteur)
+    Write-Note "  Capture du moteur : $($captures -join ', ') (attendue $captureAttendue : $(@($captures | Select-Object -Last 1) -eq $captureAttendue)) ; Moonlight encore en flux : $(-not $flux.HasExited)"
     $t = Get-Date
     $arret = Stop-Flux $flux
     $fin = Wait-Journal $journalSession $dejaSession 'Fin de session' 30
@@ -186,6 +208,10 @@ if (-not (Wait-Condition { (Get-AutresVirtuels).Count -eq 0 } 300)) {
 }
 $avant = Get-Disposition
 Write-Note "Disposition d'avant : $($avant -join ' | ')"
+# Définition de l'écran du PC principal (« 2560 × 1440 »), pour Côte à côte et Tel quel
+$script:definitionPc = [regex]::Match(($avant | Where-Object { $_ -like '* en (0, 0)' } | Select-Object -First 1), '(\d+ × \d+)').Groups[1].Value
+# Nom donné par `essai-association` à Moonlight dans le moteur (`SUNSHINE_CLIENT_NAME`)
+$appareil = "Essai d'association"
 
 $debut = Get-Date
 $cert = $null
@@ -205,18 +231,28 @@ try {
 
     # Appairage de Moonlight, code donné par le compagnon
     $sortieAssoc = Join-Path $sortieEssais "$nom-association.txt"
-    $assoc = Start-Process -FilePath $exe -ArgumentList 'essai-association' -WorkingDirectory $depot -WindowStyle Hidden -PassThru -RedirectStandardOutput $sortieAssoc
+    $assoc = Start-Process -FilePath $exe -ArgumentList 'essai-association' -WorkingDirectory $depot -WindowStyle Hidden -PassThru -RedirectStandardOutput $sortieAssoc `
+        -RedirectStandardError (Join-Path $sortieEssais "$nom-association-erreurs.txt")
     Wait-Condition { (Get-LignesJournal $sortieAssoc) -match "Code d'appairage : \d{4}" } 20 | Out-Null
     $code = [regex]::Match(((Get-LignesJournal $sortieAssoc) -join "`n"), "Code d'appairage : (\d{4})").Groups[1].Value
     if (-not $code) { throw 'Code d''appairage absent' }
     $paire = Start-Moonlight "pair $hote --pin $code" 'appairage'
     $fini = $assoc.WaitForExit(60000)
-    Write-Note "Appairage de Moonlight : $(if ($fini -and ((Get-LignesJournal $sortieAssoc) -match 'Appairé')) { 'fait' } else { 'échec' })"
+    # -cmatch : « Appareils déjà appairés » ne compte pas
+    $appaire = $fini -and ((Get-LignesJournal $sortieAssoc) -cmatch '^Appairé\.')
+    Write-Note "Appairage de Moonlight : $(if ($appaire) { 'fait' } else { "échec ($((Get-LignesJournal (Join-Path $sortieEssais "$nom-association-erreurs.txt")) -join ' '))" })"
+    if (-not $appaire) { throw 'Appairage de Moonlight impossible' }
     # La fenêtre d'appairage de Moonlight reste ouverte : arrêtée et attendue avant le flux
     if (-not $paire.WaitForExit(5000)) { Stop-Process -Id $paire.Id -Force; $paire.WaitForExit(5000) | Out-Null }
 
     Test-Session 'Session 1' 2796 1290 120 30
     Test-Session 'Session 2' 1920 1080 60 10
+    Test-Session 'Côte à côte' 2796 1290 120 10 'cote'
+    Test-Session 'Même image' 2796 1290 120 10 'meme'
+    Test-Session 'Tel quel' 1920 1080 60 10 'telquel'
+    Test-Session 'Même image, 2e' 1920 1080 60 10 'meme'
+    Test-Session 'Même image, 3e' 2796 1290 120 10 'meme'
+    Test-Session 'Éteint après les autres modes' 2796 1290 120 10 'eteint'
 
     # Session 3 : le moteur s'arrête en pleine session, sans sa commande de fin
     $dejaSession = (Get-LignesJournal $journalSession).Count

@@ -14,12 +14,17 @@
 //! session 0 : il n'a besoin que du réseau. Son état (la clé du PC dans le réseau) est dans un
 //! dossier réservé au système et aux administrateurs. Relancé s'il s'arrête : 3 s plus tard,
 //! puis jusqu'à 60 s s'il retombe aussitôt ; arrêté avec le service (fin de son entrée).
+//!
+//! Le canal de l'interface (`canal`, `coeur`) tourne sur ses fils : état du moteur, du pont, de
+//! la session et de l'écran, demandes de l'interface. Ce que l'écran sait faire se relève dans
+//! la session de la console (`accio-pc ecran-etat`, lancé comme les autres processus d'aide) ;
+//! `session-ecran` prévient le service par un événement à la fin et au début de chaque session.
 
 use std::ffi::{OsStr, OsString, c_void};
 use std::io::Write as _;
 use std::os::windows::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
-use std::sync::{Mutex, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use windows::Win32::Foundation::{CloseHandle, GENERIC_WRITE, HANDLE, WAIT_OBJECT_0};
@@ -70,11 +75,19 @@ pub struct ReseauService {
     pub base: u16,
 }
 
+/// Canal de l'interface : identifiants du moteur (fichier JSON, voir `coeur::Identifiants`) ;
+/// `essai` : service d'essai (association de Moonlight, voir `coeur::Config`)
+pub struct CanalService {
+    pub identifiants: Option<PathBuf>,
+    pub essai: bool,
+}
+
 struct Reglages {
     nom: String,
     moteur: PathBuf,
     journal: PathBuf,
     reseau: Option<ReseauService>,
+    canal: CanalService,
 }
 
 static REGLAGES: OnceLock<Reglages> = OnceLock::new();
@@ -106,6 +119,7 @@ pub fn executer(
     moteur: &Path,
     journal: &Path,
     reseau: Option<ReseauService>,
+    canal: CanalService,
 ) -> Result<(), String> {
     REGLAGES
         .set(Reglages {
@@ -113,6 +127,7 @@ pub fn executer(
             moteur: moteur.into(),
             journal: journal.into(),
             reseau,
+            canal,
         })
         .map_err(|_| "service déjà lancé")?;
     service_dispatcher::start(nom, entree_service)
@@ -126,15 +141,49 @@ fn principal(_arguments: Vec<OsString>) {
     }
 }
 
+/// Ce que le cœur du service demande au service
+struct Lien {
+    r: &'static Reglages,
+    relancer: Evenement,
+}
+
+impl crate::coeur::Service for Lien {
+    fn relever_ecran(&self) -> Result<(), String> {
+        // SAFETY: fonction sans paramètre.
+        let id_session = unsafe { WTSGetActiveConsoleSessionId() };
+        if id_session == u32::MAX {
+            return Err("aucune session à la console".into());
+        }
+        let jeton = jeton_pour_session(id_session)?;
+        let r = lancer_aide(jeton, "ecran-etat", 15_000);
+        // SAFETY: jeton ouvert ci-dessus, fermé une fois.
+        let _ = unsafe { CloseHandle(jeton) };
+        r
+    }
+
+    fn relancer_moteur(&self) {
+        self.relancer.declencher();
+    }
+
+    fn journal(&self, ligne: &str) {
+        journaliser(self.r, ligne);
+    }
+}
+
+fn evenement(manuel: bool) -> Result<Evenement, String> {
+    // SAFETY: événement anonyme, fermé à la fin de `boucle`.
+    unsafe { CreateEventW(None, manuel, false, PCWSTR::null()) }
+        .map(Evenement)
+        .map_err(|e| e.to_string())
+}
+
 fn boucle(r: &'static Reglages) -> Result<(), String> {
-    // SAFETY: événements anonymes, fermés à la fin de la fonction.
-    let arret = Evenement(
-        unsafe { CreateEventW(None, true, false, PCWSTR::null()) }.map_err(|e| e.to_string())?,
-    );
-    // SAFETY: idem (réarmement automatique).
-    let session = Evenement(
-        unsafe { CreateEventW(None, false, false, PCWSTR::null()) }.map_err(|e| e.to_string())?,
-    );
+    let arret = evenement(true)?;
+    // Changement de session : un événement par destinataire (réarmement automatique)
+    let session = evenement(false)?;
+    let session_canal = evenement(false)?;
+    let session_ecran = evenement(false)?;
+    let relancer = evenement(false)?;
 
     let gestionnaire = move |controle| match controle {
         ServiceControl::Stop | ServiceControl::Preshutdown => {
@@ -143,6 +192,8 @@ fn boucle(r: &'static Reglages) -> Result<(), String> {
         }
         ServiceControl::SessionChange(_) => {
             session.declencher();
+            session_canal.declencher();
+            session_ecran.declencher();
             ServiceControlHandlerResult::NoError
         }
         ServiceControl::Interrogate => ServiceControlHandlerResult::NoError,
@@ -168,33 +219,151 @@ fn boucle(r: &'static Reglages) -> Result<(), String> {
     journaliser(r, "Service démarré");
     retirer_ecran_virtuel(r, "au démarrage du service");
 
-    let pont = r
-        .reseau
-        .as_ref()
-        .map(|reseau| std::thread::spawn(move || superviser_pont(r, reseau, arret)));
+    let identifiants = match &r.canal.identifiants {
+        Some(chemin) => match crate::coeur::lire_identifiants(chemin) {
+            Ok(i) => Some(i),
+            Err(e) => {
+                journaliser(r, &format!("Identifiants du moteur illisibles : {e}"));
+                None
+            }
+        },
+        None => None,
+    };
+    let coeur = crate::coeur::Coeur::nouveau(
+        crate::coeur::Config {
+            racine: r
+                .journal
+                .parent()
+                .map_or_else(|| PathBuf::from("."), Path::to_path_buf),
+            journal: r.journal.clone(),
+            moteur: r.moteur.clone(),
+            base: r
+                .reseau
+                .as_ref()
+                .map(|x| x.base)
+                .or(identifiants.as_ref().map(|i| i.port))
+                .unwrap_or_else(|| base_des_ports(r)),
+            identifiants,
+            reseau: r.reseau.is_some(),
+            essai: r.canal.essai,
+        },
+        Box::new(Lien { r, relancer }),
+    );
+    let canal = crate::canal::lancer(
+        Arc::new(crate::coeur::Canal(Arc::clone(&coeur))),
+        crate::canal::Reglages {
+            nom: crate::canal::NOM.into(),
+            essai: false,
+        },
+        crate::canal::Objet(arret.0),
+        crate::canal::Objet(session_canal.0),
+    );
+    let signaux = {
+        let coeur = Arc::clone(&coeur);
+        std::thread::spawn(move || suivre_sessions(r, &coeur, arret, session_ecran))
+    };
+    coeur.actualiser_ecran();
 
-    let resultat = surveiller(r, arret, session);
+    let pont = r.reseau.as_ref().map(|reseau| {
+        let coeur = Arc::clone(&coeur);
+        std::thread::spawn(move || superviser_pont(r, reseau, arret, coeur))
+    });
+
+    let resultat = surveiller(r, arret, session, relancer, &coeur);
 
     // Le moteur a pu s'arrêter seul (arrêt de Windows) : le pont s'arrête aussi
     arret.declencher();
-    if let Some(fil) = pont
-        && fil.join().is_err()
-    {
-        journaliser(r, "Le fil du pont réseau s'est arrêté sur une erreur");
+    for (fil, nom) in [
+        (pont, "du pont réseau"),
+        (Some(canal), "du canal"),
+        (Some(signaux), "des sessions"),
+    ] {
+        if let Some(fil) = fil
+            && fil.join().is_err()
+        {
+            journaliser(r, &format!("Le fil {nom} s'est arrêté sur une erreur"));
+        }
     }
 
     let _ = statut.set_service_status(etat(ServiceState::Stopped, ServiceControlAccept::empty()));
     // SAFETY: plus personne n'attend ces événements (le gestionnaire ne reçoit plus rien une
-    // fois le service arrêté).
+    // fois le service arrêté, et les fils qui les attendaient sont terminés).
     unsafe {
-        let _ = CloseHandle(arret.0);
-        let _ = CloseHandle(session.0);
+        // `relancer` reste ouvert : une demande `reparer` encore en cours sur son fil peut le
+        // déclencher ; le processus s'arrête juste après
+        for e in [arret, session, session_canal, session_ecran] {
+            let _ = CloseHandle(e.0);
+        }
     }
     journaliser(r, "Service arrêté");
     resultat
 }
 
-fn surveiller(r: &Reglages, arret: Evenement, session: Evenement) -> Result<(), String> {
+/// Dossier du compagnon : `ProgramData\Accio PC`, réservé au système et aux administrateurs
+pub fn dossier_accio() -> Result<PathBuf, String> {
+    let d = std::env::var_os("ProgramData")
+        .map(|d| Path::new(&d).join("Accio PC"))
+        .ok_or("ProgramData absent")?;
+    crate::dossiers::proteger(&d, crate::dossiers::SYSTEME)?;
+    Ok(d)
+}
+
+/// Base des ports gardée (choisie au premier démarrage, voir `ports`) ; celle par défaut si elle
+/// est illisible, et le journal le dit
+fn base_des_ports(r: &Reglages) -> u16 {
+    match dossier_accio().and_then(|d| crate::ports::base(&d)) {
+        Ok((base, choisie)) => {
+            if choisie {
+                journaliser(r, &format!("Plage de ports choisie : base {base}"));
+            }
+            base
+        }
+        Err(e) => {
+            journaliser(r, &format!("Plage de ports : {e} ; base par défaut"));
+            crate::association::PORT_DEFAUT
+        }
+    }
+}
+
+/// Suit les sessions : début et fin signalés par `session-ecran`, changement de session
+/// Windows (écran à relever)
+fn suivre_sessions(
+    r: &Reglages,
+    coeur: &crate::coeur::Coeur,
+    arret: Evenement,
+    session: Evenement,
+) {
+    let signal = match crate::ecran_session::creer_signal() {
+        Ok(h) => Evenement(h),
+        Err(e) => {
+            journaliser(r, &format!("Sessions non suivies : {e}"));
+            return;
+        }
+    };
+    loop {
+        let objets = [arret.0, signal.0, session.0];
+        // SAFETY: trois handles valides (le signal est fermé à la sortie de la boucle).
+        let s = unsafe { WaitForMultipleObjects(&objets, false, INFINITE) };
+        match s.0.wrapping_sub(WAIT_OBJECT_0.0) {
+            1 => {
+                coeur.lire_session();
+                coeur.lire_ecran();
+            }
+            2 => coeur.actualiser_ecran(),
+            _ => break,
+        }
+    }
+    // SAFETY: handle créé ci-dessus, plus attendu.
+    let _ = unsafe { CloseHandle(signal.0) };
+}
+
+fn surveiller(
+    r: &Reglages,
+    arret: Evenement,
+    session: Evenement,
+    relancer: Evenement,
+    coeur: &crate::coeur::Coeur,
+) -> Result<(), String> {
     loop {
         // Pause avant chaque (re)lancement ; l'arrêt du service l'interrompt
         // SAFETY: handle valide pendant toute la boucle.
@@ -210,9 +379,11 @@ fn surveiller(r: &Reglages, arret: Evenement, session: Evenement) -> Result<(), 
             Ok(l) => l,
             Err(e) => {
                 journaliser(r, &format!("Lancement du moteur impossible : {e}"));
+                coeur.moteur_arrete(true);
                 continue;
             }
         };
+        coeur.moteur_lance();
         journaliser(
             r,
             &format!(
@@ -220,8 +391,9 @@ fn surveiller(r: &Reglages, arret: Evenement, session: Evenement) -> Result<(), 
                 lance.pid
             ),
         );
-        let arreter_service = attendre(r, &lance, arret, session, id_session);
+        let arreter_service = attendre(r, &lance, [arret, session, relancer], id_session);
         lance.fermer();
+        coeur.moteur_arrete(false);
         // Moteur arrêté en pleine session, sans sa commande de fin : l'écran du PC ne doit pas
         // rester éteint
         retirer_ecran_virtuel(r, "après l'arrêt du moteur");
@@ -268,8 +440,14 @@ fn retirer_ecran_virtuel(r: &Reglages, quand: &str) {
     }
 }
 
-/// Pont réseau : lancé avec le service, relancé s'il s'arrête, arrêté par l'événement `arret`
-fn superviser_pont(r: &'static Reglages, reseau: &'static ReseauService, arret: Evenement) {
+/// Pont réseau : lancé avec le service, relancé s'il s'arrête, arrêté par l'événement `arret`.
+/// En marche, il est dans `coeur.pont` (commandes de l'interface).
+fn superviser_pont(
+    r: &'static Reglages,
+    reseau: &'static ReseauService,
+    arret: Evenement,
+    coeur: Arc<crate::coeur::Coeur>,
+) {
     let pret = reseau
         .dossier
         .parent()
@@ -289,6 +467,7 @@ fn superviser_pont(r: &'static Reglages, reseau: &'static ReseauService, arret: 
     let mut pause = DELAI_RELANCE;
     loop {
         let debut = Instant::now();
+        let c = Arc::clone(&coeur);
         let lance = crate::reseau::Pont::lancer(
             &crate::reseau::Reglages {
                 exe: &exe,
@@ -296,16 +475,30 @@ fn superviser_pont(r: &'static Reglages, reseau: &'static ReseauService, arret: 
                 nom: &nom,
                 base: reseau.base,
             },
-            // Résumé seulement : ni lien de connexion, ni adresse, ni compte
-            move |e| journaliser(r, &format!("Accès partout : {}", e.resume())),
+            // Journal : résumé seulement (ni lien de connexion, ni adresse, ni compte) ; état
+            // complet au canal
+            move |e| {
+                journaliser(r, &format!("Accès partout : {}", e.resume()));
+                c.pont_etat(e);
+            },
             move |ligne| journaliser(r, ligne),
         );
         match lance {
-            Ok(mut pont) => {
+            Ok(pont) => {
                 journaliser(r, "Pont réseau lancé");
-                let objets = [arret.0, HANDLE(pont.processus())];
-                // SAFETY: deux handles valides (le processus reste ouvert tant que `pont` vit).
+                let processus = HANDLE(pont.processus());
+                if let Ok(mut place) = coeur.pont.lock() {
+                    *place = Some(pont);
+                }
+                let objets = [arret.0, processus];
+                // SAFETY: deux handles valides (le processus reste ouvert tant que le pont vit,
+                // dans `coeur.pont` jusqu'à ce qu'on l'en retire ci-dessous).
                 let signal = unsafe { WaitForMultipleObjects(&objets, false, INFINITE) };
+                let pont = coeur.pont.lock().ok().and_then(|mut p| p.take());
+                coeur.pont_arrete();
+                let Some(mut pont) = pont else {
+                    return;
+                };
                 if signal == WAIT_OBJECT_0 {
                     if let Err(e) = pont.arreter(Duration::from_secs(10)) {
                         journaliser(r, &e);
@@ -359,19 +552,24 @@ impl MoteurLance {
     }
 }
 
-/// Attend la fin du moteur, un changement de session ou l'arrêt du service. Vrai : arrêter le service.
+/// Attend la fin du moteur, un changement de session, une demande de relance (réparation) ou
+/// l'arrêt du service. Vrai : arrêter le service.
 fn attendre(
     r: &Reglages,
     m: &MoteurLance,
-    arret: Evenement,
-    session: Evenement,
+    [arret, session, relancer]: [Evenement; 3],
     id_session: u32,
 ) -> bool {
     loop {
-        let objets = [arret.0, m.processus, session.0];
-        // SAFETY: trois handles valides.
+        let objets = [arret.0, m.processus, session.0, relancer.0];
+        // SAFETY: quatre handles valides.
         let signal = unsafe { WaitForMultipleObjects(&objets, false, INFINITE) };
         match signal.0.wrapping_sub(WAIT_OBJECT_0.0) {
+            3 => {
+                journaliser(r, "Relance du moteur demandée (réparation)");
+                arreter_moteur(r, m);
+                return false;
+            }
             2 => {
                 // SAFETY: fonction sans paramètre.
                 if unsafe { WTSGetActiveConsoleSessionId() } == id_session {
@@ -718,6 +916,7 @@ pub fn installer(
     moteur: &Path,
     journal: &Path,
     reseau: Option<&ReseauService>,
+    canal: &CanalService,
 ) -> Result<(), String> {
     let gestionnaire = ServiceManager::local_computer(
         None::<&str>,
@@ -741,6 +940,12 @@ pub fn installer(
             "--base".into(),
             reseau.base.to_string().into(),
         ]);
+    }
+    if let Some(identifiants) = &canal.identifiants {
+        arguments.extend(["--identifiants".into(), identifiants.clone().into()]);
+    }
+    if canal.essai {
+        arguments.push("--essai".into());
     }
     let info = ServiceInfo {
         name: nom.into(),

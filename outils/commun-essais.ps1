@@ -55,7 +55,7 @@ function Remove-SignatureDev($Cert, [string] $Cer) {
     $n
 }
 
-# Lance accio-pc avec un délai maximal. Rend { Code ; Sortie } ; Code vide si bloqué.
+# Lance accio-pc avec un délai maximal. Rend { Code ; Sortie ; Lignes } ; Code vide si bloqué.
 function Invoke-AccioPC([string] $Exe, [string[]] $Arguments, [int] $Secondes = 60) {
     $psi = [Diagnostics.ProcessStartInfo]::new($Exe)
     foreach ($a in $Arguments) { $psi.ArgumentList.Add($a) }
@@ -73,7 +73,12 @@ function Invoke-AccioPC([string] $Exe, [string[]] $Arguments, [int] $Secondes = 
         return [pscustomobject]@{ Code = $null; Sortie = "bloqué, arrêté après $Secondes s" }
     }
     $p.WaitForExit()
-    [pscustomobject]@{ Code = $p.ExitCode; Sortie = (($sortie.Result + ' ' + $erreurs.Result).Trim() -replace '\s*\r?\n\s*', ' ') }
+    [pscustomobject]@{
+        Code   = $p.ExitCode
+        Sortie = (($sortie.Result + ' ' + $erreurs.Result).Trim() -replace '\s*\r?\n\s*', ' ')
+        # Ligne par ligne, pour les commandes qui en rendent plusieurs
+        Lignes = @(($sortie.Result + "`n" + $erreurs.Result) -split '\r?\n' | Where-Object { $_.Trim() })
+    }
 }
 
 # Essais élevés restés figés (lancés par « pwsh -EncodedCommand » avec un de ces scripts) et

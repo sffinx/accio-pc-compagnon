@@ -1,0 +1,1124 @@
+//! Cœur du service : l'état publié sur le canal (`docs/canal.md`) et les demandes de
+//! l'interface.
+//!
+//! L'état rassemble le moteur (lancé par le service), le pont réseau (accès partout), la session
+//! en cours et ce que l'écran sait faire (écrits par `session-ecran` et `ecran-etat`, voir
+//! `ecran_session`), les appareils appairés (interface du moteur), l'association en cours et les
+//! réglages. Chaque changement part en événement `etat` vers les clients abonnés.
+//!
+//! Le lien de connexion, le compte et le nom du PC dans le réseau ne vont **qu'au canal** :
+//! `Etat` n'a pas `Debug`, rien de lui n'est écrit dans un journal ; le journal du service ne
+//! reçoit que `EtatReseau::resume`.
+
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, Weak};
+use std::time::{Duration, Instant};
+
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+
+use crate::canal::{self, Gestionnaire, Sortie};
+use crate::ecran_session::{self, Mode, Possibilite};
+use crate::moteur::Moteur;
+use crate::reseau::{Commande, EtatReseau, Pont};
+
+/// Identifiants de l'interface du moteur (fichier JSON donné au service par `--identifiants`)
+#[derive(Deserialize, Clone)]
+pub struct Identifiants {
+    pub port: u16,
+    pub utilisateur: String,
+    pub mot_de_passe: String,
+    /// Dossier de configuration du moteur (certificat, journal)
+    pub config: PathBuf,
+}
+
+/// Réglages du cœur, donnés par le service
+pub struct Config {
+    /// Dossier du service : journal, réglages, rapports
+    pub racine: PathBuf,
+    pub journal: PathBuf,
+    /// Dossier du moteur (son exécutable)
+    pub moteur: PathBuf,
+    pub identifiants: Option<Identifiants>,
+    /// Port de base (`ports`) : moteur, pare-feu, QR code
+    pub base: u16,
+    /// Pont réseau configuré
+    pub reseau: bool,
+    /// Service d'essai : l'association accepte aussi une demande venue de ce PC (Moonlight ne
+    /// porte pas le jeton) et donne son code dans la réponse
+    pub essai: bool,
+}
+
+/// Ce que le cœur demande au service
+pub trait Service: Send + Sync + 'static {
+    /// Relève ce que l'écran sait faire, dans la session de la console (`accio-pc ecran-etat`)
+    fn relever_ecran(&self) -> Result<(), String>;
+    /// Arrête le moteur pour qu'il soit relancé
+    fn relancer_moteur(&self);
+    fn journal(&self, ligne: &str);
+}
+
+// --- État publié ---
+
+#[derive(Serialize, Clone, Default, PartialEq)]
+struct Pc {
+    nom: String,
+}
+
+#[derive(Serialize, Clone, PartialEq)]
+struct EtatMoteur {
+    etat: &'static str,
+}
+
+#[derive(Serialize, Clone, Default, PartialEq)]
+struct EtatSession {
+    active: bool,
+    appareil: Option<String>,
+    definition: Option<String>,
+}
+
+#[derive(Serialize, Clone, Default, PartialEq)]
+struct Acces {
+    etat: String,
+    lien: Option<String>,
+    compte: Option<String>,
+    nom: Option<String>,
+    expiration: i64,
+    relais: bool,
+    erreur: Option<String>,
+    appareil_reste_liste: bool,
+}
+
+#[derive(Serialize, Clone, Default, PartialEq)]
+struct Ecran {
+    modes: BTreeMap<Mode, Possibilite>,
+    definition_pc: Option<String>,
+}
+
+#[derive(Serialize, Clone, PartialEq)]
+struct Appareil {
+    id: String,
+    nom: String,
+    derniere_connexion: i64,
+}
+
+#[derive(Serialize, Clone, PartialEq)]
+struct EtatAssociation {
+    etat: &'static str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    appareil: Option<String>,
+}
+
+/// Réglages de l'utilisateur, gardés par le service. Leur effet appartient à l'interface (icône
+/// à l'ouverture de session) et aux mises à jour.
+#[derive(Serialize, Deserialize, Clone, PartialEq)]
+#[serde(default)]
+pub struct Reglages {
+    pub demarrage_avec_windows: bool,
+    pub mises_a_jour_auto: bool,
+}
+
+impl Default for Reglages {
+    fn default() -> Self {
+        Self {
+            demarrage_avec_windows: true,
+            mises_a_jour_auto: true,
+        }
+    }
+}
+
+/// Ce que le service garde entre deux démarrages (`<racine>\compagnon.json`)
+#[derive(Serialize, Deserialize, Clone, Default, PartialEq)]
+#[serde(default)]
+struct Persistant {
+    reglages: Reglages,
+    appareil_reste_liste: bool,
+}
+
+/// L'état complet. Pas de `Debug` : il contient le lien de connexion.
+#[derive(Serialize, Clone, PartialEq)]
+struct Etat {
+    pc: Pc,
+    moteur: EtatMoteur,
+    session: EtatSession,
+    acces: Acces,
+    ecran: Ecran,
+    appareils: Vec<Appareil>,
+    association: EtatAssociation,
+    reglages: Reglages,
+}
+
+// --- Cœur ---
+
+pub struct Coeur {
+    moi: Weak<Coeur>,
+    config: Config,
+    service: Box<dyn Service>,
+    etat: Mutex<Etat>,
+    abonnes: Mutex<Vec<Arc<Sortie>>>,
+    /// Pont réseau en marche (le fil du service l'y met et l'en retire)
+    pub pont: Mutex<Option<Pont>>,
+    moteur: Mutex<Option<Arc<Moteur>>>,
+    generation_moteur: AtomicU64,
+    /// Association en cours : drapeau d'annulation
+    association: Mutex<Option<Arc<AtomicBool>>>,
+    releve_en_cours: AtomicBool,
+}
+
+/// Durée de validité d'une association (le moteur garde une demande 5 minutes)
+const DUREE_ASSOCIATION: Duration = Duration::from_secs(5 * 60);
+
+fn reponse_ok(id: &Value, donnees: Value) -> Value {
+    json!({"id": id, "ok": true, "donnees": donnees})
+}
+
+fn reponse_erreur(id: &Value, erreur: &str) -> Value {
+    json!({"id": id, "ok": false, "erreur": erreur})
+}
+
+impl Coeur {
+    pub fn nouveau(config: Config, service: Box<dyn Service>) -> Arc<Coeur> {
+        let persistant: Persistant = std::fs::read_to_string(config.racine.join("compagnon.json"))
+            .ok()
+            .and_then(|t| serde_json::from_str(&t).ok())
+            .unwrap_or_default();
+        let etat = Etat {
+            pc: Pc {
+                nom: std::env::var("COMPUTERNAME").unwrap_or_default(),
+            },
+            moteur: EtatMoteur { etat: "demarrage" },
+            session: EtatSession::default(),
+            acces: Acces {
+                etat: if config.reseau {
+                    "demarrage".into()
+                } else {
+                    "indisponible".into()
+                },
+                appareil_reste_liste: persistant.appareil_reste_liste,
+                ..Default::default()
+            },
+            ecran: Ecran::default(),
+            appareils: Vec::new(),
+            association: EtatAssociation {
+                etat: "aucune",
+                appareil: None,
+            },
+            reglages: persistant.reglages,
+        };
+        let coeur = Arc::new_cyclic(|moi| Coeur {
+            moi: moi.clone(),
+            config,
+            service,
+            etat: Mutex::new(etat),
+            abonnes: Mutex::new(Vec::new()),
+            pont: Mutex::new(None),
+            moteur: Mutex::new(None),
+            generation_moteur: AtomicU64::new(0),
+            association: Mutex::new(None),
+            releve_en_cours: AtomicBool::new(false),
+        });
+        coeur.lire_ecran();
+        coeur.lire_session();
+        coeur
+    }
+
+    fn journal(&self, ligne: &str) {
+        self.service.journal(ligne);
+    }
+
+    fn json_etat(etat: &Etat) -> Value {
+        serde_json::to_value(etat).unwrap_or(Value::Null)
+    }
+
+    /// Modifie l'état ; s'il a changé, l'envoie aux abonnés
+    fn modifier(&self, f: impl FnOnce(&mut Etat)) {
+        let message = {
+            let Ok(mut etat) = self.etat.lock() else {
+                return;
+            };
+            let avant = etat.clone();
+            f(&mut etat);
+            if *etat == avant {
+                return;
+            }
+            let mut m = Self::json_etat(&etat);
+            if let Value::Object(o) = &mut m {
+                o.insert("evenement".into(), json!("etat"));
+            }
+            m
+        };
+        if let Ok(mut abonnes) = self.abonnes.lock() {
+            abonnes.retain(|s| s.envoyer(&message));
+        }
+    }
+
+    fn persister(&self) {
+        let persistant = match self.etat.lock() {
+            Ok(e) => Persistant {
+                reglages: e.reglages.clone(),
+                appareil_reste_liste: e.acces.appareil_reste_liste,
+            },
+            Err(_) => return,
+        };
+        if let Err(e) =
+            ecran_session::ecrire_json(&self.config.racine.join("compagnon.json"), &persistant)
+        {
+            self.journal(&format!("Réglages non enregistrés : {e}"));
+        }
+    }
+
+    // --- Événements venus du service ---
+
+    /// Moteur lancé : prêt dès que son interface répond (90 s au plus)
+    pub fn moteur_lance(&self) {
+        let generation = self.generation_moteur.fetch_add(1, Ordering::AcqRel) + 1;
+        if let Ok(mut m) = self.moteur.lock() {
+            *m = None;
+        }
+        self.modifier(|e| e.moteur.etat = "demarrage");
+        let Some(identifiants) = self.config.identifiants.clone() else {
+            return;
+        };
+        let Some(moi) = self.moi.upgrade() else {
+            return;
+        };
+        std::thread::spawn(move || {
+            let fin = Instant::now() + Duration::from_secs(90);
+            let mut derniere = String::new();
+            while Instant::now() < fin {
+                if moi.generation_moteur.load(Ordering::Acquire) != generation {
+                    return;
+                }
+                let essai = Moteur::ouvrir(
+                    &identifiants.config,
+                    identifiants.port,
+                    &identifiants.utilisateur,
+                    &identifiants.mot_de_passe,
+                )
+                .and_then(|m| m.appareils().map(|a| (m, a)));
+                match essai {
+                    Ok((m, appareils)) => {
+                        if moi.generation_moteur.load(Ordering::Acquire) != generation {
+                            return;
+                        }
+                        if let Ok(mut place) = moi.moteur.lock() {
+                            *place = Some(Arc::new(m));
+                        }
+                        moi.publier_appareils(appareils);
+                        moi.modifier(|e| {
+                            e.moteur.etat = if e.session.active {
+                                "en_session"
+                            } else {
+                                "pret"
+                            }
+                        });
+                        moi.journal("Moteur prêt (interface jointe, certificat épinglé)");
+                        return;
+                    }
+                    Err(e) => derniere = e,
+                }
+                std::thread::sleep(Duration::from_millis(500));
+            }
+            moi.journal(&format!("Moteur injoignable après 90 s : {derniere}"));
+            moi.modifier(|e| e.moteur.etat = "erreur");
+        });
+    }
+
+    /// Moteur arrêté (il sera relancé), ou lancement impossible
+    pub fn moteur_arrete(&self, erreur: bool) {
+        self.generation_moteur.fetch_add(1, Ordering::AcqRel);
+        if let Ok(mut m) = self.moteur.lock() {
+            *m = None;
+        }
+        self.modifier(|e| e.moteur.etat = if erreur { "erreur" } else { "arrete" });
+    }
+
+    /// Nouvel état du pont réseau
+    pub fn pont_etat(&self, r: &EtatReseau) {
+        let texte = |t: &str| (!t.is_empty()).then(|| t.to_owned());
+        self.modifier(|e| {
+            e.acces = Acces {
+                etat: if r.etat.is_empty() {
+                    "demarrage".into()
+                } else {
+                    r.etat.clone()
+                },
+                lien: texte(&r.lien),
+                compte: texte(&r.compte),
+                nom: texte(&r.nom),
+                expiration: r.expiration,
+                relais: r.relais,
+                erreur: texte(&r.erreur),
+                appareil_reste_liste: e.acces.appareil_reste_liste,
+            }
+        });
+    }
+
+    /// Pont arrêté (il sera relancé)
+    pub fn pont_arrete(&self) {
+        self.modifier(|e| {
+            e.acces.etat = "demarrage".into();
+            e.acces.lien = None;
+            e.acces.relais = false;
+        });
+    }
+
+    /// Session signalée par `session-ecran` : état relu ; à la fin, l'écran est relevé
+    pub fn lire_session(&self) {
+        let Ok(dossier) = ecran_session::dossier() else {
+            return;
+        };
+        let s = ecran_session::lire_session(&dossier);
+        let fin = !s.active;
+        self.modifier(|e| {
+            e.session = EtatSession {
+                active: s.active,
+                appareil: s.appareil.clone(),
+                definition: s.definition.clone(),
+            };
+            if matches!(e.moteur.etat, "pret" | "en_session") {
+                e.moteur.etat = if s.active { "en_session" } else { "pret" };
+            }
+            for a in &mut e.appareils {
+                if let Some(&t) = s.connexions.get(&a.nom) {
+                    a.derniere_connexion = t;
+                }
+            }
+        });
+        if fin {
+            self.actualiser_ecran();
+        }
+    }
+
+    /// Relit ce que l'écran sait faire (fichier écrit par `ecran-etat` ou `session-ecran`)
+    pub fn lire_ecran(&self) {
+        let Ok(dossier) = ecran_session::dossier() else {
+            return;
+        };
+        let r = ecran_session::lire_etat_ecran(&dossier);
+        self.modifier(|e| {
+            e.ecran = Ecran {
+                modes: if r.releve > 0 {
+                    r.modes()
+                } else {
+                    BTreeMap::new()
+                },
+                definition_pc: r.definition(),
+            }
+        });
+    }
+
+    /// Relève l'écran dans la session de la console, sur un fil (un seul relevé à la fois)
+    pub fn actualiser_ecran(&self) {
+        if self.releve_en_cours.swap(true, Ordering::AcqRel) {
+            return;
+        }
+        let Some(moi) = self.moi.upgrade() else {
+            self.releve_en_cours.store(false, Ordering::Release);
+            return;
+        };
+        std::thread::spawn(move || {
+            if let Err(e) = moi.service.relever_ecran() {
+                moi.journal(&format!("Relevé de l'écran impossible : {e}"));
+            }
+            moi.lire_ecran();
+            moi.releve_en_cours.store(false, Ordering::Release);
+        });
+    }
+
+    fn moteur(&self) -> Option<Arc<Moteur>> {
+        self.moteur.lock().ok().and_then(|m| m.clone())
+    }
+
+    fn publier_appareils(&self, liste: Vec<crate::moteur::Appareil>) {
+        let connexions = ecran_session::dossier()
+            .map(|d| ecran_session::lire_session(&d).connexions)
+            .unwrap_or_default();
+        self.modifier(|e| {
+            e.appareils = liste
+                .into_iter()
+                .map(|a| Appareil {
+                    derniere_connexion: connexions.get(&a.name).copied().unwrap_or(0),
+                    id: a.uuid,
+                    nom: a.name,
+                })
+                .collect();
+        });
+    }
+
+    fn rafraichir_appareils(&self) {
+        if let Some(m) = self.moteur() {
+            match m.appareils() {
+                Ok(a) => self.publier_appareils(a),
+                Err(e) => self.journal(&format!("Liste des appareils illisible : {e}")),
+            }
+        }
+    }
+
+    // --- Demandes ---
+
+    fn traiter_demande(&self, demande: &Value, client: &Arc<Sortie>) -> Value {
+        let id = demande.get("id").cloned().unwrap_or(Value::Null);
+        let Some(nom) = demande.get("demande").and_then(Value::as_str) else {
+            return reponse_erreur(&id, "Demande illisible.");
+        };
+        let resultat = match nom {
+            "etat" => Ok(self
+                .etat
+                .lock()
+                .map(|e| Self::json_etat(&e))
+                .unwrap_or(Value::Null)),
+            "abonner" => {
+                if let Ok(mut a) = self.abonnes.lock()
+                    && !a.iter().any(|s| Arc::ptr_eq(s, client))
+                {
+                    a.push(Arc::clone(client));
+                }
+                self.actualiser_ecran();
+                Ok(json!({}))
+            }
+            "acces.connexion" => self.acces(Commande::Connexion),
+            "acces.prolonger" => self.acces(Commande::Prolonger),
+            "acces.pause" => self.acces(Commande::Pause),
+            "acces.reprise" => self.acces(Commande::Reprise),
+            "acces.deconnexion" => self.acces(Commande::Deconnexion).inspect(|_| {
+                self.modifier(|e| e.acces.appareil_reste_liste = true);
+                self.persister();
+            }),
+            "acces.rappel_vu" => {
+                self.modifier(|e| e.acces.appareil_reste_liste = false);
+                self.persister();
+                Ok(json!({}))
+            }
+            "association.demarrer" => self.demarrer_association(),
+            "association.annuler" => {
+                self.annuler_association();
+                self.modifier(|e| {
+                    e.association = EtatAssociation {
+                        etat: "aucune",
+                        appareil: None,
+                    }
+                });
+                Ok(json!({}))
+            }
+            "appareils.retirer" => {
+                self.retirer_appareil(demande.get("parametres").and_then(|p| p.get("id")))
+            }
+            "reglages.ecrire" => self.ecrire_reglage(demande),
+            "diagnostic.creer" => self.creer_diagnostic(),
+            "reparer" => self.reparer(),
+            _ => Err("Demande inconnue.".to_owned()),
+        };
+        match resultat {
+            Ok(donnees) => reponse_ok(&id, donnees),
+            Err(e) => reponse_erreur(&id, &e),
+        }
+    }
+
+    fn acces(&self, c: Commande) -> Result<Value, String> {
+        let mut pont = self
+            .pont
+            .lock()
+            .map_err(|_| "Accès partout indisponible pour le moment.")?;
+        let indisponible = "Accès partout indisponible pour le moment.";
+        let Some(p) = pont.as_mut() else {
+            return Err(indisponible.into());
+        };
+        if !p.en_marche() {
+            return Err(indisponible.into());
+        }
+        p.commande(c).map(|()| json!({})).map_err(|e| {
+            self.journal(&format!("Commande au pont réseau impossible : {e}"));
+            indisponible.to_owned()
+        })
+    }
+
+    fn annuler_association(&self) {
+        if let Ok(mut a) = self.association.lock()
+            && let Some(annulee) = a.take()
+        {
+            annulee.store(true, Ordering::Release);
+        }
+    }
+
+    fn demarrer_association(&self) -> Result<Value, String> {
+        let moteur = self
+            .moteur()
+            .ok_or("Le PC se prépare. Réessayez dans un instant.")?;
+        let port = self.config.base;
+        let adresse = match crate::association::adresse_locale() {
+            Some(a) => a,
+            None if self.config.essai => std::net::Ipv4Addr::LOCALHOST,
+            None => return Err("Aucun réseau.".into()),
+        };
+        let a = crate::association::Association::nouvelle(moteur.empreinte(), adresse, port)
+            .map_err(|e| {
+                self.journal(&format!("Association impossible : {e}"));
+                "Association impossible pour le moment.".to_owned()
+            })?;
+        let qr = a.qr_svg().map_err(|e| {
+            self.journal(&format!("QR code impossible : {e}"));
+            "Association impossible pour le moment.".to_owned()
+        })?;
+        self.annuler_association();
+        let annulee = Arc::new(AtomicBool::new(false));
+        if let Ok(mut place) = self.association.lock() {
+            *place = Some(Arc::clone(&annulee));
+        }
+        let expire_a = ecran_session::maintenant() + DUREE_ASSOCIATION.as_secs() as i64;
+        let mut donnees = json!({"qr_svg": qr, "code": null, "expire_a": expire_a});
+        if self.config.essai {
+            donnees["essai_code"] = json!(a.code());
+        }
+        self.modifier(|e| {
+            e.association = EtatAssociation {
+                etat: "attente",
+                appareil: None,
+            }
+        });
+        self.journal("Association : en attente de l'appareil");
+        let moi = self.moi.upgrade().ok_or("service en cours d'arrêt")?;
+        std::thread::spawn(move || moi.attendre_appairage(a, moteur, annulee));
+        Ok(donnees)
+    }
+
+    /// Attend la demande d'appairage qui porte le jeton du QR code, puis donne le code au moteur
+    fn attendre_appairage(
+        &self,
+        a: crate::association::Association,
+        moteur: Arc<Moteur>,
+        annulee: Arc<AtomicBool>,
+    ) {
+        let fin = Instant::now() + DUREE_ASSOCIATION;
+        let etat = |etat: &'static str, appareil: Option<String>| {
+            if !annulee.load(Ordering::Acquire) {
+                self.modifier(|e| e.association = EtatAssociation { etat, appareil });
+            }
+        };
+        while Instant::now() < fin && !annulee.load(Ordering::Acquire) {
+            let demandes = match moteur.demandes_appairage() {
+                Ok(d) => d,
+                Err(e) => {
+                    self.journal(&format!("Association : moteur injoignable ({e})"));
+                    std::thread::sleep(Duration::from_secs(1));
+                    continue;
+                }
+            };
+            let demande = crate::association::choisir_demande(&demandes, a.jeton()).or_else(|| {
+                // Essai : Moonlight n'envoie pas le jeton ; seule une demande venue de ce PC
+                self.config
+                    .essai
+                    .then(|| {
+                        demandes.iter().find(|d| {
+                            d.address
+                                .parse::<std::net::IpAddr>()
+                                .is_ok_and(|ip| ip.is_loopback())
+                        })
+                    })
+                    .flatten()
+            });
+            if let Some(d) = demande {
+                let existants = self
+                    .etat
+                    .lock()
+                    .map(|e| {
+                        e.appareils
+                            .iter()
+                            .map(|x| x.nom.clone())
+                            .collect::<Vec<_>>()
+                    })
+                    .unwrap_or_default();
+                let nom = nom_unique(&existants);
+                // Le moteur ne répond qu'à la fin de tout l'appairage, jusqu'à 10 s plus tard
+                // (`ping_timeout`, `nvhttp::pin`) : autant que le délai de lecture de son
+                // interface. Sans réponse, l'appareil est cherché dans la liste.
+                let resultat = match moteur.appairer(&d.id, a.code(), &nom) {
+                    Err(e) => {
+                        self.journal(&format!(
+                            "Association : {e} ; appareil cherché dans la liste"
+                        ));
+                        let fin = Instant::now() + Duration::from_secs(15);
+                        let mut trouve = false;
+                        while !trouve && Instant::now() < fin {
+                            trouve = moteur
+                                .appareils()
+                                .is_ok_and(|l| l.iter().any(|x| x.name == nom));
+                            if !trouve {
+                                std::thread::sleep(Duration::from_millis(500));
+                            }
+                        }
+                        trouve
+                    }
+                    Ok(r) => r,
+                };
+                if resultat {
+                    self.journal("Association : appareil appairé");
+                    self.rafraichir_appareils();
+                    etat("appaire", Some(nom));
+                } else {
+                    self.journal("Association : appairage non terminé par l'appareil");
+                    etat("refusee", None);
+                }
+                self.liberer_association(&annulee);
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(500));
+        }
+        if !annulee.load(Ordering::Acquire) {
+            self.journal("Association : délai dépassé");
+            etat("expiree", None);
+        }
+        self.liberer_association(&annulee);
+    }
+
+    /// Oublie l'association terminée, si c'est toujours la sienne
+    fn liberer_association(&self, la_mienne: &Arc<AtomicBool>) {
+        if let Ok(mut a) = self.association.lock()
+            && a.as_ref().is_some_and(|x| Arc::ptr_eq(x, la_mienne))
+        {
+            *a = None;
+        }
+    }
+
+    fn retirer_appareil(&self, id: Option<&Value>) -> Result<Value, String> {
+        let id = id.and_then(Value::as_str).ok_or("Appareil introuvable.")?;
+        let moteur = self
+            .moteur()
+            .ok_or("Le PC se prépare. Réessayez dans un instant.")?;
+        let nom = self.etat.lock().ok().and_then(|e| {
+            e.appareils
+                .iter()
+                .find(|a| a.id == id)
+                .map(|a| a.nom.clone())
+        });
+        let Some(nom) = nom else {
+            return Err("Appareil introuvable.".into());
+        };
+        match moteur.retirer(id) {
+            Ok(true) => {
+                if let Ok(d) = ecran_session::dossier()
+                    && let Err(e) = ecran_session::oublier(&d, &nom)
+                {
+                    self.journal(&format!(
+                        "Choix d'écran de l'appareil retiré non oublié : {e}"
+                    ));
+                }
+                self.journal("Appareil retiré");
+                self.rafraichir_appareils();
+                Ok(json!({}))
+            }
+            Ok(false) => Err("Retrait impossible. Réessayez.".into()),
+            Err(e) => {
+                self.journal(&format!("Retrait d'un appareil impossible : {e}"));
+                Err("Retrait impossible. Réessayez.".into())
+            }
+        }
+    }
+
+    fn ecrire_reglage(&self, demande: &Value) -> Result<Value, String> {
+        let p = demande.get("parametres").ok_or("Réglage inconnu.")?;
+        let cle = p
+            .get("cle")
+            .and_then(Value::as_str)
+            .ok_or("Réglage inconnu.")?;
+        let valeur = p
+            .get("valeur")
+            .and_then(Value::as_bool)
+            .ok_or("Valeur invalide.")?;
+        match cle {
+            "demarrage_avec_windows" => {
+                self.modifier(|e| e.reglages.demarrage_avec_windows = valeur)
+            }
+            "mises_a_jour_auto" => self.modifier(|e| e.reglages.mises_a_jour_auto = valeur),
+            _ => return Err("Réglage inconnu.".into()),
+        }
+        self.persister();
+        Ok(json!({}))
+    }
+
+    fn programmes(&self) -> Result<crate::pare_feu::Programmes, String> {
+        Ok(crate::pare_feu::Programmes {
+            moteur: self.config.moteur.join("sunshine.exe"),
+            compagnon: std::env::current_exe().map_err(|e| e.to_string())?,
+            pont: crate::reseau::chemin_exe()?,
+            base: self.config.base,
+        })
+    }
+
+    fn reparer(&self) -> Result<Value, String> {
+        let mut problemes = Vec::new();
+        match self
+            .programmes()
+            .and_then(|p| crate::pare_feu::installer(&p))
+        {
+            Ok((posees, retirees)) => self.journal(&format!(
+                "Réparation : pare-feu remis en état ({posees} règles, {retirees} retirées avant)"
+            )),
+            Err(e) => {
+                self.journal(&format!("Réparation : pare-feu : {e}"));
+                problemes.push("pare-feu");
+            }
+        }
+        if let Err(e) = crate::dossiers::proteger(&self.config.racine, crate::dossiers::SYSTEME) {
+            self.journal(&format!("Réparation : dossier du service : {e}"));
+            problemes.push("dossier");
+        }
+        // Moteur et pont relancés par le service
+        self.service.relancer_moteur();
+        if let Ok(mut pont) = self.pont.lock()
+            && let Some(p) = pont.as_mut()
+            && let Err(e) = p.arreter(Duration::from_secs(10))
+        {
+            self.journal(&format!("Réparation : arrêt du pont réseau : {e}"));
+        }
+        self.journal("Réparation : moteur et pont réseau relancés");
+        if problemes.is_empty() {
+            Ok(json!({}))
+        } else {
+            Err("Réparation incomplète.".into())
+        }
+    }
+
+    fn creer_diagnostic(&self) -> Result<Value, String> {
+        let contenu = self.contenu_diagnostic();
+        let lecteur = canal::sid_console();
+        crate::diagnostic::creer(
+            &self.config.racine.join("Diagnostics"),
+            &contenu,
+            lecteur.as_deref(),
+        )
+        .map(|chemin| {
+            self.journal("Rapport de diagnostic créé");
+            json!({"chemin": chemin.to_string_lossy()})
+        })
+        .map_err(|e| {
+            self.journal(&format!("Rapport de diagnostic impossible : {e}"));
+            "Rapport impossible à créer.".to_owned()
+        })
+    }
+
+    fn contenu_diagnostic(&self) -> crate::diagnostic::Contenu {
+        use crate::diagnostic::{Contenu, Journal, avertissements, toutes_les_lignes};
+        let (etat, masques) = match self.etat.lock() {
+            Ok(e) => (Some(e.clone()), {
+                let mut m = vec![e.pc.nom.clone()];
+                m.extend(e.acces.nom.clone());
+                m.extend(e.acces.compte.clone());
+                m.extend(
+                    e.appareils
+                        .iter()
+                        .map(|a| a.nom.clone())
+                        .filter(|n| !n.starts_with("iPhone")),
+                );
+                m
+            }),
+            Err(_) => (None, Vec::new()),
+        };
+        let mut masques = masques;
+        masques.extend(canal::nom_console());
+        let mut sections = Vec::new();
+        let ecran = ecran_session::dossier()
+            .map(|d| ecran_session::lire_etat_ecran(&d))
+            .unwrap_or_default();
+        sections.push(("Matériel et écrans", ecran.materiel.clone()));
+        if let Some(e) = etat {
+            let maintenant = ecran_session::maintenant();
+            let mut l = vec![
+                format!("Moteur : {}", e.moteur.etat),
+                format!(
+                    "Session : {}",
+                    if e.session.active {
+                        format!(
+                            "en cours, {}",
+                            e.session
+                                .definition
+                                .as_deref()
+                                .unwrap_or("définition inconnue")
+                        )
+                    } else {
+                        "aucune".into()
+                    }
+                ),
+                format!(
+                    "Accès partout : {}{}{}",
+                    e.acces.etat,
+                    if e.acces.relais { ", relais actif" } else { "" },
+                    e.acces
+                        .erreur
+                        .as_deref()
+                        .map(|x| format!(", erreur : {x}"))
+                        .unwrap_or_default()
+                ),
+            ];
+            if e.acces.expiration > 0 {
+                l.push(format!(
+                    "Fin de la connexion au compte dans {} jours",
+                    (e.acces.expiration - maintenant) / 86_400
+                ));
+            }
+            l.push(format!("Ports : base {}", self.config.base));
+            l.push(format!("Appareils associés : {}", e.appareils.len()));
+            l.push(format!("Association : {}", e.association.etat));
+            l.push(format!(
+                "Écran du PC : {} ; modes : {}",
+                e.ecran
+                    .definition_pc
+                    .as_deref()
+                    .unwrap_or("définition inconnue"),
+                e.ecran
+                    .modes
+                    .iter()
+                    .map(|(m, p)| format!(
+                        "{} {}",
+                        m.texte(),
+                        serde_json::to_value(p)
+                            .ok()
+                            .and_then(|v| v.as_str().map(str::to_owned))
+                            .unwrap_or_default()
+                    ))
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            ));
+            if let Some(err) = &ecran.erreur {
+                l.push(format!("Relevé de l'écran incomplet : {err}"));
+            }
+            l.push(format!(
+                "Réglages : démarrage avec Windows {}, mises à jour automatiques {}",
+                e.reglages.demarrage_avec_windows, e.reglages.mises_a_jour_auto
+            ));
+            sections.push(("État", l));
+        }
+        let pare_feu = self
+            .programmes()
+            .and_then(|p| crate::pare_feu::decrire(&[&p.moteur, &p.compagnon, &p.pont]))
+            .unwrap_or_else(|e| vec![format!("illisible : {e}")]);
+        sections.push((
+            "Pare-feu",
+            if pare_feu.is_empty() {
+                vec!["aucune règle d'Accio PC".into()]
+            } else {
+                pare_feu
+            },
+        ));
+        let mut journaux = vec![Journal {
+            titre: "Service",
+            chemin: self.config.journal.clone(),
+            lignes: 300,
+            filtre: toutes_les_lignes,
+        }];
+        if let Ok(d) = ecran_session::dossier() {
+            journaux.push(Journal {
+                titre: "Sessions",
+                chemin: d.join("session.log"),
+                lignes: 60,
+                filtre: toutes_les_lignes,
+            });
+        }
+        if let Some(i) = &self.config.identifiants {
+            journaux.push(Journal {
+                titre: "Moteur, avertissements et erreurs",
+                chemin: i.config.join("sunshine.log"),
+                lignes: 100,
+                filtre: avertissements,
+            });
+        }
+        Contenu {
+            sections,
+            journaux,
+            masques,
+        }
+    }
+}
+
+/// Nom de l'appareil dans le moteur, unique : « iPhone », « iPhone 2 »… Il sert aussi de clé au
+/// choix de l'écran (`SUNSHINE_CLIENT_NAME` à chaque session).
+fn nom_unique(existants: &[String]) -> String {
+    (1..)
+        .map(|n| {
+            if n == 1 {
+                "iPhone".to_owned()
+            } else {
+                format!("iPhone {n}")
+            }
+        })
+        .find(|nom| !existants.contains(nom))
+        .unwrap_or_else(|| "iPhone".into())
+}
+
+/// Le cœur vu du canal
+pub struct Canal(pub Arc<Coeur>);
+
+impl Gestionnaire for Canal {
+    fn bonjour(&self) -> Value {
+        self.0.actualiser_ecran();
+        json!({
+            "evenement": "bonjour",
+            "protocole": canal::PROTOCOLE,
+            "version": env!("CARGO_PKG_VERSION"),
+        })
+    }
+
+    fn traiter(&self, demande: &Value, client: &Arc<Sortie>) -> Value {
+        self.0.traiter_demande(demande, client)
+    }
+
+    fn deconnecte(&self, client: &Arc<Sortie>) {
+        if let Ok(mut a) = self.0.abonnes.lock() {
+            a.retain(|s| !Arc::ptr_eq(s, client));
+        }
+    }
+
+    fn journal(&self, ligne: &str) {
+        self.0.journal(ligne);
+    }
+}
+
+/// Lit les identifiants du moteur
+pub fn lire_identifiants(chemin: &Path) -> Result<Identifiants, String> {
+    let texte =
+        std::fs::read_to_string(chemin).map_err(|e| format!("{} : {e}", chemin.display()))?;
+    serde_json::from_str(texte.trim_start_matches('\u{feff}'))
+        .map_err(|e| format!("{} : {e}", chemin.display()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    struct Faux;
+    impl Service for Faux {
+        fn relever_ecran(&self) -> Result<(), String> {
+            Ok(())
+        }
+        fn relancer_moteur(&self) {}
+        fn journal(&self, _: &str) {}
+    }
+
+    fn coeur(racine: &Path) -> Arc<Coeur> {
+        Coeur::nouveau(
+            Config {
+                racine: racine.to_owned(),
+                journal: racine.join("service.log"),
+                moteur: racine.to_owned(),
+                identifiants: None,
+                base: 48989,
+                reseau: true,
+                essai: false,
+            },
+            Box::new(Faux),
+        )
+    }
+
+    fn sortie() -> Arc<Sortie> {
+        crate::canal::tests_sortie()
+    }
+
+    #[test]
+    fn noms_uniques() {
+        assert_eq!(nom_unique(&[]), "iPhone");
+        assert_eq!(nom_unique(&["iPhone".into()]), "iPhone 2");
+        assert_eq!(
+            nom_unique(&["iPhone".into(), "iPhone 2".into()]),
+            "iPhone 3"
+        );
+        assert_eq!(nom_unique(&["iPhone 2".into()]), "iPhone");
+    }
+
+    #[test]
+    fn demandes_et_reglages() {
+        let d = std::env::temp_dir().join(format!("accio-coeur-{}", std::process::id()));
+        std::fs::create_dir_all(&d).expect("dossier");
+        let c = coeur(&d);
+        let s = sortie();
+        let r = c.traiter_demande(&json!({"id": 1, "demande": "etat"}), &s);
+        assert_eq!(r["ok"], json!(true));
+        let e = &r["donnees"];
+        assert_eq!(e["moteur"]["etat"], json!("demarrage"));
+        assert_eq!(e["acces"]["etat"], json!("demarrage"));
+        assert_eq!(e["association"], json!({"etat": "aucune"}));
+        assert_eq!(e["reglages"]["demarrage_avec_windows"], json!(true));
+        assert!(e.get("evenement").is_none());
+
+        // Abonnement : chaque changement arrive en événement
+        let r = c.traiter_demande(&json!({"id": 2, "demande": "abonner"}), &s);
+        assert_eq!(r["ok"], json!(true));
+        let r = c.traiter_demande(
+            &json!({"id": 3, "demande": "reglages.ecrire", "parametres": {"cle": "mises_a_jour_auto", "valeur": false}}),
+            &s,
+        );
+        assert_eq!(r["ok"], json!(true), "{r}");
+        let evenement = crate::canal::tests_messages(&s)
+            .into_iter()
+            .find(|m| m["evenement"] == json!("etat"))
+            .expect("événement etat");
+        assert_eq!(evenement["reglages"]["mises_a_jour_auto"], json!(false));
+        // Gardé entre deux démarrages
+        let relu = coeur(&d);
+        let r = relu.traiter_demande(&json!({"id": 4, "demande": "etat"}), &s);
+        assert_eq!(r["donnees"]["reglages"]["mises_a_jour_auto"], json!(false));
+
+        let erreur = |demande: Value| c.traiter_demande(&demande, &s)["erreur"].clone();
+        assert_eq!(
+            erreur(
+                json!({"id": 5, "demande": "reglages.ecrire", "parametres": {"cle": "autre", "valeur": true}})
+            ),
+            json!("Réglage inconnu.")
+        );
+        assert_eq!(
+            erreur(
+                json!({"id": 6, "demande": "reglages.ecrire", "parametres": {"cle": "mises_a_jour_auto", "valeur": "oui"}})
+            ),
+            json!("Valeur invalide.")
+        );
+        assert_eq!(
+            erreur(json!({"id": 7, "demande": "inconnue"})),
+            json!("Demande inconnue.")
+        );
+        assert_eq!(
+            erreur(json!({"id": 8, "demande": "acces.connexion"})),
+            json!("Accès partout indisponible pour le moment.")
+        );
+        assert_eq!(
+            erreur(json!({"id": 9, "demande": "association.demarrer"})),
+            json!("Le PC se prépare. Réessayez dans un instant.")
+        );
+        assert_eq!(
+            erreur(json!({"id": 10, "demande": "appareils.retirer", "parametres": {"id": "x"}})),
+            json!("Le PC se prépare. Réessayez dans un instant.")
+        );
+
+        // Rappel de l'appareil resté dans la liste du compte
+        c.modifier(|e| e.acces.appareil_reste_liste = true);
+        let r = c.traiter_demande(&json!({"id": 11, "demande": "acces.rappel_vu"}), &s);
+        assert_eq!(r["ok"], json!(true));
+        let r = c.traiter_demande(&json!({"id": 12, "demande": "etat"}), &s);
+        assert_eq!(r["donnees"]["acces"]["appareil_reste_liste"], json!(false));
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn etat_du_pont_sans_lien_dans_le_resume() {
+        let d = std::env::temp_dir().join(format!("accio-coeur-pont-{}", std::process::id()));
+        std::fs::create_dir_all(&d).expect("dossier");
+        let c = coeur(&d);
+        c.pont_etat(&EtatReseau {
+            etat: "connexion-requise".into(),
+            lien: "https://exemple.invalid/a/cle".into(),
+            ..Default::default()
+        });
+        let s = sortie();
+        let r = c.traiter_demande(&json!({"id": 1, "demande": "etat"}), &s);
+        // Le lien va au canal…
+        assert_eq!(
+            r["donnees"]["acces"]["lien"],
+            json!("https://exemple.invalid/a/cle")
+        );
+        // … jamais au rapport
+        let texte = crate::diagnostic::rediger(&c.contenu_diagnostic());
+        assert!(!texte.contains("exemple.invalid"), "{texte}");
+        assert!(texte.contains("Accès partout : connexion-requise"));
+        let _ = std::fs::remove_dir_all(&d);
+    }
+}
