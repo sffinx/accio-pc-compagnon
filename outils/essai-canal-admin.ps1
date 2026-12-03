@@ -3,8 +3,9 @@
 #
 # Avant, sans droits d'administrateur :
 #   cargo build
+#   pwsh -File outils/construire-moteur.ps1 (moteur dans target\engine)
 #   dans reseau/pont : go build -tags ts_omit_logtail -o ..\..\target\debug\accio-pc-reseau.exe
-#   outils/moteur-essai.ps1 -Preparer (moteur d'essai, port 51989) ; Moonlight portable.
+#   Moonlight portable (client d'essai).
 #
 # Puis, élevé et fenêtre cachée (voir AGENTS.md) :
 #   pwsh -File outils/essai-canal-admin.ps1 -Moonlight <dossier de Moonlight portable>
@@ -36,19 +37,18 @@ $ErrorActionPreference = 'Stop'
 $depot = Split-Path $PSScriptRoot -Parent
 $exe = Join-Path $depot 'target\debug\accio-pc.exe'
 $pont = Join-Path $depot 'target\debug\accio-pc-reseau.exe'
-$moteur = Join-Path $env:LOCALAPPDATA 'AccioPC-dev\moteur'
-$sunshine = Join-Path $moteur 'sunshine.exe'
+$moteurExe = Join-Path $depot 'target\engine\accio-pc-moteur.exe'
 $racine = Join-Path $env:ProgramData 'AccioPC-essai'
+$dossierMoteur = Join-Path $racine 'Moteur'
 $journalService = Join-Path $racine 'service.log'
 $moonlightEssai = Join-Path $env:LOCALAPPDATA 'AccioPC-dev\moonlight'
 $moonlightExe = Join-Path $moonlightEssai 'Moonlight.exe'
 $sortieEssais = Join-Path $env:LOCALAPPDATA 'AccioPC-dev\essais'
 $nom = 'essai-canal-{0:yyyy-MM-dd-HHmmss}' -f (Get-Date)
 $rapport = Join-Path $sortieEssais "$nom.txt"
-$base = 51989
 . (Join-Path $PSScriptRoot 'commun-essais.ps1')
 
-foreach ($requis in $exe, $pont, $sunshine, (Join-Path $moteur 'accio-essai.json'), (Join-Path $Moonlight 'Moonlight.exe'), (Join-Path $Moonlight 'portable.dat')) {
+foreach ($requis in $exe, $pont, $moteurExe, (Join-Path $Moonlight 'Moonlight.exe'), (Join-Path $Moonlight 'portable.dat')) {
     if (-not (Test-Path $requis)) { throw "Absent : $requis (voir l'en-tête de ce script)" }
 }
 New-Item -ItemType Directory -Force $sortieEssais | Out-Null
@@ -66,21 +66,6 @@ function Wait-Condition([scriptblock] $condition, [int] $secondes) {
     }
     [bool](& $condition)
 }
-# Une demande au canal ; rend la réponse (objet) et le bonjour. Rien n'est noté tel quel : la
-# réponse peut contenir le lien de connexion.
-function Invoke-Canal([string] $demande, [string] $parametres) {
-    $arguments = @('essai-canal', $demande)
-    if ($parametres) { $arguments += $parametres }
-    $r = Invoke-AccioPC $exe $arguments 90
-    $messages = @($r.Lignes | ForEach-Object { try { $_ | ConvertFrom-Json -Depth 20 } catch { $null } } | Where-Object { $_ })
-    [pscustomobject]@{
-        Code     = $r.Code
-        Bonjour  = $messages | Where-Object { $_.evenement -eq 'bonjour' } | Select-Object -First 1
-        Reponse  = $messages | Where-Object { $_.id -eq 1 } | Select-Object -First 1
-        Erreur   = if ($r.Code -ne 0) { ($r.Lignes | Where-Object { $_ -notmatch '^\{' }) -join ' ' } else { '' }
-    }
-}
-function Get-Etat { (Invoke-Canal 'etat').Reponse.donnees }
 # Lien noté par son hôte seulement
 function Get-HoteLien($lien) { if ($lien) { ([Uri] $lien).Host } else { 'aucun' } }
 function Test-PortDepuisWsl([int] $port) {
@@ -106,20 +91,14 @@ $script:hoteWsl = (Get-NetIPAddress -AddressFamily IPv4 -ErrorAction SilentlyCon
 Write-Note "Adresse du PC vue de WSL : $(if ($script:hoteWsl) { 'trouvée' } else { 'absente (essai réseau du pare-feu sauté)' })"
 Write-Note "Règles visant le moteur d'essai avant l'essai : $((& $exe essai-pare-feu lister) -join ' | ')"
 
-# Journal détaillé du moteur pendant l'essai : il note chaque étape d'un appairage
-$conf = Join-Path $moteur 'config\sunshine.conf'
-function Set-JournalMoteur([string] $niveau) {
-    $lignes = @(Get-Content $conf | Where-Object { $_ -notmatch '^\s*min_log_level\s*=' }) + "min_log_level = $niveau"
-    [IO.File]::WriteAllText($conf, ($lignes -join "`r`n") + "`r`n", [Text.UTF8Encoding]::new($false))
-}
-Set-JournalMoteur 'debug'
-
 $ecoute = $null
 try {
     $t = Get-Date
     $r = Invoke-AccioPC $exe @('essai-service', 'installer') 90
     Write-Note ('Service d''essai : {0} (code {1}, {2:N1} s)' -f $r.Sortie, $r.Code, ((Get-Date) - $t).TotalSeconds)
     if ($r.Code -ne 0) { throw 'Installation du service impossible' }
+    # Plage de ports choisie par le service d'essai ; journal détaillé du moteur (essai)
+    $base = (Get-Content (Join-Path $racine 'ports.json') -Raw | ConvertFrom-Json).base
 
     # Abonné pendant tout l'essai : chaque événement est gardé (lien remplacé par son hôte)
     $fichierEvenements = Join-Path $sortieEssais "$nom-evenements-brut.txt"
@@ -152,9 +131,9 @@ try {
         $avant = Test-PortDepuisWsl $base
         Write-Note "Port $base depuis WSL avant les règles : $(if ($avant.Ouvert) { 'ouvert' } else { 'fermé' }) ($($avant.Sortie))"
     }
-    $r = Invoke-AccioPC $exe @('essai-pare-feu', 'installer') 30
+    $r = Invoke-AccioPC $exe @('essai-pare-feu', 'installer', '--base', $base) 30
     Write-Note "Pare-feu, installation : $($r.Sortie)"
-    $r = Invoke-AccioPC $exe @('essai-pare-feu', 'installer') 30
+    $r = Invoke-AccioPC $exe @('essai-pare-feu', 'installer', '--base', $base) 30
     Write-Note "Pare-feu, deuxième installation : $($r.Sortie)"
     $regles = @(& $exe essai-pare-feu lister)
     Write-Note "Règles : $($regles.Count)"
@@ -187,7 +166,7 @@ try {
     if ($appaire) { break }
     $raison = @(Get-Content $journalService | Select-String 'Association :' | Select-Object -Last 2 | ForEach-Object { $_.Line.Substring(24) })
     # Étapes de l'appairage vues par le moteur (sans code ni certificat)
-    $etapes = @(Get-ChildItem (Join-Path $moteur 'config') -Filter 'sunshine.log*' | ForEach-Object { Get-Content $_.FullName } |
+    $etapes = @(Get-ChildItem $dossierMoteur -Filter 'moteur.log*' | ForEach-Object { Get-Content $_.FullName } |
         Select-String -Pattern 'phrase -- |/pair' | Select-Object -Last 12 | ForEach-Object { ($_.Line -replace '^\[[^\]]+\]: ', '').Trim() })
     Write-Note "  Essai $tentative non abouti : $($raison -join ' ; ') ; étapes vues par le moteur : $($etapes -join ' | ')"
     }
@@ -241,17 +220,16 @@ try {
     Write-Note "Retrait d'un appareil inconnu : « $($r.Reponse.erreur) »"
 
     # 9. Réparer : pare-feu posé, moteur relancé puis prêt
-    $avantMoteur = @(Get-ProcessusChemin $sunshine | ForEach-Object ProcessId)
+    $avantMoteur = @(Get-ProcessusChemin $moteurExe | ForEach-Object ProcessId)
     $t = Get-Date
     $r = Invoke-Canal 'reparer'
-    $relance = Wait-Condition { @(Get-ProcessusChemin $sunshine | Where-Object { $_.ProcessId -notin $avantMoteur }).Count -ge 1 } 40
+    $relance = Wait-Condition { @(Get-ProcessusChemin $moteurExe | Where-Object { $_.ProcessId -notin $avantMoteur }).Count -ge 1 } 40
     $pret = Wait-Condition { (Get-Etat).moteur.etat -eq 'pret' } 90
     Write-Note ('Réparer : ok {0} {1} ; moteur relancé {2}, prêt {3} ({4:N1} s) ; règles : {5}' -f $r.Reponse.ok, $r.Reponse.erreur, $relance, $pret, ((Get-Date) - $t).TotalSeconds, @(& $exe essai-pare-feu lister).Count)
     Write-Note "Demande inconnue : « $((Invoke-Canal 'autre').Reponse.erreur) »"
 }
 finally {
     if ($ecoute -and -not $ecoute.HasExited) { Stop-Process -Id $ecoute.Id -Force }
-    Set-JournalMoteur 'info'
     $t = Get-Date
     $r = Invoke-AccioPC $exe @('essai-service', 'retirer') 90
     Write-Note ('Retrait du service : {0} ({1:N1} s)' -f $r.Sortie, ((Get-Date) - $t).TotalSeconds)
@@ -259,7 +237,7 @@ finally {
     Write-Note "Canal après le retrait : code $($apres.Code) ($($apres.Erreur))"
     $r = Invoke-AccioPC $exe @('essai-pare-feu', 'retirer') 30
     Write-Note "Pare-feu, retrait : $($r.Sortie) ; règles restantes : $(@(& $exe essai-pare-feu lister).Count)"
-    if ($script:hoteWsl) {
+    if ($script:hoteWsl -and $base) {
         $test = Test-PortDepuisWsl $base
         Write-Note "Port $base depuis WSL après le retrait : $(if ($test.Ouvert) { 'ouvert' } else { 'fermé' }) (moteur arrêté)"
     }

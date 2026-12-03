@@ -24,12 +24,12 @@ absent de ce PC de développement : à signaler à chaque version).
 | Cas | À faire | Statut |
 |---|---|---|
 | NVIDIA (NVENC) | Encodeur HEVC ou H.264 selon la génération | vérifié (RTX 3070) |
-| AMD (AMF) | Encodeur choisi par `src/materiel.rs`, config du moteur adaptée | ici impossible |
-| Intel (Quick Sync) | Idem | ici impossible |
-| Portable hybride (Intel ou AMD intégré + NVIDIA ou AMD dédié) | L'écran virtuel rend et le moteur encode **sur la même carte** : choisir la carte de l'encodeur, la donner au pilote (`<gpu>`) et au moteur (`adapter_name`) | fait pour le pilote (`Materiel::carte_encodeur`, relevée par `ecran-etat`) ; moteur : branche du moteur ; ici impossible (une seule carte) |
+| AMD (AMF) | Encodeur choisi par `src/materiel.rs`, config du moteur adaptée | fait (`src/config_moteur.rs` : `encoder = amdvce`, carte en `adapter_name`) ; ici impossible |
+| Intel (Quick Sync) | Idem | fait (`encoder = quicksync`) ; ici impossible |
+| Portable hybride (Intel ou AMD intégré + NVIDIA ou AMD dédié) | L'écran virtuel rend et le moteur encode **sur la même carte** : choisir la carte de l'encodeur, la donner au pilote (`<gpu>`) et au moteur (`adapter_name`) | fait pour le pilote (`Materiel::carte_encodeur`, relevée par `ecran-etat`) et pour le moteur (même carte en `adapter_name`, relevée par le service à chaque lancement) ; ici impossible (une seule carte) |
 | Plusieurs cartes, carte externe débranchée | Détection sur événement, choix refait | à faire |
-| Aucun encodeur matériel | Encodage logiciel limité à 30 i/s, message clair (conception 9) | à faire |
-| Carte sans HEVC | H.264 | à faire |
+| Aucun encodeur matériel | Encodage logiciel limité à 30 i/s, message clair (conception 9) | fait pour le moteur : `encoder = software` sans carte connue, et si l'encodeur choisi échoue, le moteur essaie lui-même les autres, logiciel compris. Limite à 30 i/s et message : à faire (interface et appli) |
+| Carte sans HEVC | H.264 | fait : le moteur n'annonce HEVC que si l'encodeur le prend en charge (`hevc_mode` par défaut), l'appareil passe alors en H.264 ; ici impossible (la RTX 3070 encode HEVC) |
 | Processeurs AMD ou Intel, vieux ou récents | Rien de spécifique au processeur dans le code ; Windows 11 garantit le minimum | fait |
 
 ## Écrans
@@ -54,7 +54,7 @@ absent de ce PC de développement : à signaler à chaque version).
 
 | Cas | À faire | Statut |
 |---|---|---|
-| Ports déjà pris (autre Sunshine, Apollo, profil personnel sur 48984-49010) | **Détecter et choisir une plage libre**, la même pour le moteur, le pont et le pare-feu, et l'annoncer à l'appli (QR code) | fait (`src/ports.rs`) ; vérifié : plage du profil personnel vue prise, 48889 choisie ; configuration du moteur : branche du moteur |
+| Ports déjà pris (autre Sunshine, Apollo, profil personnel sur 48984-49010) | **Détecter et choisir une plage libre**, la même pour le moteur, le pont et le pare-feu, et l'annoncer à l'appli (QR code) | fait (`src/ports.rs`, `src/config_moteur.rs`) ; vérifié : plage du profil personnel vue prise, 48889 choisie, moteur sur TCP 48884, 48889, 48890 et 48910 (essai du service du 2026-12-03) |
 | Tailscale officiel déjà installé | Coexistence : notre nœud intégré à côté | vérifié (essai réel du 2026-12-02) |
 | Réseau d'entreprise, proxy, Tailscale bloqué | L'accès partout le dit ; le réseau local reste possible | à faire |
 | IPv6 seulement, VPN, Wi-Fi | À essayer ; adresses lues sans supposer IPv4 | à faire |
@@ -76,4 +76,4 @@ absent de ce PC de développement : à signaler à chaque version).
 |---|---|---|
 | Antivirus (faux positifs) | Pas de compression d'exécutable ; envoi à Microsoft si détection (conception 7) | à faire |
 | Dossiers squattés sous ProgramData | Refusés (`src/dossiers.rs`) | vérifié |
-| Sunshine ou Tailscale déjà installés par l'utilisateur | Détectés, jamais modifiés | à faire |
+| Sunshine ou Tailscale déjà installés par l'utilisateur | Détectés, jamais modifiés | moteur : aucun fichier, port, profil NVIDIA ni réglage partagé avec un Sunshine (le nôtre est renommé, profil « Accio PC ») ; vérifié avec deux Sunshine personnels en marche pendant les essais du 2026-12-03, `ProgramData\Sunshine` inchangé. Détection pour le diagnostic : à faire |

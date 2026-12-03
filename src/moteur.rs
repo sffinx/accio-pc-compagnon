@@ -1,4 +1,5 @@
-//! Le moteur de streaming (Sunshine) : son interface d'administration, en HTTPS sur ce PC.
+//! Le moteur de streaming (voir `config_moteur`) : son interface d'administration, en HTTPS sur
+//! ce PC.
 //!
 //! Elle n'écoute que pour ce PC (`origin_web_ui_allowed = pc`). Son certificat est épinglé :
 //! le compagnon ne parle qu'à son moteur, jamais à un autre programme qui prendrait ce port.
@@ -47,14 +48,14 @@ pub struct Moteur {
 
 impl Moteur {
     /// `config` : dossier de configuration du moteur, qui contient son certificat
-    /// (`credentials/cacert.pem`) ; `port` : son port de base, l'interface est sur `port + 1`.
+    /// (`config_moteur::CERTIFICAT`) ; `port` : son port de base, l'interface est sur `port + 1`.
     pub fn ouvrir(
         config: &Path,
         port: u16,
         utilisateur: &str,
         mot_de_passe: &str,
     ) -> Result<Self, String> {
-        let chemin = config.join("credentials").join("cacert.pem");
+        let chemin = config.join(crate::config_moteur::CERTIFICAT);
         let certificat = CertificateDer::from_pem_file(&chemin).map_err(|e| {
             format!(
                 "certificat du moteur illisible ({}) : {e}",

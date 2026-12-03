@@ -11,7 +11,7 @@
 //! reçoit que `EtatReseau::resume`.
 
 use std::collections::BTreeMap;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, Weak};
 use std::time::{Duration, Instant};
@@ -20,19 +20,10 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::canal::{self, Gestionnaire, Sortie};
+use crate::config_moteur::{self, Identifiants};
 use crate::ecran_session::{self, Mode, Possibilite};
 use crate::moteur::Moteur;
 use crate::reseau::{Commande, EtatReseau, Pont};
-
-/// Identifiants de l'interface du moteur (fichier JSON donné au service par `--identifiants`)
-#[derive(Deserialize, Clone)]
-pub struct Identifiants {
-    pub port: u16,
-    pub utilisateur: String,
-    pub mot_de_passe: String,
-    /// Dossier de configuration du moteur (certificat, journal)
-    pub config: PathBuf,
-}
 
 /// Réglages du cœur, donnés par le service
 pub struct Config {
@@ -740,7 +731,7 @@ impl Coeur {
 
     fn programmes(&self) -> Result<crate::pare_feu::Programmes, String> {
         Ok(crate::pare_feu::Programmes {
-            moteur: self.config.moteur.join("sunshine.exe"),
+            moteur: self.config.moteur.join(config_moteur::EXECUTABLE),
             compagnon: std::env::current_exe().map_err(|e| e.to_string())?,
             pont: crate::reseau::chemin_exe()?,
             base: self.config.base,
@@ -919,7 +910,7 @@ impl Coeur {
         if let Some(i) = &self.config.identifiants {
             journaux.push(Journal {
                 titre: "Moteur, avertissements et erreurs",
-                chemin: i.config.join("sunshine.log"),
+                chemin: i.config.join(config_moteur::JOURNAL),
                 lignes: 100,
                 filtre: avertissements,
             });
@@ -933,7 +924,7 @@ impl Coeur {
 }
 
 /// Nom de l'appareil dans le moteur, unique : « iPhone », « iPhone 2 »… Il sert aussi de clé au
-/// choix de l'écran (`SUNSHINE_CLIENT_NAME` à chaque session).
+/// choix de l'écran (`ACCIO_CLIENT_NAME` à chaque session).
 fn nom_unique(existants: &[String]) -> String {
     (1..)
         .map(|n| {
@@ -975,17 +966,10 @@ impl Gestionnaire for Canal {
     }
 }
 
-/// Lit les identifiants du moteur
-pub fn lire_identifiants(chemin: &Path) -> Result<Identifiants, String> {
-    let texte =
-        std::fs::read_to_string(chemin).map_err(|e| format!("{} : {e}", chemin.display()))?;
-    serde_json::from_str(texte.trim_start_matches('\u{feff}'))
-        .map_err(|e| format!("{} : {e}", chemin.display()))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::path::Path;
 
     struct Faux;
     impl Service for Faux {

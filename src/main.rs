@@ -3,28 +3,31 @@
 //! - `accio-pc materiel [--json]` : le matériel utile au streaming.
 //! - `accio-pc essai-association [--retirer-ensuite]` : prototype de l'association par QR code,
 //!   avec le moteur d'essai d'`outils/moteur-essai.ps1` (développement seulement).
-//! - `accio-pc essai-service installer|retirer` : service d'essai qui lance le moteur d'essai
-//!   dans la session ouverte (droits d'administrateur).
+//! - `accio-pc essai-service installer|retirer` : service d'essai qui lance le moteur construit
+//!   par `outils/construire-moteur.ps1` (`target\engine`), avec la config qu'il lui écrit, dans la
+//!   session ouverte (droits d'administrateur).
 //! - `accio-pc essai-ecran installer <inf> | afficher <largeur> <hauteur> <hz> | masquer | retirer` :
 //!   écran virtuel d'Accio PC (droits d'administrateur).
-//! - `accio-pc essai-moteur fermer-appli` : ferme l'appli en cours du moteur d'essai (essais).
+//! - `accio-pc essai-moteur fermer-appli [--service]` : ferme l'appli en cours du moteur d'essai,
+//!   ou avec `--service` de celui du service d'essai (droits d'administrateur).
 //! - `accio-pc essai-reseau [--base <port>]` : pont réseau (accès partout) vers le moteur d'essai,
 //!   commandes au clavier ; `accio-pc-reseau.exe` doit être à côté (voir `reseau/pont`).
-//! - `accio-pc service --nom <nom> --moteur <dossier> --journal <fichier> [--reseau <dossier>
-//!   --base <port>] [--identifiants <fichier>] [--essai]` : lancé par Windows ; avec `--reseau`, le
-//!   service lance aussi le pont réseau ; `--identifiants` : interface du moteur (appareils,
-//!   association) pour le canal de l'interface.
+//! - `accio-pc service --nom <nom> --moteur <dossier> --journal <fichier> --identifiants <fichier>
+//!   [--reseau <dossier> --base <port>] [--essai]` : lancé par Windows ; `--moteur` : dossier de
+//!   `accio-pc-moteur.exe` ; `--identifiants` : identifiants chiffrés de l'interface du moteur,
+//!   créés au besoin, sa config étant écrite dans le même dossier (`config_moteur`) ; avec
+//!   `--reseau`, le service lance aussi le pont réseau.
 //! - `accio-pc arreter-moteur <pid>` : lancé par le service, arrête le moteur proprement.
 //! - `accio-pc session-ecran debut [<largeur> <hauteur> <hz>] | fin` : lancé par le moteur au début
 //!   et à la fin de chaque session (commandes de préparation, élevées) ; écran du PC selon le mode
-//!   choisi par l'appareil (`SUNSHINE_CLIENT_NAME`), Éteint sans choix ; écran virtuel au mode de
-//!   l'appareil (par défaut `SUNSHINE_CLIENT_WIDTH`, `_HEIGHT`, `_FPS`, donnés par le moteur).
+//!   choisi par l'appareil (`ACCIO_CLIENT_NAME`), Éteint sans choix ; écran virtuel au mode de
+//!   l'appareil (par défaut `ACCIO_CLIENT_WIDTH`, `_HEIGHT`, `_FPS`, donnés par le moteur).
 //! - `accio-pc ecran-etat` : lancé par le service dans la session de la console, relève ce que
 //!   l'écran sait faire (`ecran_session`).
 //! - `accio-pc essai-canal [<demande> [<paramètres JSON>] | ecouter <secondes>]` : client du canal
 //!   de l'interface, pour essayer le service sans interface.
-//! - `accio-pc essai-pare-feu installer|retirer|lister [--base <port>]` : règles du pare-feu pour
-//!   le moteur d'essai (droits d'administrateur pour installer et retirer).
+//! - `accio-pc essai-pare-feu installer [--base <port>] | retirer | lister` : règles du pare-feu pour
+//!   le moteur du service d'essai (droits d'administrateur pour installer et retirer).
 //!
 //! Le reste suit les étapes du document de conception (voir `AGENTS.md`).
 
@@ -33,6 +36,7 @@ mod association;
 mod canal;
 #[cfg(windows)]
 mod coeur;
+mod config_moteur;
 mod diagnostic;
 #[cfg(windows)]
 mod dossiers;
@@ -56,11 +60,11 @@ const USAGE: &str = "Usage : accio-pc materiel [--json]
        accio-pc essai-association [--retirer-ensuite]
        accio-pc essai-service installer|retirer
        accio-pc essai-reseau [--base <port>]
-       accio-pc essai-moteur fermer-appli
+       accio-pc essai-moteur fermer-appli [--service]
        accio-pc essai-ecran installer <inf> | afficher <largeur> <hauteur> <hz> [--journal] | masquer | lister | disposition | retirer
        accio-pc essai-ecran miroir <largeur> <hauteur> <hz> | choix <appareil> <mode>
        accio-pc essai-canal [<demande> [<paramètres JSON>] | ecouter <secondes>]
-       accio-pc essai-pare-feu installer|retirer|lister [--base <port>]
+       accio-pc essai-pare-feu installer [--base <port>] | retirer | lister
        accio-pc essai-ports [<base>]
        accio-pc session-ecran debut [<largeur> <hauteur> <hz>] | fin
        accio-pc ecran-etat";
@@ -98,20 +102,27 @@ fn main() -> ExitCode {
                     .map(|(base, _)| Some(service::ReseauService { dossier, base })),
                 _ => Err("--base : port invalide, ou sans --reseau".to_owned()),
             };
-            let canal = service::CanalService {
-                identifiants: valeur("--identifiants"),
-                essai: args.iter().any(|a| a == "--essai"),
-            };
             match (
                 valeur("--nom"),
                 valeur("--moteur"),
                 valeur("--journal"),
+                valeur("--identifiants"),
                 reseau,
             ) {
-                (Some(nom), Some(moteur), Some(journal), Ok(reseau)) => resultat(
-                    service::executer(&nom.to_string_lossy(), &moteur, &journal, reseau, canal),
-                ),
-                (_, _, _, Err(e)) => resultat(Err(e)),
+                (Some(nom), Some(moteur), Some(journal), Some(identifiants), Ok(reseau)) => {
+                    let canal = service::CanalService {
+                        identifiants,
+                        essai: args.iter().any(|a| a == "--essai"),
+                    };
+                    resultat(service::executer(
+                        &nom.to_string_lossy(),
+                        &moteur,
+                        &journal,
+                        reseau,
+                        canal,
+                    ))
+                }
+                (_, _, _, _, Err(e)) => resultat(Err(e)),
                 _ => resultat(Err("paramètres du service incomplets".into())),
             }
         }
@@ -182,44 +193,68 @@ fn dossier_dev() -> Result<PathBuf, String> {
         .ok_or_else(|| "LOCALAPPDATA absent".into())
 }
 
-/// Service d'essai : lance le moteur d'essai (`outils/moteur-essai.ps1 -Preparer`) et le pont
-/// réseau vers lui. Tout son état est dans `ProgramData\AccioPC-essai`.
+/// État du service d'essai : `ProgramData\AccioPC-essai`
+#[cfg(windows)]
+fn racine_essai() -> Result<PathBuf, String> {
+    std::env::var_os("ProgramData")
+        .map(|d| Path::new(&d).join("AccioPC-essai"))
+        .ok_or_else(|| "ProgramData absent".into())
+}
+
+/// Identifiants chiffrés du moteur du service d'essai ; sa config est dans le même dossier
+#[cfg(windows)]
+fn identifiants_essai() -> Result<PathBuf, String> {
+    Ok(racine_essai()?
+        .join("Moteur")
+        .join(config_moteur::FICHIER_IDENTIFIANTS))
+}
+
+/// Moteur construit par `outils/construire-moteur.ps1` : `target\engine`, à côté du dossier de
+/// `accio-pc.exe` (`target\debug`)
+#[cfg(windows)]
+fn moteur_construit() -> Result<PathBuf, String> {
+    std::env::current_exe()
+        .map_err(|e| e.to_string())?
+        .parent()
+        .and_then(Path::parent)
+        .map(|cible| cible.join("engine"))
+        .ok_or_else(|| "dossier de compilation introuvable".into())
+}
+
+/// Service d'essai : lance le moteur construit par `outils/construire-moteur.ps1`
+/// (`target\engine`, à côté de `target\debug`), avec la config que le service lui écrit, et le
+/// pont réseau vers lui. Tout son état est dans `ProgramData\AccioPC-essai` ; sa plage de ports
+/// y est choisie et gardée (`ports.json`), comme en production.
 #[cfg(windows)]
 fn essai_service(action: Option<&str>) -> Result<(), String> {
     const NOM: &str = "AccioPCEssai";
-    let racine = std::env::var_os("ProgramData")
-        .map(|d| Path::new(&d).join("AccioPC-essai"))
-        .ok_or("ProgramData absent")?;
+    let racine = racine_essai()?;
     let journal = racine.join("service.log");
     match action {
         Some("installer") => {
-            let moteur = dossier_dev()?.join("moteur");
-            let infos = moteur.join("accio-essai.json");
-            if !moteur.join("sunshine.exe").exists() || !infos.exists() {
+            let moteur = moteur_construit()?;
+            if !moteur.join(config_moteur::EXECUTABLE).is_file() {
                 return Err(format!(
-                    "moteur d'essai absent de {} (outils/moteur-essai.ps1 -Preparer)",
+                    "moteur absent de {} (outils/construire-moteur.ps1)",
                     moteur.display()
                 ));
             }
-            let texte = std::fs::read_to_string(&infos)
-                .map_err(|e| format!("{} : {e}", infos.display()))?;
-            let essai: MoteurEssai = serde_json::from_str(texte.trim_start_matches('\u{feff}'))
-                .map_err(|e| format!("{} : {e}", infos.display()))?;
-            let exe = reseau::chemin_exe()?;
-            if !exe.is_file() {
+            let pont = reseau::chemin_exe()?;
+            if !pont.is_file() {
                 return Err(format!(
                     "{} absent : dans reseau/pont, go build -tags ts_omit_logtail -o {}",
-                    exe.display(),
-                    exe.display()
+                    pont.display(),
+                    pont.display()
                 ));
             }
             dossiers::proteger(&racine, dossiers::SYSTEME)?;
+            let (base, _) = ports::base(&racine)?;
             let reseau = service::ReseauService {
                 dossier: racine.join("reseau"),
-                base: essai.port,
+                base,
             };
             let canal = service::CanalService {
-                identifiants: Some(infos),
+                identifiants: identifiants_essai()?,
                 essai: true,
             };
             service::installer(
@@ -231,7 +266,7 @@ fn essai_service(action: Option<&str>) -> Result<(), String> {
                 &canal,
             )?;
             println!(
-                "Service {NOM} installé et démarré. Journal : {}",
+                "Service {NOM} installé et démarré (ports : base {base}). Journal : {}",
                 journal.display()
             );
             Ok(())
@@ -269,11 +304,11 @@ fn session_ecran(args: &[String]) -> Result<(), String> {
     let r = match args.first().map(String::as_str) {
         Some("debut") => (|| {
             let (l, h, f) = (
-                nombre(1, "SUNSHINE_CLIENT_WIDTH")?,
-                nombre(2, "SUNSHINE_CLIENT_HEIGHT")?,
-                nombre(3, "SUNSHINE_CLIENT_FPS")?,
+                nombre(1, "ACCIO_CLIENT_WIDTH")?,
+                nombre(2, "ACCIO_CLIENT_HEIGHT")?,
+                nombre(3, "ACCIO_CLIENT_FPS")?,
             );
-            let appareil = std::env::var("SUNSHINE_CLIENT_NAME")
+            let appareil = std::env::var("ACCIO_CLIENT_NAME")
                 .ok()
                 .filter(|n| !n.trim().is_empty());
             let precedent = ecran_session::lire_etat_ecran(&dossier);
@@ -480,34 +515,38 @@ fn essai_canal(args: &[String]) -> Result<(), String> {
     }
 }
 
-/// Règles du pare-feu pour le moteur d'essai (`outils/moteur-essai.ps1`)
+/// Règles du pare-feu pour le moteur du service d'essai (`target\engine`)
 #[cfg(windows)]
 fn essai_pare_feu(args: &[String]) -> Result<(), String> {
-    let base = match args.iter().position(|a| a == "--base") {
-        Some(i) => args
-            .get(i + 1)
-            .and_then(|v| v.parse::<u16>().ok())
-            .ok_or("port de base attendu après --base")?,
-        None => 51989,
-    };
-    let p = pare_feu::Programmes {
-        moteur: dossier_dev()?.join("moteur").join("sunshine.exe"),
-        compagnon: std::env::current_exe().map_err(|e| e.to_string())?,
-        pont: reseau::chemin_exe()?,
-        base,
-    };
+    let moteur = moteur_construit()?.join(config_moteur::EXECUTABLE);
+    let compagnon = std::env::current_exe().map_err(|e| e.to_string())?;
+    let pont = reseau::chemin_exe()?;
     match args.first().map(String::as_str) {
         Some("installer") => {
+            let base = match args.iter().position(|a| a == "--base") {
+                Some(i) => args
+                    .get(i + 1)
+                    .and_then(|v| v.parse::<u16>().ok())
+                    .ok_or("port de base attendu après --base")?,
+                // Celle du service d'essai, choisie et gardée comme le ferait le service
+                None => ports::base(&racine_essai()?)?.0,
+            };
+            let p = pare_feu::Programmes {
+                moteur,
+                compagnon,
+                pont,
+                base,
+            };
             let (posees, retirees) = pare_feu::installer(&p)?;
             println!("Règles posées : {posees} (retirées avant : {retirees})");
         }
         Some("retirer") => println!("Règles retirées : {}", pare_feu::retirer()?),
         Some("lister") => {
-            for l in pare_feu::decrire(&[&p.moteur, &p.compagnon, &p.pont])? {
+            for l in pare_feu::decrire(&[&moteur, &compagnon, &pont])? {
                 println!("{l}");
             }
         }
-        _ => return Err("essai-pare-feu installer|retirer|lister [--base <port>]".into()),
+        _ => return Err("essai-pare-feu installer [--base <port>] | retirer | lister".into()),
     }
     Ok(())
 }
@@ -728,20 +767,38 @@ fn ouvrir_moteur_essai() -> Result<(MoteurEssai, moteur::Moteur), String> {
     Ok((essai, moteur))
 }
 
-/// `essai-moteur fermer-appli` : ferme l'appli en cours du moteur d'essai, comme un appareil qui
-/// quitte (les commandes de fin de session s'exécutent)
+/// Le moteur du service d'essai et son interface (identifiants chiffrés : droits
+/// d'administrateur)
+#[cfg(windows)]
+fn ouvrir_moteur_service() -> Result<moteur::Moteur, String> {
+    let i = config_moteur::lire_identifiants(&identifiants_essai()?)?;
+    moteur::Moteur::ouvrir(&i.config, i.port, &i.utilisateur, &i.mot_de_passe)
+}
+
+/// `essai-moteur fermer-appli [--service]` : ferme l'appli en cours du moteur d'essai (ou de celui
+/// du service d'essai), comme un appareil qui quitte (les commandes de fin de session
+/// s'exécutent)
 fn essai_moteur(args: &[String]) -> Result<(), String> {
     match args.first().map(String::as_str) {
         Some("fermer-appli") => {
-            let (_, moteur) = ouvrir_moteur_essai()?;
+            let moteur = if args.iter().any(|a| a == "--service") {
+                #[cfg(windows)]
+                {
+                    ouvrir_moteur_service()?
+                }
+                #[cfg(not(windows))]
+                return Err("service d'essai : Windows seulement".into());
+            } else {
+                ouvrir_moteur_essai()?.1
+            };
             let fermee = moteur.fermer_appli()?;
             println!(
-                "Appli du moteur d'essai {}",
+                "Appli du moteur {}",
                 if fermee { "fermée" } else { "non fermée" }
             );
             Ok(())
         }
-        _ => Err("essai-moteur fermer-appli".into()),
+        _ => Err("essai-moteur fermer-appli [--service]".into()),
     }
 }
 

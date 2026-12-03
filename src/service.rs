@@ -75,10 +75,11 @@ pub struct ReseauService {
     pub base: u16,
 }
 
-/// Canal de l'interface : identifiants du moteur (fichier JSON, voir `coeur::Identifiants`) ;
-/// `essai` : service d'essai (association de Moonlight, voir `coeur::Config`)
+/// Moteur et canal de l'interface : fichier des identifiants chiffrés du moteur, sa config étant
+/// dans le même dossier (voir `config_moteur`) ; `essai` : service d'essai (association de
+/// Moonlight, voir `coeur::Config`)
 pub struct CanalService {
-    pub identifiants: Option<PathBuf>,
+    pub identifiants: PathBuf,
     pub essai: bool,
 }
 
@@ -219,15 +220,19 @@ fn boucle(r: &'static Reglages) -> Result<(), String> {
     journaliser(r, "Service démarré");
     retirer_ecran_virtuel(r, "au démarrage du service");
 
-    let identifiants = match &r.canal.identifiants {
-        Some(chemin) => match crate::coeur::lire_identifiants(chemin) {
-            Ok(i) => Some(i),
-            Err(e) => {
-                journaliser(r, &format!("Identifiants du moteur illisibles : {e}"));
-                None
-            }
-        },
-        None => None,
+    let base = r
+        .reseau
+        .as_ref()
+        .map(|x| x.base)
+        .unwrap_or_else(|| base_des_ports(r));
+    // Identifiants de l'interface du moteur, pour le cœur ; la config est réécrite avant chaque
+    // lancement (`surveiller`)
+    let identifiants = match preparer_moteur(r, base) {
+        Ok(p) => Some(p.identifiants),
+        Err(e) => {
+            journaliser(r, &format!("Moteur non configuré : {e}"));
+            None
+        }
     };
     let coeur = crate::coeur::Coeur::nouveau(
         crate::coeur::Config {
@@ -237,12 +242,7 @@ fn boucle(r: &'static Reglages) -> Result<(), String> {
                 .map_or_else(|| PathBuf::from("."), Path::to_path_buf),
             journal: r.journal.clone(),
             moteur: r.moteur.clone(),
-            base: r
-                .reseau
-                .as_ref()
-                .map(|x| x.base)
-                .or(identifiants.as_ref().map(|i| i.port))
-                .unwrap_or_else(|| base_des_ports(r)),
+            base,
             identifiants,
             reseau: r.reseau.is_some(),
             essai: r.canal.essai,
@@ -269,7 +269,7 @@ fn boucle(r: &'static Reglages) -> Result<(), String> {
         std::thread::spawn(move || superviser_pont(r, reseau, arret, coeur))
     });
 
-    let resultat = surveiller(r, arret, session, relancer, &coeur);
+    let resultat = surveiller(r, base, [arret, session, relancer], &coeur);
 
     // Le moteur a pu s'arrêter seul (arrêt de Windows) : le pont s'arrête aussi
     arret.declencher();
@@ -357,13 +357,25 @@ fn suivre_sessions(
     let _ = unsafe { CloseHandle(signal.0) };
 }
 
+/// Config du moteur écrite, identifiants créés s'il n'en a pas (`config_moteur`)
+fn preparer_moteur(r: &Reglages, base: u16) -> Result<crate::config_moteur::Preparation, String> {
+    let compagnon = std::env::current_exe().map_err(|e| format!("accio-pc.exe : {e}"))?;
+    crate::config_moteur::preparer(&crate::config_moteur::Parametres {
+        moteur: &r.moteur,
+        identifiants: &r.canal.identifiants,
+        base,
+        compagnon: &compagnon,
+        detaille: r.canal.essai,
+    })
+}
+
 fn surveiller(
     r: &Reglages,
-    arret: Evenement,
-    session: Evenement,
-    relancer: Evenement,
+    base: u16,
+    [arret, session, relancer]: [Evenement; 3],
     coeur: &crate::coeur::Coeur,
 ) -> Result<(), String> {
+    let mut resume = String::new();
     loop {
         // Pause avant chaque (re)lancement ; l'arrêt du service l'interrompt
         // SAFETY: handle valide pendant toute la boucle.
@@ -375,7 +387,20 @@ fn surveiller(
         if id_session == u32::MAX {
             continue; // personne devant la console (transition) : on réessaie
         }
-        let lance = match lancer_moteur(r, id_session) {
+        // Config réécrite à chaque lancement : carte graphique changée, compagnon déplacé
+        let preparation = match preparer_moteur(r, base) {
+            Ok(p) => p,
+            Err(e) => {
+                journaliser(r, &format!("Moteur non configuré : {e}"));
+                coeur.moteur_arrete(true);
+                continue;
+            }
+        };
+        if preparation.resume != resume {
+            journaliser(r, &format!("Moteur configuré : {}", preparation.resume));
+            resume = preparation.resume;
+        }
+        let lance = match lancer_moteur(r, id_session, &preparation.config) {
             Ok(l) => l,
             Err(e) => {
                 journaliser(r, &format!("Lancement du moteur impossible : {e}"));
@@ -683,7 +708,7 @@ pub fn envoyer_ctrl_c(pid: u32) -> Result<(), String> {
     Ok(())
 }
 
-fn lancer_moteur(r: &Reglages, id_session: u32) -> Result<MoteurLance, String> {
+fn lancer_moteur(r: &Reglages, id_session: u32, config: &Path) -> Result<MoteurLance, String> {
     let jeton = jeton_pour_session(id_session)?;
     let tache = match tache_moteur() {
         Ok(t) => t,
@@ -704,7 +729,7 @@ fn lancer_moteur(r: &Reglages, id_session: u32) -> Result<MoteurLance, String> {
             return Err(e);
         }
     };
-    match creer_processus(r, jeton, tache, journal) {
+    match creer_processus(r, config, jeton, tache, journal) {
         Ok((processus, fil, pid)) => Ok(MoteurLance {
             processus,
             fil,
@@ -809,15 +834,22 @@ fn journal_moteur(r: &Reglages) -> Result<HANDLE, String> {
     .map_err(|e| format!("sortie du moteur : {e}"))
 }
 
+/// Le moteur, avec sa config en argument
 fn creer_processus(
     r: &Reglages,
+    config: &Path,
     jeton: HANDLE,
     tache: HANDLE,
     journal: HANDLE,
 ) -> Result<(HANDLE, HANDLE, u32), String> {
-    let exe = large(&r.moteur.join("sunshine.exe").to_string_lossy());
+    let chemin = r.moteur.join(crate::config_moteur::EXECUTABLE);
+    let exe = large(&chemin.to_string_lossy());
     let dossier = large(&r.moteur.to_string_lossy());
-    let mut ligne = large(&format!("\"{}\"", r.moteur.join("sunshine.exe").display()));
+    let mut ligne = large(&format!(
+        "\"{}\" \"{}\"",
+        chemin.display(),
+        config.display()
+    ));
     let mut bureau = large("winsta0\\default");
 
     // Deux attributs : handles hérités (le journal seulement) et objet tâche
@@ -941,9 +973,7 @@ pub fn installer(
             reseau.base.to_string().into(),
         ]);
     }
-    if let Some(identifiants) = &canal.identifiants {
-        arguments.extend(["--identifiants".into(), identifiants.clone().into()]);
-    }
+    arguments.extend(["--identifiants".into(), canal.identifiants.clone().into()]);
     if canal.essai {
         arguments.push("--essai".into());
     }

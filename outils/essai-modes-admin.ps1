@@ -7,7 +7,7 @@
 #   pwsh -File outils/essai-modes-admin.ps1
 #
 # Ce qu'il fait et vérifie, sans moteur ni flux (les commandes de session sont lancées comme le
-# moteur les lancerait, avec SUNSHINE_CLIENT_NAME et le mode choisi pour cet appareil) :
+# moteur les lancerait, avec ACCIO_CLIENT_NAME et le mode choisi pour cet appareil) :
 #   - relevé de l'écran (`ecran-etat`) : pilote, écrans du PC, définition, modes possibles ;
 #   - miroir : trois façons de le demander à Windows, résultat noté (essai qui a décidé du mode
 #     « Même image ») ;
@@ -96,7 +96,7 @@ try {
     $revenue = Wait-Condition { ((Get-Disposition) -join ' | ') -eq ($avant -join ' | ') } 10
     Write-Note "  Disposition d'avant revenue : $revenue ($((Get-Disposition) -join ' | '))"
 
-    $env:SUNSHINE_CLIENT_NAME = $appareil
+    $env:ACCIO_CLIENT_NAME = $appareil
     # Définition d'un iPhone (aucun écran du PC ne l'a), puis une définition commune
     # Après une session Même image, Windows reprend sa disposition enregistrée : chaque mode est
     # aussi essayé juste après elle
@@ -123,7 +123,7 @@ try {
         $revenue = Wait-Condition { ((Get-Disposition) -join ' | ') -eq ($avant -join ' | ') } 10
         Write-Note "  Disposition d'avant revenue : $revenue"
     }
-    Remove-Item Env:\SUNSHINE_CLIENT_NAME
+    Remove-Item Env:\ACCIO_CLIENT_NAME
 }
 finally {
     Write-Note "Retrait du pilote : $((Invoke-AccioPC $exe @('essai-ecran', 'retirer') 90).Sortie)"
