@@ -7,6 +7,7 @@
 #   pwsh -File outils/construire-moteur.ps1 (moteur dans target\engine)
 #
 #   pwsh -File outils/essai-collage.ps1 -ClientEssai <dossier du client d'essai portable>
+#   pwsh -File outils/essai-collage.ps1 -Service (élevé, sans pilote ni client externe)
 #
 # Ce qu'il vérifie :
 #   - clé du moteur créée chiffrée par DPAPI (`cle.dpapi`), aucune clé en clair ; le moteur
@@ -21,12 +22,18 @@
 # Le texte du presse-papiers de la session est gardé puis remis.
 # Rapport : %LOCALAPPDATA%\AccioPC-dev\essais\essai-collage-<date>.txt, journaux à côté.
 
-[CmdletBinding()]
+[CmdletBinding(DefaultParameterSetName = 'Local')]
 param(
-    [Parameter(Mandatory)][string] $ClientEssai
+    [Parameter(Mandatory, ParameterSetName = 'Local')][string] $ClientEssai,
+    [Parameter(Mandatory, ParameterSetName = 'Service')][switch] $Service
 )
 
 $ErrorActionPreference = 'Stop'
+if ($Service) {
+    & (Join-Path $PSScriptRoot 'essai-collage-service.ps1')
+    return
+}
+
 [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
 
 $depot = Split-Path $PSScriptRoot -Parent

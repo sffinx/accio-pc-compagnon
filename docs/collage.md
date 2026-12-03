@@ -202,3 +202,11 @@ restants », « annulé »), jamais le code.
 - Réel sans droits : `outils/essai-collage.ps1` (moteur d'essai, client d'essai appairé, OpenSSL
   comme l'appli, presse-papiers de la session).
 - Client d'essai en ligne de commande : `accio-pc essai-collage` (`src/collage.rs`, `essai`).
+- Réel par le service : `outils/essai-collage.ps1 -Service`, élevé, sans installation de pilote.
+  Un certificat synthétique est admis dans l'état du moteur d'essai isolé. Vérifie la migration
+  d'une ancienne clé, le certificat inchangé, la session 0 du service, l'aide du presse-papiers
+  dans la session utilisateur, copie et collage TLS mutuels, `ACCIO1`, puis le nettoyage.
+  Le service pose la règle TCP base moins 3, limitée au réseau local, et la retire à son arrêt.
+  Le nom inclut le port ; seul le programme concerné est visé, sans retirer les autres règles.
+  Vérifié le 3 décembre 2026 : 11 contrôles réussis, zéro échec. La véritable appli iPhone et
+  l'avis de veille moderne restent à essayer sur ces appareils.

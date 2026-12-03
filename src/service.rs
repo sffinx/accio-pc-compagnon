@@ -433,6 +433,22 @@ fn superviser_collage(
             return;
         }
     };
+    let compagnon = match std::env::current_exe() {
+        Ok(c) => c,
+        Err(e) => {
+            serveur.arreter();
+            journaliser(
+                r,
+                &format!("Collage indisponible : exécutable introuvable : {e}"),
+            );
+            return;
+        }
+    };
+    if let Err(e) = crate::pare_feu::installer_collage(&compagnon, base) {
+        serveur.arreter();
+        journaliser(r, &format!("Collage indisponible : {e}"));
+        return;
+    }
     journaliser(
         r,
         &format!(
@@ -443,6 +459,12 @@ fn superviser_collage(
     // SAFETY: idem.
     unsafe { WaitForSingleObject(arret.0, INFINITE) };
     serveur.arreter();
+    if let Err(e) = crate::pare_feu::retirer_collage(&compagnon, base) {
+        journaliser(
+            r,
+            &format!("Retrait du pare-feu du collage impossible : {e}"),
+        );
+    }
 }
 
 /// Config du moteur écrite, identifiants créés s'il n'en a pas (`config_moteur`)

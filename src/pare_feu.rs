@@ -67,6 +67,17 @@ pub struct Regle {
     pub local: bool,
 }
 
+fn regle_collage(compagnon: &Path, base: u16) -> Result<Regle, String> {
+    let port = crate::ports::port(base, ECART_COLLAGE).ok_or("port de collage invalide")?;
+    Ok(Regle {
+        nom: format!("{GROUPE} - collage ({port}/TCP)"),
+        programme: compagnon.to_path_buf(),
+        protocole: Protocole::Tcp,
+        ports: Some(port.to_string()),
+        local: true,
+    })
+}
+
 /// Les règles d'Accio PC pour ces programmes
 pub fn regles(p: &Programmes) -> Result<Vec<Regle>, String> {
     let port = |ecart: i32| {
@@ -101,13 +112,7 @@ pub fn regles(p: &Programmes) -> Result<Vec<Regle>, String> {
             ports: Some(liste(&crate::ports::ECARTS_UDP)?),
             local: true,
         },
-        Regle {
-            nom: format!("{GROUPE} - collage (TCP)"),
-            programme: p.compagnon.clone(),
-            protocole: Protocole::Tcp,
-            ports: Some(liste(&[ECART_COLLAGE])?),
-            local: true,
-        },
+        regle_collage(&p.compagnon, p.base)?,
         Regle {
             nom: format!("{GROUPE} - accès partout (UDP)"),
             programme: p.pont.clone(),
@@ -211,16 +216,7 @@ fn retirer_avec(r: &INetFwRules, programmes: &[&Path]) -> Result<usize, String> 
         .collect();
     let mut retirees = 0;
     for regle in &a_retirer {
-        let mut alea = [0u8; 8];
-        getrandom::fill(&mut alea).map_err(|e| format!("aléa : {e}"))?;
-        let unique = format!("Accio PC - retrait {:016x}", u64::from_le_bytes(alea));
-        // SAFETY: objet COM valide ; renommer la règle la renomme dans le pare-feu.
-        unsafe {
-            regle
-                .SetName(&BSTR::from(unique.as_str()))
-                .and_then(|()| r.Remove(&BSTR::from(unique.as_str())))
-        }
-        .map_err(|e| format!("retrait d'une règle : {e}"))?;
+        retirer_regle(r, regle)?;
         retirees += 1;
     }
     Ok(retirees)
@@ -236,35 +232,84 @@ pub fn installer(p: &Programmes) -> Result<(usize, usize), String> {
     let r = unsafe { politique.Rules() }.map_err(|e| format!("règles : {e}"))?;
     let retirees = retirer_avec(&r, &[&p.moteur, &p.compagnon, &p.pont])?;
     for regle in &liste {
-        // SAFETY: COM initialisé ; objet créé pour cette règle.
-        let nouvelle: INetFwRule =
-            unsafe { CoCreateInstance(&NetFwRule, None, CLSCTX_INPROC_SERVER) }
-                .map_err(|e| format!("règle : {e}"))?;
-        // SAFETY: objet COM valide ; chaînes copiées par l'API.
-        (|| unsafe {
-            nouvelle.SetName(&BSTR::from(regle.nom.as_str()))?;
-            nouvelle.SetGrouping(&BSTR::from(GROUPE))?;
-            nouvelle.SetApplicationName(&BSTR::from(regle.programme.to_string_lossy().as_ref()))?;
-            nouvelle.SetProtocol(match regle.protocole {
-                Protocole::Tcp => NET_FW_IP_PROTOCOL_TCP.0,
-                Protocole::Udp => NET_FW_IP_PROTOCOL_UDP.0,
-            })?;
-            if let Some(ports) = &regle.ports {
-                nouvelle.SetLocalPorts(&BSTR::from(ports.as_str()))?;
-            }
-            if regle.local {
-                nouvelle.SetRemoteAddresses(&BSTR::from("LocalSubnet"))?;
-                nouvelle.SetInterfaceTypes(&BSTR::from("Lan,Wireless"))?;
-            }
-            nouvelle.SetDirection(NET_FW_RULE_DIR_IN)?;
-            nouvelle.SetAction(NET_FW_ACTION_ALLOW)?;
-            nouvelle.SetProfiles(NET_FW_PROFILE2_ALL.0)?;
-            nouvelle.SetEnabled(VARIANT_TRUE)?;
-            r.Add(&nouvelle)
-        })()
-        .map_err(|e: windows::core::Error| format!("règle « {} » : {e}", regle.nom))?;
+        poser(&r, regle)?;
     }
     Ok((liste.len(), retirees))
+}
+
+fn retirer_regle(r: &INetFwRules, regle: &INetFwRule) -> Result<(), String> {
+    let mut alea = [0u8; 8];
+    getrandom::fill(&mut alea).map_err(|e| format!("aléa : {e}"))?;
+    let unique = format!("Accio PC - retrait {:016x}", u64::from_le_bytes(alea));
+    // SÛRETÉ : interfaces COM valides ; nom unique pour ne retirer que cette règle.
+    unsafe {
+        regle
+            .SetName(&BSTR::from(unique.as_str()))
+            .and_then(|()| r.Remove(&BSTR::from(unique.as_str())))
+    }
+    .map_err(|e| format!("retrait d'une règle : {e}"))
+}
+
+fn poser(r: &INetFwRules, regle: &Regle) -> Result<(), String> {
+    // SAFETY: COM initialisé ; objet créé pour cette règle.
+    let nouvelle: INetFwRule = unsafe { CoCreateInstance(&NetFwRule, None, CLSCTX_INPROC_SERVER) }
+        .map_err(|e| format!("règle : {e}"))?;
+    // SAFETY: objet COM valide ; chaînes copiées par l'API.
+    (|| unsafe {
+        nouvelle.SetName(&BSTR::from(regle.nom.as_str()))?;
+        nouvelle.SetGrouping(&BSTR::from(GROUPE))?;
+        nouvelle.SetApplicationName(&BSTR::from(regle.programme.to_string_lossy().as_ref()))?;
+        nouvelle.SetProtocol(match regle.protocole {
+            Protocole::Tcp => NET_FW_IP_PROTOCOL_TCP.0,
+            Protocole::Udp => NET_FW_IP_PROTOCOL_UDP.0,
+        })?;
+        if let Some(ports) = &regle.ports {
+            nouvelle.SetLocalPorts(&BSTR::from(ports.as_str()))?;
+        }
+        if regle.local {
+            nouvelle.SetRemoteAddresses(&BSTR::from("LocalSubnet"))?;
+            nouvelle.SetInterfaceTypes(&BSTR::from("Lan,Wireless"))?;
+        }
+        nouvelle.SetDirection(NET_FW_RULE_DIR_IN)?;
+        nouvelle.SetAction(NET_FW_ACTION_ALLOW)?;
+        nouvelle.SetProfiles(NET_FW_PROFILE2_ALL.0)?;
+        nouvelle.SetEnabled(VARIANT_TRUE)?;
+        r.Add(&nouvelle)
+    })()
+    .map_err(|e: windows::core::Error| format!("règle « {} » : {e}", regle.nom))
+}
+
+/// Cycle du serveur de collage : seule la règle de cet exécutable et de ce port est touchée.
+pub fn installer_collage(compagnon: &Path, base: u16) -> Result<(), String> {
+    let regle = regle_collage(compagnon, base)?;
+    let _com = Com::initialiser()?;
+    // SÛRETÉ : COM initialisé et politique valide pendant l'appel.
+    let r = unsafe { politique()?.Rules() }.map_err(|e| format!("règles : {e}"))?;
+    retirer_collage_avec(&r, &regle)?;
+    poser(&r, &regle)
+}
+
+pub fn retirer_collage(compagnon: &Path, base: u16) -> Result<(), String> {
+    let regle = regle_collage(compagnon, base)?;
+    let _com = Com::initialiser()?;
+    // SÛRETÉ : COM initialisé et politique valide pendant l'appel.
+    let r = unsafe { politique()?.Rules() }.map_err(|e| format!("règles : {e}"))?;
+    retirer_collage_avec(&r, &regle)
+}
+
+fn retirer_collage_avec(r: &INetFwRules, cible: &Regle) -> Result<(), String> {
+    for regle in toutes(r)? {
+        // SÛRETÉ : interface COM valide, lecture des propriétés uniquement.
+        let correspond = unsafe {
+            texte(regle.Grouping()) == GROUPE
+                && texte(regle.Name()) == cible.nom
+                && meme_chemin(&texte(regle.ApplicationName()), &cible.programme)
+        };
+        if correspond {
+            retirer_regle(r, &regle)?;
+        }
+    }
+    Ok(())
 }
 
 /// Retire les règles du groupe (droits d'administrateur). Idempotente. Rend le nombre retiré.

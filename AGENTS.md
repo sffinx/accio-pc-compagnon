@@ -171,6 +171,12 @@ La conception complète (architecture, association par QR code, synchronisation,
 
 ## Règles
 
+- Essai du collage par le service : `outils/essai-collage.ps1 -Service`, élevé et caché.
+  Aucun pilote installé et aucun compte requis. Certificat client synthétique dans le seul
+  moteur d'essai ; arrêt si un service d'essai, son dossier ou un pilote d'essai existe déjà.
+  Le 3 décembre 2026 : migration DPAPI, collage et copie entre sessions, ACCIO1, règle du
+  pare-feu créée puis retirée et nettoyage vérifiés. Rapports dans le dossier local des essais.
+
 - **Compiler et tester sur le PC de développement d'abord**, pas en poussant pour voir. GitHub Actions reste la compilation de référence : les versions publiées en sortent.
 - **Rust 1.91.1**, fixé par `rust-toolchain.toml` (ici comme sur GitHub). Avant chaque commit : `cargo fmt`, `cargo clippy --all-targets -- -D warnings`, `cargo test`. Aucun avertissement accepté.
 - **Go 1.27.4** sur le PC de développement : installé pour l'utilisateur (`%LOCALAPPDATA%\Programs\Go`, archive officielle, SHA-256 vérifié), sans droits d'administrateur. Avant chaque commit dans `reseau/` : `gofmt -l .`, `go mod tidy -diff`, `go vet ./...` (dans `reseau/pont`, toujours avec `-tags ts_omit_logtail`), et les essais du module.
