@@ -392,11 +392,21 @@ mod windows_impl {
         if !ancienne.is_file() {
             return Ok(false);
         }
+        let pem =
+            std::fs::read(&ancienne).map_err(|e| format!("lecture de l'ancienne clé : {e}"))?;
         if !nouvelle.exists() {
-            let pem =
-                std::fs::read(&ancienne).map_err(|e| format!("{} : {e}", ancienne.display()))?;
             let chiffre = chiffrer_machine(&pem, crate::identite::ENTROPIE_CLE)?;
             ecrire_atomique(&nouvelle, &chiffre)?;
+        }
+        // Une reprise après interruption ne doit jamais effacer la seule clé utilisable.
+        let chiffre =
+            std::fs::read(&nouvelle).map_err(|e| format!("relecture de la clé chiffrée : {e}"))?;
+        let relue = dechiffrer_machine(&chiffre, crate::identite::ENTROPIE_CLE)
+            .map_err(|e| format!("vérification de la clé chiffrée : {e}"))?;
+        if relue != pem {
+            return Err(
+                "Migration interrompue : les deux clés diffèrent ; ancienne clé conservée.".into(),
+            );
         }
         std::fs::remove_file(&ancienne).map_err(|e| format!("{} : {e}", ancienne.display()))?;
         Ok(true)
@@ -605,6 +615,33 @@ mod windows_impl {
             // Rien à faire ensuite
             assert!(!chiffrer_cle_en_clair(&d).expect("migration"));
             let _ = std::fs::remove_dir_all(&d);
+        }
+
+        #[test]
+        fn migration_conserve_la_cle_si_la_copie_chiffree_differe() {
+            let d = std::env::temp_dir().join(format!("accio-cle-conflit-{}", std::process::id()));
+            std::fs::create_dir_all(&d).expect("dossier");
+            let pem = b"cle historique";
+            std::fs::write(d.join(CLE_EN_CLAIR), pem).expect("ancienne clé");
+            for chiffre in [
+                b"copie corrompue".to_vec(),
+                chiffrer_machine(b"autre cle", crate::identite::ENTROPIE_CLE).expect("chiffrement"),
+            ] {
+                std::fs::write(d.join(CLE), chiffre).expect("copie chiffrée");
+                assert!(chiffrer_cle_en_clair(&d).is_err());
+                assert_eq!(
+                    std::fs::read(d.join(CLE_EN_CLAIR)).expect("clé gardée"),
+                    pem
+                );
+            }
+            std::fs::write(
+                d.join(CLE),
+                chiffrer_machine(pem, crate::identite::ENTROPIE_CLE).expect("chiffrement"),
+            )
+            .expect("copie identique");
+            assert!(chiffrer_cle_en_clair(&d).expect("migration reprise"));
+            assert!(!d.join(CLE_EN_CLAIR).exists());
+            std::fs::remove_dir_all(&d).expect("nettoyage");
         }
     }
 }

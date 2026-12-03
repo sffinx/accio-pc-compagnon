@@ -176,6 +176,8 @@ La conception complète (architecture, association par QR code, synchronisation,
   moteur d'essai ; arrêt si un service d'essai, son dossier ou un pilote d'essai existe déjà.
   Le 3 décembre 2026 : migration DPAPI, collage et copie entre sessions, ACCIO1, règle du
   pare-feu créée puis retirée et nettoyage vérifiés. Rapports dans le dossier local des essais.
+  Migration des clés : relire et déchiffrer `cle.dpapi`, puis comparer à `cle.pem` avant de
+  retirer celle-ci. Une copie corrompue ou différente conserve l'ancienne clé et arrête la migration.
 
 - **Compiler et tester sur le PC de développement d'abord**, pas en poussant pour voir. GitHub Actions reste la compilation de référence : les versions publiées en sortent.
 - **Rust 1.91.1**, fixé par `rust-toolchain.toml` (ici comme sur GitHub). Avant chaque commit : `cargo fmt`, `cargo clippy --all-targets -- -D warnings`, `cargo test`. Aucun avertissement accepté.

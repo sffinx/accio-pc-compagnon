@@ -49,7 +49,7 @@ absent de ce PC de développement : à signaler à chaque version).
 | Plusieurs comptes, changement rapide d'utilisateur | Le service suit la session de la console (fait) ; les droits du canal passent au nouveau compte, les clients de l'autre session sont déconnectés | fait ; vérifié : client d'une autre session refusé, droits remplacés pour tout le tube (essai unitaire) ; vrai changement de compte non essayé |
 | Session verrouillée, fenêtre UAC | Capturées (moteur sous le compte système) | vérifié |
 | Bureau à distance (RDP) ouvert | Pas de session de console : le dire, ne rien casser | à faire |
-| Presse-papiers du collage, service en session 0 | Processus d'aide lancé dans la session de la console, relancé à chaque changement de session ; une autre appli qui copie ensuite n'attend pas (l'aide traite ses messages) | fait ; vérifié sans service (aide lancée par le serveur d'essai, essai réel du 2026-12-03) ; depuis le service et après un changement de compte : à vérifier (droits d'administrateur) |
+| Presse-papiers du collage, service en session 0 | Processus d'aide lancé dans la session de la console, relancé à chaque changement de session ; une autre appli qui copie ensuite n'attend pas (l'aide traite ses messages) | vérifié sans service et depuis le service en session 0, copie et collage TLS mutuels le 2026-12-03 ; après un changement de compte : à vérifier |
 
 ## Réseau
 
@@ -77,6 +77,6 @@ absent de ce PC de développement : à signaler à chaque version).
 |---|---|---|
 | Antivirus (faux positifs) | Pas de compression d'exécutable ; envoi à Microsoft si détection (conception 7) | à faire |
 | Dossiers squattés sous ProgramData | Refusés (`src/dossiers.rs`) | vérifié |
-| Clé privée du moteur (aussi celle du collage) | Chiffrée par DPAPI avec la clé de la machine (`cle.dpapi`) ; un ancien `cle.pem` est chiffré puis effacé | vérifié pour le moteur d'essai (clé créée chiffrée, rien en clair, appairage en HTTPS, collage) ; reprise d'un `cle.pem` : essai unitaire ; sous le compte système : à vérifier (droits d'administrateur) |
+| Clé privée du moteur (aussi celle du collage) | Chiffrée par DPAPI avec la clé de la machine (`cle.dpapi`) ; un ancien `cle.pem` est chiffré, relu et comparé avant effacement | vérifié par le service sous le compte système le 2026-12-03, certificat conservé ; copie chiffrée corrompue ou différente : migration refusée, ancienne clé conservée (essai unitaire) |
 | Appli Accio PC actuelle (collage) | Anciens messages inchangés, même certificat présenté | vérifié avec le client d'essai et OpenSSL (TLS 1.3 et 1.2) ; avec l'appli : à faire |
 | Sunshine ou Tailscale déjà installés par l'utilisateur | Détectés, jamais modifiés | moteur : aucun fichier, port, profil NVIDIA ni réglage partagé avec un Sunshine (le nôtre est renommé, profil « Accio PC ») ; vérifié avec deux Sunshine personnels en marche pendant les essais du 2026-12-03, `ProgramData\Sunshine` inchangé. Détection pour le diagnostic : à faire |
