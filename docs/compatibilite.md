@@ -16,7 +16,7 @@ absent de ce PC de développement : à signaler à chaque version).
 | Mode S | Installation impossible hors du Store : refus clair | à faire |
 | Smart App Control actif | Il **bloque** tout exécutable non signé : signature obligatoire (SignPath), message clair tant qu'elle manque | à faire |
 | Processeur ARM64 (Snapdragon) | Pilote d'écran ARM64 (le dérivé le permet) ; moteur et encodeur à vérifier : sinon refus clair | ici impossible |
-| Langue de Windows autre que le français | Aucun nom de groupe ou de compte écrit en toutes lettres : SID seulement ; interface en français, puis anglais | à faire |
+| Langue de Windows autre que le français | Aucun nom de groupe ou de compte écrit en toutes lettres : SID seulement ; interface en français, puis anglais | fait pour le service, le canal, le pare-feu et les dossiers (SDDL : SID seulement) ; interface à faire |
 | Nom de compte ou chemin avec accents, espaces, caractères non latins | Chemins en UTF-16 partout | fait (essais sur ce PC, chemins accentués) |
 
 ## Processeur et carte graphique
@@ -26,7 +26,7 @@ absent de ce PC de développement : à signaler à chaque version).
 | NVIDIA (NVENC) | Encodeur HEVC ou H.264 selon la génération | vérifié (RTX 3070) |
 | AMD (AMF) | Encodeur choisi par `src/materiel.rs`, config du moteur adaptée | ici impossible |
 | Intel (Quick Sync) | Idem | ici impossible |
-| Portable hybride (Intel ou AMD intégré + NVIDIA ou AMD dédié) | L'écran virtuel rend et le moteur encode **sur la même carte** : choisir la carte de l'encodeur, la donner au pilote (`<gpu>`) et au moteur (`adapter_name`) | à faire |
+| Portable hybride (Intel ou AMD intégré + NVIDIA ou AMD dédié) | L'écran virtuel rend et le moteur encode **sur la même carte** : choisir la carte de l'encodeur, la donner au pilote (`<gpu>`) et au moteur (`adapter_name`) | fait pour le pilote (`Materiel::carte_encodeur`, relevée par `ecran-etat`) ; moteur : branche du moteur ; ici impossible (une seule carte) |
 | Plusieurs cartes, carte externe débranchée | Détection sur événement, choix refait | à faire |
 | Aucun encodeur matériel | Encodage logiciel limité à 30 i/s, message clair (conception 9) | à faire |
 | Carte sans HEVC | H.264 | à faire |
@@ -36,7 +36,7 @@ absent de ce PC de développement : à signaler à chaque version).
 
 | Cas | À faire | Statut |
 |---|---|---|
-| PC sans écran branché | L'écran virtuel suffit ; `ecran.modes` : `cote`, `meme` et `telquel` en `aucun_ecran` | à faire |
+| PC sans écran branché | L'écran virtuel suffit ; `ecran.modes` : `cote`, `meme` et `telquel` en `aucun_ecran` | fait (essais unitaires) ; ici impossible (écran branché) |
 | Plusieurs écrans, HDR, haute fréquence, portrait, échelle de 100 à 300 % | Disposition d'avant restaurée telle quelle ; HDR de la session selon l'appareil | à faire |
 | Autre logiciel d'écran virtuel (Parsec, SudoVDA, Virtual Display Driver) | Coexistence : installation sans les redémarrer (vérifié), session sans les toucher | vérifié pour l'installation |
 | Autre logiciel qui rallume les écrans (gestion d'écran d'un autre Sunshine) | Détecté dans le diagnostic (constaté sur ce PC, conception 3.6) | à faire |
@@ -46,7 +46,7 @@ absent de ce PC de développement : à signaler à chaque version).
 | Cas | À faire | Statut |
 |---|---|---|
 | Compte sans droits d'administrateur | Installation : l'UAC demande un mot de passe d'administrateur ; ensuite tout marche pour ce compte | à faire |
-| Plusieurs comptes, changement rapide d'utilisateur | Le service suit la session de la console (fait) ; le canal vers l'interface est recréé pour le nouveau compte | fait pour le moteur |
+| Plusieurs comptes, changement rapide d'utilisateur | Le service suit la session de la console (fait) ; les droits du canal passent au nouveau compte, les clients de l'autre session sont déconnectés | fait ; vérifié : client d'une autre session refusé, droits remplacés pour tout le tube (essai unitaire) ; vrai changement de compte non essayé |
 | Session verrouillée, fenêtre UAC | Capturées (moteur sous le compte système) | vérifié |
 | Bureau à distance (RDP) ouvert | Pas de session de console : le dire, ne rien casser | à faire |
 
@@ -54,11 +54,13 @@ absent de ce PC de développement : à signaler à chaque version).
 
 | Cas | À faire | Statut |
 |---|---|---|
-| Ports déjà pris (autre Sunshine, Apollo, profil personnel sur 48984-49010) | **Détecter et choisir une plage libre**, la même pour le moteur, le pont et le pare-feu, et l'annoncer à l'appli (QR code) | à faire |
+| Ports déjà pris (autre Sunshine, Apollo, profil personnel sur 48984-49010) | **Détecter et choisir une plage libre**, la même pour le moteur, le pont et le pare-feu, et l'annoncer à l'appli (QR code) | fait (`src/ports.rs`) ; vérifié : plage du profil personnel vue prise, 48889 choisie ; configuration du moteur : branche du moteur |
 | Tailscale officiel déjà installé | Coexistence : notre nœud intégré à côté | vérifié (essai réel du 2026-12-02) |
 | Réseau d'entreprise, proxy, Tailscale bloqué | L'accès partout le dit ; le réseau local reste possible | à faire |
 | IPv6 seulement, VPN, Wi-Fi | À essayer ; adresses lues sans supposer IPv4 | à faire |
 | Pare-feu d'un antivirus tiers | Le diagnostic le signale si les ports ne répondent pas | à faire |
+| Règles de blocage nées d'une invite du pare-feu annulée | `pare_feu::installer` (et « Réparer ») retire toute règle hors du groupe qui vise nos programmes | vérifié (deux règles de blocage du moteur d'essai retirées, port ouvert ensuite, vu de WSL) |
+| Réseau d'abord classé « public » par Windows | Règles sur tous les profils, réseau local seulement pour le moteur | fait |
 
 ## Énergie et matériel annexe
 

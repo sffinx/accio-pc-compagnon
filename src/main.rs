@@ -11,22 +11,39 @@
 //! - `accio-pc essai-reseau [--base <port>]` : pont réseau (accès partout) vers le moteur d'essai,
 //!   commandes au clavier ; `accio-pc-reseau.exe` doit être à côté (voir `reseau/pont`).
 //! - `accio-pc service --nom <nom> --moteur <dossier> --journal <fichier> [--reseau <dossier>
-//!   --base <port>]` : lancé par Windows ; avec `--reseau`, le service lance aussi le pont réseau.
+//!   --base <port>] [--identifiants <fichier>] [--essai]` : lancé par Windows ; avec `--reseau`, le
+//!   service lance aussi le pont réseau ; `--identifiants` : interface du moteur (appareils,
+//!   association) pour le canal de l'interface.
 //! - `accio-pc arreter-moteur <pid>` : lancé par le service, arrête le moteur proprement.
 //! - `accio-pc session-ecran debut [<largeur> <hauteur> <hz>] | fin` : lancé par le moteur au début
-//!   et à la fin de chaque session (commandes de préparation, élevées) ; écran du PC éteint pendant
-//!   la session, écran virtuel au mode de l'appareil (par défaut `SUNSHINE_CLIENT_WIDTH`, `_HEIGHT`,
-//!   `_FPS`, donnés par le moteur).
+//!   et à la fin de chaque session (commandes de préparation, élevées) ; écran du PC selon le mode
+//!   choisi par l'appareil (`SUNSHINE_CLIENT_NAME`), Éteint sans choix ; écran virtuel au mode de
+//!   l'appareil (par défaut `SUNSHINE_CLIENT_WIDTH`, `_HEIGHT`, `_FPS`, donnés par le moteur).
+//! - `accio-pc ecran-etat` : lancé par le service dans la session de la console, relève ce que
+//!   l'écran sait faire (`ecran_session`).
+//! - `accio-pc essai-canal [<demande> [<paramètres JSON>] | ecouter <secondes>]` : client du canal
+//!   de l'interface, pour essayer le service sans interface.
+//! - `accio-pc essai-pare-feu installer|retirer|lister [--base <port>]` : règles du pare-feu pour
+//!   le moteur d'essai (droits d'administrateur pour installer et retirer).
 //!
 //! Le reste suit les étapes du document de conception (voir `AGENTS.md`).
 
 mod association;
 #[cfg(windows)]
+mod canal;
+#[cfg(windows)]
+mod coeur;
+mod diagnostic;
+#[cfg(windows)]
 mod dossiers;
+mod ecran_session;
 #[cfg(windows)]
 mod ecran_virtuel;
 mod materiel;
 mod moteur;
+#[cfg(windows)]
+mod pare_feu;
+mod ports;
 mod reseau;
 #[cfg(windows)]
 mod service;
@@ -41,7 +58,12 @@ const USAGE: &str = "Usage : accio-pc materiel [--json]
        accio-pc essai-reseau [--base <port>]
        accio-pc essai-moteur fermer-appli
        accio-pc essai-ecran installer <inf> | afficher <largeur> <hauteur> <hz> [--journal] | masquer | lister | disposition | retirer
-       accio-pc session-ecran debut [<largeur> <hauteur> <hz>] | fin";
+       accio-pc essai-ecran miroir <largeur> <hauteur> <hz> | choix <appareil> <mode>
+       accio-pc essai-canal [<demande> [<paramètres JSON>] | ecouter <secondes>]
+       accio-pc essai-pare-feu installer|retirer|lister [--base <port>]
+       accio-pc essai-ports [<base>]
+       accio-pc session-ecran debut [<largeur> <hauteur> <hz>] | fin
+       accio-pc ecran-etat";
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -70,7 +92,15 @@ fn main() -> ExitCode {
                 (Some(dossier), Some(Ok(base))) => {
                     Ok(Some(service::ReseauService { dossier, base }))
                 }
-                _ => Err("--reseau et --base vont ensemble (port valide)".to_owned()),
+                // Sans --base : la plage gardée, choisie au premier démarrage (`ports`)
+                (Some(dossier), None) => service::dossier_accio()
+                    .and_then(|d| ports::base(&d))
+                    .map(|(base, _)| Some(service::ReseauService { dossier, base })),
+                _ => Err("--base : port invalide, ou sans --reseau".to_owned()),
+            };
+            let canal = service::CanalService {
+                identifiants: valeur("--identifiants"),
+                essai: args.iter().any(|a| a == "--essai"),
             };
             match (
                 valeur("--nom"),
@@ -79,7 +109,7 @@ fn main() -> ExitCode {
                 reseau,
             ) {
                 (Some(nom), Some(moteur), Some(journal), Ok(reseau)) => resultat(
-                    service::executer(&nom.to_string_lossy(), &moteur, &journal, reseau),
+                    service::executer(&nom.to_string_lossy(), &moteur, &journal, reseau, canal),
                 ),
                 (_, _, _, Err(e)) => resultat(Err(e)),
                 _ => resultat(Err("paramètres du service incomplets".into())),
@@ -91,6 +121,27 @@ fn main() -> ExitCode {
             None => resultat(Err("numéro de processus attendu".into())),
         },
         Some("essai-reseau") => resultat(essai_reseau(&args[1..])),
+        Some("essai-ports") => {
+            // Ports pris d'une base (par défaut celle d'Accio PC), et première base libre
+            let base = args
+                .get(1)
+                .and_then(|b| b.parse::<u16>().ok())
+                .unwrap_or(ports::PORT_DEFAUT);
+            let pris = ports::pris(base);
+            println!(
+                "Base {base} : {}",
+                if pris.is_empty() {
+                    "tous les ports libres".to_owned()
+                } else {
+                    format!("pris : {}", pris.join(", "))
+                }
+            );
+            match ports::choisir() {
+                Some(b) => println!("Première base libre : {b}"),
+                None => println!("Aucune base libre"),
+            }
+            ExitCode::SUCCESS
+        }
         Some("essai-moteur") => resultat(essai_moteur(&args[1..])),
         #[cfg(windows)]
         Some("essai-service") => resultat(essai_service(args.get(1).map(String::as_str))),
@@ -98,6 +149,12 @@ fn main() -> ExitCode {
         Some("essai-ecran") => resultat(essai_ecran(&args[1..])),
         #[cfg(windows)]
         Some("session-ecran") => resultat(session_ecran(&args[1..])),
+        #[cfg(windows)]
+        Some("ecran-etat") => resultat(ecran_etat()),
+        #[cfg(windows)]
+        Some("essai-canal") => resultat(essai_canal(&args[1..])),
+        #[cfg(windows)]
+        Some("essai-pare-feu") => resultat(essai_pare_feu(&args[1..])),
         Some("--version" | "-V") => {
             println!("accio-pc {}", env!("CARGO_PKG_VERSION"));
             ExitCode::SUCCESS
@@ -161,7 +218,18 @@ fn essai_service(action: Option<&str>) -> Result<(), String> {
                 dossier: racine.join("reseau"),
                 base: essai.port,
             };
-            service::installer(NOM, "Accio PC (essai)", &moteur, &journal, Some(&reseau))?;
+            let canal = service::CanalService {
+                identifiants: Some(infos),
+                essai: true,
+            };
+            service::installer(
+                NOM,
+                "Accio PC (essai)",
+                &moteur,
+                &journal,
+                Some(&reseau),
+                &canal,
+            )?;
             println!(
                 "Service {NOM} installé et démarré. Journal : {}",
                 journal.display()
@@ -180,15 +248,15 @@ fn essai_service(action: Option<&str>) -> Result<(), String> {
 /// Réglages de l'écran virtuel : `ProgramData\Accio PC\EcranVirtuel`
 #[cfg(windows)]
 fn dossier_ecran() -> Result<PathBuf, String> {
-    std::env::var_os("ProgramData")
-        .map(|d| Path::new(&d).join("Accio PC").join("EcranVirtuel"))
-        .ok_or_else(|| "ProgramData absent".into())
+    ecran_session::dossier()
 }
 
 /// Début et fin de session, lancés par le moteur. Chaque résultat va aussi dans
-/// `<réglages de l'écran>\session.log` : le moteur ne garde pas la sortie de ses commandes.
+/// `<réglages de l'écran>\session.log` : le moteur ne garde pas la sortie de ses commandes. La
+/// session est écrite dans `session.json`, et le service prévenu.
 #[cfg(windows)]
 fn session_ecran(args: &[String]) -> Result<(), String> {
+    use ecran_session::Mode;
     let dossier = dossier_ecran()?;
     let nombre = |i: usize, variable: &str| -> Result<u32, String> {
         args.get(i)
@@ -205,13 +273,66 @@ fn session_ecran(args: &[String]) -> Result<(), String> {
                 nombre(2, "SUNSHINE_CLIENT_HEIGHT")?,
                 nombre(3, "SUNSHINE_CLIENT_FPS")?,
             );
-            ecran_virtuel::debut_session(&dossier, l, h, f)
+            let appareil = std::env::var("SUNSHINE_CLIENT_NAME")
+                .ok()
+                .filter(|n| !n.trim().is_empty());
+            let precedent = ecran_session::lire_etat_ecran(&dossier);
+            let mut etat = ecran_virtuel::relever(&precedent, false);
+            etat.materiel = precedent.materiel;
+            etat.carte = precedent.carte;
+            let choix = ecran_session::choix_de(&dossier, appareil.as_deref());
+            let (mode, raison) = etat.appliquer(choix);
+            let (mode, message) = match ecran_virtuel::debut_session(&dossier, l, h, f, mode) {
+                Ok(m) => (mode, m),
+                // Côte à côte ou même image refusés par Windows : écran du PC éteint plutôt
+                // qu'aucune session
+                Err(e) if matches!(mode, Mode::Cote | Mode::Meme) => {
+                    let m = ecran_virtuel::debut_session(&dossier, l, h, f, Mode::Eteint)?;
+                    (
+                        Mode::Eteint,
+                        format!("{m} ({} impossible : {e})", mode.texte()),
+                    )
+                }
+                Err(e) => return Err(e),
+            };
+            let mut session = ecran_session::lire_session(&dossier);
+            session.active = true;
+            session.definition = Some(format!("{l} × {h} à {f} Hz"));
+            session.mode = Some(mode);
+            if let Some(a) = &appareil {
+                session
+                    .connexions
+                    .insert(a.clone(), ecran_session::maintenant());
+            }
+            session.appareil = appareil.clone();
+            ecran_session::ecrire_session(&dossier, &session)?;
+            ecran_session::ecrire_etat_ecran(&dossier, &etat)?;
+            ecran_session::signaler();
+            Ok(format!(
+                "{} : mode {}{} ; {message}",
+                appareil.as_deref().unwrap_or("appareil inconnu"),
+                mode.texte(),
+                match (choix != mode, raison) {
+                    (true, Some(r)) => format!(" (choix {} impossible : {r})", choix.texte()),
+                    _ => String::new(),
+                }
+            ))
         })()
         .map(|m| format!("Début de session : {m}"))
         .map_err(|e| format!("Début de session impossible : {e}")),
-        Some("fin") => ecran_virtuel::fin_session()
-            .map(|m| format!("Fin de session : {m}"))
-            .map_err(|e| format!("Fin de session incomplète : {e}")),
+        Some("fin") => {
+            let r = ecran_virtuel::fin_session();
+            let mut session = ecran_session::lire_session(&dossier);
+            session.active = false;
+            session.appareil = None;
+            session.definition = None;
+            session.mode = None;
+            let ecrite = ecran_session::ecrire_session(&dossier, &session);
+            ecran_session::signaler();
+            r.and_then(|m| ecrite.map(|()| m))
+                .map(|m| format!("Fin de session : {m}"))
+                .map_err(|e| format!("Fin de session incomplète : {e}"))
+        }
         _ => return Err("session-ecran debut [<largeur> <hauteur> <hz>] | fin".into()),
     };
     let ligne = match &r {
@@ -233,6 +354,161 @@ fn session_ecran(args: &[String]) -> Result<(), String> {
     }
     let m = r?;
     println!("{m}");
+    Ok(())
+}
+
+/// Relève ce que l'écran sait faire (lancé par le service dans la session de la console)
+#[cfg(windows)]
+fn ecran_etat() -> Result<(), String> {
+    let dossier = dossier_ecran()?;
+    ecran_virtuel::preparer_dossier(&dossier)?;
+    let e = ecran_virtuel::relever(&ecran_session::lire_etat_ecran(&dossier), true);
+    ecran_session::ecrire_etat_ecran(&dossier, &e)?;
+    println!(
+        "Pilote : {} ; écrans du PC : {} ; définition : {} ; modes : {}{}",
+        if e.pilote { "installé" } else { "absent" },
+        e.ecrans_pc,
+        e.definition().as_deref().unwrap_or("inconnue"),
+        e.modes()
+            .iter()
+            .map(|(m, p)| format!("{} {p:?}", m.texte()))
+            .collect::<Vec<_>>()
+            .join(", "),
+        e.erreur
+            .as_deref()
+            .map(|x| format!(" ; relevé incomplet : {x}"))
+            .unwrap_or_default()
+    );
+    Ok(())
+}
+
+/// Client d'essai du canal de l'interface
+#[cfg(windows)]
+fn essai_canal(args: &[String]) -> Result<(), String> {
+    use serde_json::{Value, json};
+    let client = canal::Client::connecter(Duration::from_secs(5))?;
+    let afficher = |m: &Value| {
+        let mut m = m.clone();
+        // Le QR code est long : sa taille seulement
+        if let Some(qr) = m.pointer_mut("/donnees/qr_svg")
+            && let Some(t) = qr.as_str()
+        {
+            *qr = json!(format!("<svg… {} octets>", t.len()));
+        }
+        println!("{m}");
+    };
+    let bonjour = client
+        .recevoir(Duration::from_secs(5))?
+        .ok_or("aucun bonjour du service en 5 s")?;
+    afficher(&bonjour);
+    let attendre_reponse = |id: u64| -> Result<Value, String> {
+        let fin = Instant::now() + Duration::from_secs(60);
+        while Instant::now() < fin {
+            if let Some(m) = client.recevoir(Duration::from_millis(500))? {
+                if m["id"] == json!(id) {
+                    return Ok(m);
+                }
+                afficher(&m);
+            }
+        }
+        Err(format!("aucune réponse à la demande {id} en 60 s"))
+    };
+    match args.first().map(String::as_str) {
+        Some("ecouter") => {
+            let secondes = args
+                .get(1)
+                .and_then(|s| s.parse::<u64>().ok())
+                .unwrap_or(30);
+            client.envoyer(&json!({"id": 1, "demande": "abonner"}))?;
+            afficher(&attendre_reponse(1)?);
+            let fin = Instant::now() + Duration::from_secs(secondes);
+            while Instant::now() < fin {
+                if let Some(m) = client.recevoir(Duration::from_millis(500))? {
+                    afficher(&m);
+                }
+            }
+            Ok(())
+        }
+        Some(demande) => {
+            let mut d = json!({"id": 1, "demande": demande});
+            if let Some(p) = args.get(1) {
+                d["parametres"] =
+                    serde_json::from_str(p).map_err(|e| format!("paramètres JSON : {e}"))?;
+            }
+            client.envoyer(&d)?;
+            let r = attendre_reponse(1)?;
+            afficher(&r);
+            if r["ok"] == json!(true) {
+                Ok(())
+            } else {
+                Err(format!("refusé : {}", r["erreur"]))
+            }
+        }
+        None => {
+            use std::io::BufRead as _;
+            println!("Demandes : <demande> [<paramètres JSON>], une par ligne ; « quitter »");
+            let mut id = 0u64;
+            for ligne in std::io::stdin().lock().lines() {
+                let ligne = ligne.map_err(|e| e.to_string())?;
+                let ligne = ligne.trim();
+                if ligne == "quitter" {
+                    break;
+                }
+                if ligne.is_empty() {
+                    while let Some(m) = client.recevoir(Duration::from_millis(100))? {
+                        afficher(&m);
+                    }
+                    continue;
+                }
+                id += 1;
+                let (demande, parametres) = ligne.split_once(' ').unwrap_or((ligne, ""));
+                let mut d = json!({"id": id, "demande": demande});
+                if !parametres.trim().is_empty() {
+                    match serde_json::from_str::<Value>(parametres) {
+                        Ok(p) => d["parametres"] = p,
+                        Err(e) => {
+                            eprintln!("Paramètres JSON : {e}");
+                            continue;
+                        }
+                    }
+                }
+                client.envoyer(&d)?;
+                afficher(&attendre_reponse(id)?);
+            }
+            Ok(())
+        }
+    }
+}
+
+/// Règles du pare-feu pour le moteur d'essai (`outils/moteur-essai.ps1`)
+#[cfg(windows)]
+fn essai_pare_feu(args: &[String]) -> Result<(), String> {
+    let base = match args.iter().position(|a| a == "--base") {
+        Some(i) => args
+            .get(i + 1)
+            .and_then(|v| v.parse::<u16>().ok())
+            .ok_or("port de base attendu après --base")?,
+        None => 51989,
+    };
+    let p = pare_feu::Programmes {
+        moteur: dossier_dev()?.join("moteur").join("sunshine.exe"),
+        compagnon: std::env::current_exe().map_err(|e| e.to_string())?,
+        pont: reseau::chemin_exe()?,
+        base,
+    };
+    match args.first().map(String::as_str) {
+        Some("installer") => {
+            let (posees, retirees) = pare_feu::installer(&p)?;
+            println!("Règles posées : {posees} (retirées avant : {retirees})");
+        }
+        Some("retirer") => println!("Règles retirées : {}", pare_feu::retirer()?),
+        Some("lister") => {
+            for l in pare_feu::decrire(&[&p.moteur, &p.compagnon, &p.pont])? {
+                println!("{l}");
+            }
+        }
+        _ => return Err("essai-pare-feu installer|retirer|lister [--base <port>]".into()),
+    }
     Ok(())
 }
 
@@ -290,6 +566,31 @@ fn essai_ecran(args: &[String]) -> Result<(), String> {
             println!("Écran virtuel masqué ({n} périphérique désactivé)");
             Ok(())
         }
+        Some("miroir") => {
+            let nom =
+                ecran_virtuel::afficher(&dossier, nombre(1)?, nombre(2)?, nombre(3)?, false)?;
+            println!("Écran virtuel affiché : {nom}");
+            let systeme = nom.split(',').next().unwrap_or_default();
+            for ligne in ecran_virtuel::essayer_miroir(systeme) {
+                println!("{ligne}");
+            }
+            Ok(())
+        }
+        Some("choix") => {
+            let appareil = args.get(1).ok_or("nom de l'appareil attendu")?;
+            let mode = args
+                .get(2)
+                .and_then(|m| ecran_session::Mode::depuis(m))
+                .ok_or("mode attendu : eteint, cote, meme ou telquel")?;
+            let (applique, raison) = ecran_session::choisir(&dossier, appareil, mode)?;
+            println!(
+                "Choix de « {appareil} » : {} ; mode appliqué : {}{}",
+                mode.texte(),
+                applique.texte(),
+                raison.map(|r| format!(" ({r})")).unwrap_or_default()
+            );
+            Ok(())
+        }
         Some("retirer") => {
             let n = ecran_virtuel::retirer()?;
             ecran_virtuel::nettoyer(&dossier)?;
@@ -297,7 +598,7 @@ fn essai_ecran(args: &[String]) -> Result<(), String> {
             Ok(())
         }
         _ => Err(
-            "essai-ecran installer <inf> | afficher <largeur> <hauteur> <hz> | masquer | retirer"
+            "essai-ecran installer <inf> | afficher <largeur> <hauteur> <hz> | masquer | miroir <largeur> <hauteur> <hz> | choix <appareil> <mode> | retirer"
                 .into(),
         ),
     }

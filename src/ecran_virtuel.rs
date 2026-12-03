@@ -13,6 +13,8 @@
 //!   l'appareil (Windows garde sinon la définition qu'il avait retenue pour cet écran). Imposer le
 //!   mode se fait dans la session ouverte : le moteur lance ces commandes dans la session, comme
 //!   ses commandes de préparation, et non le service en session 0.
+//! - Modes de l'écran du PC pendant une session (Éteint, Côte à côte, Tel quel) : voir
+//!   `debut_session` et `ecran_session`.
 
 use std::fmt::Write as _;
 use std::path::Path;
@@ -31,14 +33,19 @@ use windows::Win32::Devices::DeviceAndDriverInstallation::{
 use windows::Win32::Devices::Display::{
     DISPLAYCONFIG_DEVICE_INFO_GET_SOURCE_NAME, DISPLAYCONFIG_MODE_INFO,
     DISPLAYCONFIG_MODE_INFO_TYPE_SOURCE, DISPLAYCONFIG_PATH_INFO, DISPLAYCONFIG_SOURCE_DEVICE_NAME,
-    DisplayConfigGetDeviceInfo, GetDisplayConfigBufferSizes, QDC_ONLY_ACTIVE_PATHS,
-    QueryDisplayConfig, SDC_ALLOW_CHANGES, SDC_APPLY, SDC_SAVE_TO_DATABASE, SDC_TOPOLOGY_EXTEND,
-    SDC_USE_SUPPLIED_DISPLAY_CONFIG, SetDisplayConfig,
+    DisplayConfigGetDeviceInfo, GetDisplayConfigBufferSizes, QDC_ALL_PATHS, QDC_ONLY_ACTIVE_PATHS,
+    QueryDisplayConfig, SDC_ALLOW_CHANGES, SDC_APPLY, SDC_SAVE_TO_DATABASE, SDC_TOPOLOGY_CLONE,
+    SDC_TOPOLOGY_EXTEND, SDC_USE_SUPPLIED_DISPLAY_CONFIG, SDC_VALIDATE, SetDisplayConfig,
 };
+
+use crate::ecran_session::{EtatEcran, Mode};
 use windows::Win32::Foundation::{
     CloseHandle, ERROR_FILE_NOT_FOUND, ERROR_INSUFFICIENT_BUFFER, GENERIC_READ, GENERIC_WRITE,
     POINTL, WIN32_ERROR,
 };
+
+/// Retrait refusé par un programme (CR_REMOVE_VETOED)
+const RETRAIT_REFUSE: u32 = 0x17;
 
 /// Index de mode absent dans un chemin d'affichage (DISPLAYCONFIG_PATH_MODE_IDX_INVALID)
 const MODE_ABSENT: u32 = 0xFFFF_FFFF;
@@ -78,10 +85,7 @@ const DROITS_REGLAGES: &str = "O:BAD:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;0x
 /// Dossier des réglages (et son parent `Accio PC`, voir `dossiers`) et sa déclaration dans le
 /// registre
 pub fn preparer(dossier: &Path) -> Result<(), String> {
-    if let Some(parent) = dossier.parent() {
-        crate::dossiers::proteger(parent, crate::dossiers::SYSTEME)?;
-    }
-    crate::dossiers::proteger(dossier, DROITS_REGLAGES)?;
+    preparer_dossier(dossier)?;
     let mut cle = HKEY::default();
     // SAFETY: chemin constant ; clé fermée ci-dessous.
     let ouverte = unsafe {
@@ -117,6 +121,14 @@ pub fn preparer(dossier: &Path) -> Result<(), String> {
     Ok(())
 }
 
+/// Dossier des réglages (et son parent `Accio PC`), protégés (voir `dossiers`)
+pub fn preparer_dossier(dossier: &Path) -> Result<(), String> {
+    if let Some(parent) = dossier.parent() {
+        crate::dossiers::proteger(parent, crate::dossiers::SYSTEME)?;
+    }
+    crate::dossiers::proteger(dossier, DROITS_REGLAGES)
+}
+
 /// Retire la déclaration du registre et le dossier des réglages
 pub fn nettoyer(dossier: &Path) -> Result<(), String> {
     // SAFETY: chemin constant.
@@ -146,13 +158,22 @@ pub fn nettoyer(dossier: &Path) -> Result<(), String> {
 pub fn activer(actif: bool) -> Result<usize, String> {
     let noeuds = noeuds()?;
     for &noeud in &noeuds {
-        // SAFETY: nœud de périphérique valide, lu à l'instant.
-        let r = unsafe {
-            if actif {
-                CM_Enable_DevNode(noeud, 0)
-            } else {
-                CM_Disable_DevNode(noeud, CM_DISABLE_UI_NOT_OK)
+        let debut = Instant::now();
+        let r = loop {
+            // SAFETY: nœud de périphérique valide, lu à l'instant.
+            let r = unsafe {
+                if actif {
+                    CM_Enable_DevNode(noeud, 0)
+                } else {
+                    CM_Disable_DevNode(noeud, CM_DISABLE_UI_NOT_OK)
+                }
+            };
+            // Retrait refusé par un programme qui tient encore l'écran (le moteur qui reprend
+            // sa capture à la fin d'une session, constaté le 2026-12-03) : il le lâche vite
+            if actif || r.0 != RETRAIT_REFUSE || debut.elapsed() > Duration::from_secs(5) {
+                break r;
             }
+            std::thread::sleep(Duration::from_millis(250));
         };
         if r != CR_SUCCESS {
             let action = if actif {
@@ -189,15 +210,25 @@ fn afficher_nom(
     journal: bool,
 ) -> Result<String, String> {
     ecrire_reglages(dossier, 1, largeur, hauteur, frequence, journal)?;
+    let miroir_avant = miroir_actif();
     if ecran_branche().is_some() {
         commande("RELOAD_DRIVER")?;
     } else if activer(true)? == 0 {
         return Err("pilote d'écran virtuel non installé".into());
     }
     let debut = Instant::now();
+    let mut etendu = false;
     let nom = loop {
         if let Some(nom) = ecran_branche() {
             break nom;
+        }
+        // Windows a repris une disposition « même image » enregistrée (session Même image
+        // précédente) : l'écran virtuel n'a pas de bureau à lui tant qu'il n'est pas étendu
+        // (constaté le 2026-12-03 : « n'est pas apparu en 5 s »)
+        if !etendu && !miroir_avant && miroir_actif() {
+            // SAFETY: drapeaux seuls, sans tableau.
+            let _ = unsafe { SetDisplayConfig(None, None, SDC_APPLY | SDC_TOPOLOGY_EXTEND) };
+            etendu = true;
         }
         if debut.elapsed() > Duration::from_secs(5) {
             return Err("l'écran virtuel n'est pas apparu en 5 s".into());
@@ -262,35 +293,578 @@ fn verifier_mode(nom: &str, largeur: u32, hauteur: u32, frequence: u32) -> Resul
     Ok(())
 }
 
-// --- Session : écran du PC éteint pendant la session (mode par défaut, conception 3.4) ---
+// --- Session : l'écran du PC selon le mode choisi (conception 3.4, `ecran_session`) ---
 
-/// Début de session : écran virtuel affiché au mode de l'appareil, **seul allumé** et principal.
+/// Début de session, selon le mode (déjà ramené à un mode possible, voir
+/// `EtatEcran::appliquer`) :
+/// - Éteint : écran virtuel au mode de l'appareil, **seul allumé** et principal ;
+/// - Côte à côte : écran virtuel principal au mode de l'appareil, écrans du PC allumés à sa droite,
+///   à leur définition ;
+/// - Même image : « dupliquer » de Windows, bureau à la définition de l'appareil, recopié sur les
+///   écrans du PC (bandes noires si leur format diffère) ;
+/// - Tel quel : aucun écran virtuel.
 ///
 /// La disposition est enregistrée dans Windows (`SDC_SAVE_TO_DATABASE`) pour l'ensemble « écrans
 /// du PC + écran virtuel » : sans cela, Windows rallumait l'écran du PC 1 à 5 s plus tard (constaté
 /// avec vdisplay, d'où le gardien du profil téléphone). À la session suivante, Windows la reprend
-/// dès que l'écran virtuel apparaît. Une ancienne définition enregistrée ne peut pas revenir :
-/// l'écran virtuel n'expose que le mode de l'appareil. La disposition des écrans du PC seuls,
-/// elle, n'est pas touchée : Windows la reprend quand l'écran virtuel disparaît.
+/// dès que l'écran virtuel apparaît, puis le mode de cette session impose la sienne. Une ancienne
+/// définition enregistrée ne peut pas revenir : l'écran virtuel n'expose que le mode de
+/// l'appareil. La disposition des écrans du PC seuls, elle, n'est jamais touchée : Windows la
+/// reprend quand l'écran virtuel disparaît.
 pub fn debut_session(
     dossier: &Path,
     largeur: u32,
     hauteur: u32,
     frequence: u32,
+    mode: Mode,
 ) -> Result<String, String> {
-    let nom = afficher_nom(dossier, largeur, hauteur, frequence, false)?;
-    let eteints = garder_seul(&nom)?;
-    verifier_mode(&nom, largeur, hauteur, frequence)?;
-    let d = disposition_active()?;
-    if d.chemins.len() != 1 {
+    match mode {
+        Mode::Telquel => {
+            // Un écran virtuel resté d'une session interrompue serait capturé à la place
+            let retires = if virtuel_actif()? { activer(false)? } else { 0 };
+            Ok(format!(
+                "écran du PC tel quel, sans écran virtuel{}",
+                if retires > 0 {
+                    " (écran virtuel d'avant retiré)"
+                } else {
+                    ""
+                }
+            ))
+        }
+        Mode::Eteint => {
+            let nom = afficher_nom(dossier, largeur, hauteur, frequence, false)?;
+            let eteints = garder_seul(&nom)?;
+            verifier_mode(&nom, largeur, hauteur, frequence)?;
+            let d = disposition_active()?;
+            if d.chemins.len() != 1 {
+                return Err(format!(
+                    "{} écrans encore allumés au lieu du seul écran virtuel",
+                    d.chemins.len()
+                ));
+            }
+            Ok(format!(
+                "{nom}, {largeur} × {hauteur} à {frequence} Hz, seul écran allumé ({eteints} écran(s) du PC éteint(s))"
+            ))
+        }
+        Mode::Cote => {
+            let nom = afficher_nom(dossier, largeur, hauteur, frequence, false)?;
+            let a_cote = cote_a_cote(&nom)?;
+            verifier_mode(&nom, largeur, hauteur, frequence)?;
+            Ok(format!(
+                "{nom}, {largeur} × {hauteur} à {frequence} Hz, principal, {a_cote} écran(s) du PC à côté"
+            ))
+        }
+        Mode::Meme => {
+            let nom = afficher_nom(dossier, largeur, hauteur, frequence, false)?;
+            miroir(&nom, largeur, hauteur)
+        }
+    }
+}
+
+/// Vrai si deux écrans allumés au moins partagent une source (miroir)
+fn miroir_actif() -> bool {
+    disposition_active().is_ok_and(|d| d.chemins.len() > sources(&d).len())
+}
+
+/// Sources distinctes des écrans allumés (un miroir n'en a qu'une)
+fn sources(d: &Disposition) -> Vec<(i32, u32, u32)> {
+    let mut v: Vec<(i32, u32, u32)> = d
+        .chemins
+        .iter()
+        .map(|c| {
+            (
+                c.sourceInfo.adapterId.HighPart,
+                c.sourceInfo.adapterId.LowPart,
+                c.sourceInfo.id,
+            )
+        })
+        .collect();
+    v.sort_unstable();
+    v.dedup();
+    v
+}
+
+/// Même image : topologie « dupliquer » de Windows (comme Windows + P), le bureau à la
+/// définition de l'appareil ; disposition enregistrée.
+///
+/// Essai du 2026-12-03 : Windows recopie l'écran virtuel (IddCx) sur l'écran d'une carte NVIDIA
+/// par cette topologie ; une source commune demandée chemin par chemin est refusée (« paramètre
+/// incorrect »). La source du miroir est alors celle de l'écran du PC.
+fn miroir(nom: &str, largeur: u32, hauteur: u32) -> Result<String, String> {
+    use windows::Win32::Devices::Display::DISPLAYCONFIG_SCALING_ASPECTRATIOCENTEREDMAX;
+    let erreur = |quoi: &str, r: i32| {
+        format!(
+            "{quoi} : {}",
+            windows::core::Error::from_hresult(WIN32_ERROR(r as u32).to_hresult())
+        )
+    };
+    // SAFETY: drapeaux seuls, sans tableau.
+    let r = unsafe { SetDisplayConfig(None, None, SDC_APPLY | SDC_TOPOLOGY_CLONE) };
+    if r != 0 {
+        return Err(erreur("« dupliquer » refusé par Windows", r));
+    }
+    let debut = Instant::now();
+    let d = loop {
+        let d = disposition_active()?;
+        if d.chemins.len() >= 2 && sources(&d).len() == 1 {
+            break d;
+        }
+        if debut.elapsed() > Duration::from_secs(3) {
+            return Err(format!(
+                "pas de même image après « dupliquer » ({} écran(s) allumé(s), {} source(s))",
+                d.chemins.len(),
+                sources(&d).len()
+            ));
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    };
+    let source = source_de(&d, &d.chemins[0]).ok_or("mode du miroir introuvable")?;
+    let mut chemins = d.chemins.clone();
+    let mut modes = d.modes.clone();
+    if (source.width, source.height) != (largeur, hauteur) {
+        // Windows a pris une définition commune : celle de l'appareil est imposée, les écrans
+        // du PC la mettent à l'échelle sans la déformer
+        // SAFETY: index simple (sans QDC_VIRTUAL_MODE_AWARE).
+        let i = (unsafe { d.chemins[0].sourceInfo.Anonymous.modeInfoIdx }) as usize;
+        modes[i].Anonymous.sourceMode.width = largeur;
+        modes[i].Anonymous.sourceMode.height = hauteur;
+        for c in &mut chemins {
+            c.targetInfo.scaling = DISPLAYCONFIG_SCALING_ASPECTRATIOCENTEREDMAX;
+            c.targetInfo.Anonymous.modeInfoIdx = MODE_ABSENT;
+        }
+    }
+    // SAFETY: chemins et modes relus à l'instant, cohérents entre eux.
+    let r = unsafe {
+        SetDisplayConfig(
+            Some(&chemins),
+            Some(&modes),
+            SDC_APPLY | SDC_USE_SUPPLIED_DISPLAY_CONFIG | SDC_ALLOW_CHANGES | SDC_SAVE_TO_DATABASE,
+        )
+    };
+    if r != 0 {
+        return Err(erreur(
+            &format!("même image en {largeur} × {hauteur} refusée par Windows"),
+            r,
+        ));
+    }
+    let apres = disposition_active()?;
+    let s = apres
+        .chemins
+        .first()
+        .and_then(|c| source_de(&apres, c))
+        .ok_or("mode du miroir introuvable")?;
+    if sources(&apres).len() != 1 || (s.width, s.height) != (largeur, hauteur) {
         return Err(format!(
-            "{} écrans encore allumés au lieu du seul écran virtuel",
-            d.chemins.len()
+            "même image incomplète : {} source(s), {} × {}",
+            sources(&apres).len(),
+            s.width,
+            s.height
         ));
     }
     Ok(format!(
-        "{nom}, {largeur} × {hauteur} à {frequence} Hz, seul écran allumé ({eteints} écran(s) du PC éteint(s))"
+        "{nom} et {} écran(s) du PC, même image en {largeur} × {hauteur}",
+        apres.chemins.len() - 1
     ))
+}
+
+/// Chemin d'affichage actif (DISPLAYCONFIG_PATH_ACTIVE)
+const CHEMIN_ACTIF: u32 = 0x1;
+
+/// Écran virtuel `nom` principal en (0, 0), écrans du PC allumés à sa droite, alignés en haut, à
+/// leur définition et dans leur disposition entre eux ; disposition enregistrée. Rend le nombre
+/// d'écrans du PC allumés.
+fn cote_a_cote(nom: &str) -> Result<usize, String> {
+    let autres = |d: &Disposition| {
+        d.chemins
+            .iter()
+            .filter(|c| nom_source(c).as_deref() != Some(nom))
+            .count()
+    };
+    if autres(&disposition_active()?) == 0 {
+        // Windows a repris la disposition « écran virtuel seul » d'une session Éteint : écrans
+        // du PC rallumés en mode étendu, puis placés
+        // SAFETY: drapeaux seuls, sans tableau.
+        let r = unsafe { SetDisplayConfig(None, None, SDC_APPLY | SDC_TOPOLOGY_EXTEND) };
+        if r != 0 {
+            return Err(format!(
+                "écrans du PC impossibles à rallumer : {}",
+                windows::core::Error::from_hresult(WIN32_ERROR(r as u32).to_hresult())
+            ));
+        }
+        let debut = Instant::now();
+        while autres(&disposition_active()?) == 0 {
+            if debut.elapsed() > Duration::from_secs(3) {
+                return Err("aucun écran du PC rallumé en 3 s".into());
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
+    }
+    let d = disposition_active()?;
+    let index_source = |c: &DISPLAYCONFIG_PATH_INFO| {
+        // SAFETY: index simple (sans QDC_VIRTUAL_MODE_AWARE).
+        (unsafe { c.sourceInfo.Anonymous.modeInfoIdx }) as usize
+    };
+    let virtuel = d
+        .chemins
+        .iter()
+        .find(|c| nom_source(c).as_deref() == Some(nom))
+        .copied()
+        .ok_or_else(|| format!("{nom} absent des écrans allumés"))?;
+    let i_virtuel = index_source(&virtuel);
+    let source = |i: usize| {
+        d.modes
+            .get(i)
+            .filter(|m| m.infoType == DISPLAYCONFIG_MODE_INFO_TYPE_SOURCE)
+            // SAFETY: mode de type source, vérifié par le filtre.
+            .map(|m| unsafe { m.Anonymous.sourceMode })
+    };
+    let largeur_virtuel = source(i_virtuel)
+        .ok_or_else(|| format!("mode de {nom} introuvable"))?
+        .width as i32;
+    // Sources des écrans du PC (deux écrans en miroir partagent la leur : une seule fois)
+    let mut sources_pc: Vec<usize> = d
+        .chemins
+        .iter()
+        .map(index_source)
+        .filter(|&i| i != i_virtuel)
+        .collect();
+    sources_pc.sort_unstable();
+    sources_pc.dedup();
+    let positions: Vec<POINTL> = sources_pc
+        .iter()
+        .filter_map(|&i| source(i).map(|s| s.position))
+        .collect();
+    let (min_x, min_y) = (
+        positions.iter().map(|p| p.x).min().unwrap_or(0),
+        positions.iter().map(|p| p.y).min().unwrap_or(0),
+    );
+    let mut modes = d.modes.clone();
+    for &i in &sources_pc {
+        if let Some(s) = source(i) {
+            // Mode de type source (filtré par `source`) : écriture dans le bon champ de l'union
+            modes[i].Anonymous.sourceMode.position = POINTL {
+                x: largeur_virtuel + s.position.x - min_x,
+                y: s.position.y - min_y,
+            };
+        }
+    }
+    modes[i_virtuel].Anonymous.sourceMode.position = POINTL { x: 0, y: 0 };
+    // SAFETY: chemins et modes actifs relus à l'instant, cohérents entre eux.
+    let r = unsafe {
+        SetDisplayConfig(
+            Some(&d.chemins),
+            Some(&modes),
+            SDC_APPLY | SDC_USE_SUPPLIED_DISPLAY_CONFIG | SDC_ALLOW_CHANGES | SDC_SAVE_TO_DATABASE,
+        )
+    };
+    if r != 0 {
+        return Err(format!(
+            "disposition côte à côte refusée par Windows : {}",
+            windows::core::Error::from_hresult(WIN32_ERROR(r as u32).to_hresult())
+        ));
+    }
+    let apres = disposition_active()?;
+    let principal = apres
+        .chemins
+        .iter()
+        .find(|c| nom_source(c).as_deref() == Some(nom))
+        .and_then(|c| source_de(&apres, c))
+        .is_some_and(|s| s.position.x == 0 && s.position.y == 0);
+    if !principal {
+        return Err(format!(
+            "{nom} n'est pas l'écran principal après la mise en place"
+        ));
+    }
+    Ok(autres(&apres))
+}
+
+/// Mode source d'un chemin de la disposition
+fn source_de(
+    d: &Disposition,
+    c: &DISPLAYCONFIG_PATH_INFO,
+) -> Option<windows::Win32::Devices::Display::DISPLAYCONFIG_SOURCE_MODE> {
+    // SAFETY: index simple (sans QDC_VIRTUAL_MODE_AWARE).
+    let i = unsafe { c.sourceInfo.Anonymous.modeInfoIdx } as usize;
+    d.modes
+        .get(i)
+        .filter(|m| m.infoType == DISPLAYCONFIG_MODE_INFO_TYPE_SOURCE)
+        // SAFETY: mode de type source, vérifié par le filtre.
+        .map(|m| unsafe { m.Anonymous.sourceMode })
+}
+
+/// Essai du miroir (« Même image ») avec l'écran virtuel `nom` affiché : trois façons de le
+/// demander à Windows, chacune notée (code et disposition obtenue). Les écrans reviennent en
+/// mode étendu à la fin. Développement seulement (`essai-ecran miroir`).
+pub fn essayer_miroir(nom: &str) -> Vec<String> {
+    let mut notes = Vec::new();
+    let decrire = || decrire_disposition().map_or_else(|e| e, |l| l.join(" | "));
+    let code = |r: i32| {
+        if r == 0 {
+            "accepté".to_owned()
+        } else {
+            format!(
+                "refusé ({})",
+                windows::core::Error::from_hresult(WIN32_ERROR(r as u32).to_hresult())
+            )
+        }
+    };
+    // SAFETY: drapeaux seuls, sans tableau.
+    let r = unsafe { SetDisplayConfig(None, None, SDC_APPLY | SDC_TOPOLOGY_EXTEND) };
+    std::thread::sleep(Duration::from_millis(1500));
+    notes.push(format!("Étendre : {} ; {}", code(r), decrire()));
+
+    // 1. Topologie « dupliquer » de Windows (comme Windows + P)
+    // SAFETY: drapeaux seuls, sans tableau.
+    let r = unsafe { SetDisplayConfig(None, None, SDC_APPLY | SDC_TOPOLOGY_CLONE) };
+    std::thread::sleep(Duration::from_millis(1500));
+    notes.push(format!(
+        "Dupliquer (Windows + P) : {} ; {}",
+        code(r),
+        decrire()
+    ));
+    // SAFETY: idem.
+    let _ = unsafe { SetDisplayConfig(None, None, SDC_APPLY | SDC_TOPOLOGY_EXTEND) };
+    std::thread::sleep(Duration::from_millis(1500));
+
+    // 2 et 3. Une source pour deux cibles, demandée explicitement (validation seule)
+    match disposition_active() {
+        Ok(d) => {
+            let virtuel = d
+                .chemins
+                .iter()
+                .find(|c| nom_source(c).as_deref() == Some(nom))
+                .copied();
+            let pc = d
+                .chemins
+                .iter()
+                .find(|c| nom_source(c).as_deref() != Some(nom))
+                .copied();
+            match (virtuel, pc) {
+                (Some(v), Some(p)) => {
+                    for (etiquette, source, cible, autre) in [
+                        ("écran du PC sur la source de l'écran virtuel", v, p, v),
+                        ("écran virtuel sur la source de l'écran du PC", p, v, p),
+                    ] {
+                        let mut copie = cible;
+                        copie.sourceInfo = source.sourceInfo;
+                        copie.targetInfo.Anonymous.modeInfoIdx = MODE_ABSENT;
+                        let chemins = [autre, copie];
+                        // SAFETY: chemins et modes relus à l'instant ; validation sans effet.
+                        let r = unsafe {
+                            SetDisplayConfig(
+                                Some(&chemins),
+                                Some(&d.modes),
+                                SDC_VALIDATE | SDC_USE_SUPPLIED_DISPLAY_CONFIG | SDC_ALLOW_CHANGES,
+                            )
+                        };
+                        notes.push(format!("Miroir, {etiquette} : {}", code(r)));
+                        if r == 0 {
+                            // SAFETY: même configuration, appliquée cette fois.
+                            let r = unsafe {
+                                SetDisplayConfig(
+                                    Some(&chemins),
+                                    Some(&d.modes),
+                                    SDC_APPLY | SDC_USE_SUPPLIED_DISPLAY_CONFIG | SDC_ALLOW_CHANGES,
+                                )
+                            };
+                            std::thread::sleep(Duration::from_millis(1500));
+                            notes.push(format!("  appliqué : {} ; {}", code(r), decrire()));
+                            // SAFETY: drapeaux seuls, sans tableau.
+                            let _ = unsafe {
+                                SetDisplayConfig(None, None, SDC_APPLY | SDC_TOPOLOGY_EXTEND)
+                            };
+                            std::thread::sleep(Duration::from_millis(1500));
+                        }
+                    }
+                }
+                _ => notes.push(format!(
+                    "Miroir explicite non essayé : écran virtuel ou écran du PC éteint ({})",
+                    decrire()
+                )),
+            }
+        }
+        Err(e) => notes.push(format!("Disposition illisible : {e}")),
+    }
+    notes.push(format!("Fin (étendre) : {}", decrire()));
+    notes
+}
+
+/// Relève ce que l'écran du PC sait faire, dans la session de la console. `precedent` garde la
+/// définition connue quand l'écran du PC est éteint (session Éteint en cours). `complet` : avec
+/// le matériel et la disposition (diagnostic), plus lent (DirectX).
+pub fn relever(precedent: &EtatEcran, complet: bool) -> EtatEcran {
+    let mut e = EtatEcran {
+        releve: crate::ecran_session::maintenant(),
+        ..Default::default()
+    };
+    bureau_de_saisie();
+    let mut erreurs = Vec::new();
+    match noeuds() {
+        Ok(n) => e.pilote = !n.is_empty(),
+        Err(err) => erreurs.push(format!("pilote : {err}")),
+    }
+    match ecrans_du_pc() {
+        Ok((n, definition)) => {
+            e.ecrans_pc = n;
+            let (l, h) = definition
+                .or_else(|| {
+                    (precedent.largeur > 0).then_some((precedent.largeur, precedent.hauteur))
+                })
+                .unwrap_or((0, 0));
+            (e.largeur, e.hauteur) = (l, h);
+        }
+        Err(err) => {
+            erreurs.push(format!("écrans : {err}"));
+            (e.ecrans_pc, e.largeur, e.hauteur) =
+                (precedent.ecrans_pc, precedent.largeur, precedent.hauteur);
+        }
+    }
+    if complet {
+        match crate::materiel::detecter() {
+            Ok(m) => {
+                e.carte = m.carte_encodeur().map(|c| c.nom.clone());
+                e.materiel.extend(m.to_string().lines().map(str::to_owned));
+                e.materiel.push(format!(
+                    "Carte de l'encodeur et de l'écran virtuel : {}",
+                    e.carte.as_deref().unwrap_or("aucune (encodage logiciel)")
+                ));
+            }
+            Err(err) => erreurs.push(format!("matériel : {err}")),
+        }
+        if let Ok(lignes) = decrire_disposition() {
+            e.materiel
+                .extend(lignes.into_iter().map(|l| format!("Allumé : {l}")));
+        }
+    }
+    if !erreurs.is_empty() {
+        e.erreur = Some(erreurs.join(" ; "));
+    }
+    e
+}
+
+/// Le fil courant passe sur le bureau de saisie (écran de verrouillage compris) : la
+/// disposition des écrans n'est lisible que depuis lui. Sans effet si c'est impossible.
+fn bureau_de_saisie() {
+    use windows::Win32::System::StationsAndDesktops::{
+        DESKTOP_ACCESS_FLAGS, DESKTOP_CONTROL_FLAGS, OpenInputDesktop, SetThreadDesktop,
+    };
+    // SAFETY: le bureau ouvert reste attaché au fil (non fermé) jusqu'à la fin du processus.
+    unsafe {
+        if let Ok(bureau) = OpenInputDesktop(
+            DESKTOP_CONTROL_FLAGS(0),
+            false,
+            DESKTOP_ACCESS_FLAGS(0x1000_0000), // GENERIC_ALL
+        ) {
+            let _ = SetThreadDesktop(bureau);
+        }
+    }
+}
+
+/// Écrans du PC branchés (cibles disponibles d'une vraie carte graphique, hors écrans virtuels
+/// de tout logiciel) et définition du principal d'entre eux s'il est allumé, sinon sa
+/// définition native
+fn ecrans_du_pc() -> Result<(u32, Option<(u32, u32)>), String> {
+    let (mut nc, mut nm) = (0u32, 0u32);
+    // SAFETY: sorties dans des variables locales.
+    let r = unsafe { GetDisplayConfigBufferSizes(QDC_ALL_PATHS, &mut nc, &mut nm) };
+    if r.is_err() {
+        return Err(format!(
+            "écrans : {}",
+            windows::core::Error::from_hresult(r.to_hresult())
+        ));
+    }
+    let mut chemins = vec![DISPLAYCONFIG_PATH_INFO::default(); nc as usize];
+    let mut modes = vec![DISPLAYCONFIG_MODE_INFO::default(); nm as usize];
+    // SAFETY: tableaux aux tailles annoncées.
+    let r = unsafe {
+        QueryDisplayConfig(
+            QDC_ALL_PATHS,
+            &mut nc,
+            chemins.as_mut_ptr(),
+            &mut nm,
+            modes.as_mut_ptr(),
+            None,
+        )
+    };
+    if r.is_err() {
+        return Err(format!(
+            "écrans : {}",
+            windows::core::Error::from_hresult(r.to_hresult())
+        ));
+    }
+    chemins.truncate(nc as usize);
+    modes.truncate(nm as usize);
+    let d = Disposition { chemins, modes };
+    let mut vues: Vec<(i32, u32, u32)> = Vec::new();
+    let mut definition: Option<(u32, u32, bool)> = None;
+    let mut native: Option<(u32, u32)> = None;
+    for c in &d.chemins {
+        let t = c.targetInfo;
+        if !t.targetAvailable.as_bool() || adaptateur_virtuel(t.adapterId) {
+            continue;
+        }
+        let cle = (t.adapterId.HighPart, t.adapterId.LowPart, t.id);
+        if !vues.contains(&cle) {
+            vues.push(cle);
+            if native.is_none() {
+                native = definition_native(t.adapterId, t.id);
+            }
+        }
+        if c.flags & CHEMIN_ACTIF != 0
+            && let Some(s) = source_de(&d, c)
+        {
+            let principal = s.position.x == 0 && s.position.y == 0;
+            if definition.is_none_or(|(_, _, p)| !p && principal) {
+                definition = Some((s.width, s.height, principal));
+            }
+        }
+    }
+    Ok((
+        vues.len() as u32,
+        definition.map(|(l, h, _)| (l, h)).or(native),
+    ))
+}
+
+/// Vrai si l'adaptateur est un périphérique racine (écran virtuel d'Accio PC ou d'un autre
+/// logiciel : `\\?\ROOT#…`), faux pour une vraie carte (`\\?\PCI#…`, `\\?\USB#…`)
+fn adaptateur_virtuel(adaptateur: windows::Win32::Foundation::LUID) -> bool {
+    use windows::Win32::Devices::Display::{
+        DISPLAYCONFIG_ADAPTER_NAME, DISPLAYCONFIG_DEVICE_INFO_GET_ADAPTER_NAME,
+    };
+    let mut n = DISPLAYCONFIG_ADAPTER_NAME::default();
+    n.header.r#type = DISPLAYCONFIG_DEVICE_INFO_GET_ADAPTER_NAME;
+    n.header.size = size_of::<DISPLAYCONFIG_ADAPTER_NAME>() as u32;
+    n.header.adapterId = adaptateur;
+    // SAFETY: en-tête suivi de sa structure complète, à la taille annoncée.
+    if unsafe { DisplayConfigGetDeviceInfo(&mut n.header) } != 0 {
+        return false;
+    }
+    let fin = n
+        .adapterDevicePath
+        .iter()
+        .position(|&c| c == 0)
+        .unwrap_or(n.adapterDevicePath.len());
+    String::from_utf16_lossy(&n.adapterDevicePath[..fin])
+        .to_ascii_uppercase()
+        .starts_with("\\\\?\\ROOT#")
+}
+
+/// Définition native (préférée) d'un écran
+fn definition_native(
+    adaptateur: windows::Win32::Foundation::LUID,
+    cible: u32,
+) -> Option<(u32, u32)> {
+    use windows::Win32::Devices::Display::{
+        DISPLAYCONFIG_DEVICE_INFO_GET_TARGET_PREFERRED_MODE, DISPLAYCONFIG_TARGET_PREFERRED_MODE,
+    };
+    let mut m = DISPLAYCONFIG_TARGET_PREFERRED_MODE::default();
+    m.header.r#type = DISPLAYCONFIG_DEVICE_INFO_GET_TARGET_PREFERRED_MODE;
+    m.header.size = size_of::<DISPLAYCONFIG_TARGET_PREFERRED_MODE>() as u32;
+    m.header.adapterId = adaptateur;
+    m.header.id = cible;
+    // SAFETY: en-tête suivi de sa structure complète, à la taille annoncée.
+    (unsafe { DisplayConfigGetDeviceInfo(&mut m.header) } == 0 && m.width > 0)
+        .then_some((m.width, m.height))
 }
 
 /// Délai maximal d'une désactivation. Constaté une fois le 2026-12-02 : l'appel est resté sans
@@ -314,15 +888,31 @@ fn avec_delai<T: Send + 'static>(
 /// disposition d'avant la session. Si la désactivation ne répond pas, les écrans du PC sont
 /// rallumés quand même : l'écran du PC ne reste jamais éteint.
 pub fn fin_session() -> Result<String, String> {
-    let Some(retires) = avec_delai(DELAI_DESACTIVATION, || activer(false)) else {
+    // Aucune autre disposition demandée avant le retrait : à la fin d'une session Même image,
+    // repasser en mode étendu faisait reprendre sa capture au moteur, qui tenait alors l'écran
+    // virtuel et en refusait le retrait (essai du 2026-12-03 à 07:29 : code 23, écran virtuel
+    // resté allumé jusqu'à la session suivante)
+    let rallumer = || {
         // SAFETY: drapeaux seuls, sans tableau (topologie « étendre »).
-        let r = unsafe { SetDisplayConfig(None, None, SDC_APPLY | SDC_TOPOLOGY_EXTEND) };
-        return Err(format!(
-            "désactivation de l'écran virtuel sans réponse en {} s : écrans du PC rallumés en mode étendu (code {r})",
-            DELAI_DESACTIVATION.as_secs()
-        ));
+        unsafe { SetDisplayConfig(None, None, SDC_APPLY | SDC_TOPOLOGY_EXTEND) }
     };
-    let retires = retires?;
+    let retires = match avec_delai(DELAI_DESACTIVATION, || activer(false)) {
+        Some(Ok(n)) => n,
+        // L'écran du PC ne reste jamais éteint
+        Some(Err(e)) => {
+            let r = rallumer();
+            return Err(format!(
+                "{e} : écrans du PC rallumés en mode étendu (code {r})"
+            ));
+        }
+        None => {
+            let r = rallumer();
+            return Err(format!(
+                "désactivation de l'écran virtuel sans réponse en {} s : écrans du PC rallumés en mode étendu (code {r})",
+                DELAI_DESACTIVATION.as_secs()
+            ));
+        }
+    };
     let debut = Instant::now();
     while debut.elapsed() < Duration::from_secs(5) {
         let d = disposition_active()?;
@@ -739,12 +1329,22 @@ pub fn ecrire_reglages(
     frequence: u32,
     journal: bool,
 ) -> Result<(), String> {
+    // Carte qui rend l'écran virtuel : celle de l'encodeur (portable hybride), relevée par
+    // `ecran-etat` ; sans relevé, le pilote prend la carte qui a le plus de mémoire vidéo
+    let carte = crate::ecran_session::dossier()
+        .ok()
+        .and_then(|d| crate::ecran_session::lire_etat_ecran(&d).carte)
+        .filter(|c| !c.contains(['<', '>', '&']))
+        .unwrap_or_else(|| "default".into());
     let mut xml = String::from("<?xml version='1.0' encoding='utf-8'?>\n<vdd_settings>\n");
     let _ = write!(
         xml,
         "    <monitors>\n        <count>{ecrans}</count>\n    </monitors>\n"
     );
-    xml.push_str("    <gpu>\n        <friendlyname>default</friendlyname>\n    </gpu>\n");
+    let _ = write!(
+        xml,
+        "    <gpu>\n        <friendlyname>{carte}</friendlyname>\n    </gpu>\n"
+    );
     let _ = write!(
         xml,
         "    <global>\n        <g_refresh_rate>{frequence}</g_refresh_rate>\n    </global>\n"

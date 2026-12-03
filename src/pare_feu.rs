@@ -1,0 +1,393 @@
+//! Pare-feu de Windows : règles du groupe « Accio PC », par l'API du pare-feu (`INetFwPolicy2`).
+//!
+//! - streaming (le moteur) : TCP base − 5, base, base + 21 ; UDP base + 9, + 10, + 11, + 13.
+//!   **Jamais base + 1** : c'est l'administration du moteur, réservée à ce PC ;
+//! - collage (le compagnon) : TCP base − 3 ;
+//!   ces deux-là depuis le réseau local seulement (`LocalSubnet`, cartes filaires et sans fil) :
+//!   à distance, les appareils passent par le pont réseau, qui relaie par la boucle locale ;
+//! - accès partout (le pont réseau) : UDP entrant, tous ports, toutes adresses. Ce sont les
+//!   connexions directes entre appareils ; sans elles, le trafic passe par les relais de
+//!   Tailscale, plus lents.
+//!
+//! Tous profils de réseau : Windows classe d'abord un nouveau réseau en « public ».
+//!
+//! `installer` est idempotente : elle retire d'abord les règles du groupe, puis toute autre règle
+//! qui vise nos programmes. Ce sont d'ordinaire celles d'une invite du pare-feu (« Query User »
+//! dans leur identifiant ; par l'API, leur nom est celui du programme). Acceptée, une invite
+//! ouvre le programme sur tous les ports depuis toutes les adresses ; annulée, elle le bloque sur
+//! les réseaux privés et publics, et un blocage l'emporte sur toute autorisation (constaté le
+//! 2026-12-03 avec le moteur d'essai : deux règles de blocage).
+//!
+//! Plusieurs règles peuvent porter le même nom : chaque règle à retirer est d'abord renommée d'un
+//! nom unique, puis retirée par ce nom. Aucune autre règle n'est touchée.
+
+use std::path::{Path, PathBuf};
+
+use windows::Win32::Foundation::{RPC_E_CHANGED_MODE, VARIANT_TRUE};
+use windows::Win32::NetworkManagement::WindowsFirewall::{
+    INetFwPolicy2, INetFwRule, INetFwRules, NET_FW_ACTION_ALLOW, NET_FW_IP_PROTOCOL_TCP,
+    NET_FW_IP_PROTOCOL_UDP, NET_FW_PROFILE2_ALL, NET_FW_RULE_DIR_IN, NetFwPolicy2, NetFwRule,
+};
+use windows::Win32::System::Com::{
+    CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx, CoUninitialize,
+};
+use windows::Win32::System::Ole::IEnumVARIANT;
+use windows::Win32::System::Variant::{VARIANT, VT_DISPATCH, VariantClear};
+use windows::core::{BSTR, Interface};
+
+/// Groupe des règles d'Accio PC dans le pare-feu
+pub const GROUPE: &str = "Accio PC";
+
+/// Écart du collage depuis la base (servi par le compagnon, pas par le moteur)
+const ECART_COLLAGE: i32 = -3;
+
+/// Programmes et port de base du moteur
+pub struct Programmes {
+    pub moteur: PathBuf,
+    pub compagnon: PathBuf,
+    pub pont: PathBuf,
+    pub base: u16,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Protocole {
+    Tcp,
+    Udp,
+}
+
+/// Une règle entrante d'autorisation
+#[derive(Debug, PartialEq, Eq)]
+pub struct Regle {
+    pub nom: String,
+    pub programme: PathBuf,
+    pub protocole: Protocole,
+    /// Ports locaux (« 48984,48989 ») ; `None` : tous
+    pub ports: Option<String>,
+    /// Réseau local seulement (sinon toutes adresses)
+    pub local: bool,
+}
+
+/// Les règles d'Accio PC pour ces programmes
+pub fn regles(p: &Programmes) -> Result<Vec<Regle>, String> {
+    let port = |ecart: i32| {
+        u16::try_from(i32::from(p.base) + ecart)
+            .map_err(|_| format!("port de base {} invalide", p.base))
+    };
+    let liste = |ecarts: &[i32]| -> Result<String, String> {
+        Ok(ecarts
+            .iter()
+            .map(|&e| port(e).map(|v| v.to_string()))
+            .collect::<Result<Vec<_>, _>>()?
+            .join(","))
+    };
+    Ok(vec![
+        Regle {
+            nom: format!("{GROUPE} - streaming (TCP)"),
+            programme: p.moteur.clone(),
+            protocole: Protocole::Tcp,
+            // Ceux du moteur, sauf le collage et l'administration
+            ports: Some(liste(
+                &crate::ports::ECARTS_TCP
+                    .into_iter()
+                    .filter(|&e| e != ECART_COLLAGE && e != crate::ports::ECART_ADMINISTRATION)
+                    .collect::<Vec<_>>(),
+            )?),
+            local: true,
+        },
+        Regle {
+            nom: format!("{GROUPE} - streaming (UDP)"),
+            programme: p.moteur.clone(),
+            protocole: Protocole::Udp,
+            ports: Some(liste(&crate::ports::ECARTS_UDP)?),
+            local: true,
+        },
+        Regle {
+            nom: format!("{GROUPE} - collage (TCP)"),
+            programme: p.compagnon.clone(),
+            protocole: Protocole::Tcp,
+            ports: Some(liste(&[ECART_COLLAGE])?),
+            local: true,
+        },
+        Regle {
+            nom: format!("{GROUPE} - accès partout (UDP)"),
+            programme: p.pont.clone(),
+            protocole: Protocole::Udp,
+            ports: None,
+            local: false,
+        },
+    ])
+}
+
+/// COM initialisé pour le fil courant le temps d'une opération
+struct Com(bool);
+
+impl Com {
+    fn initialiser() -> Result<Com, String> {
+        // SAFETY: initialisation de COM pour ce fil, défaite par Drop si elle a eu lieu.
+        let r = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
+        if r.is_ok() {
+            Ok(Com(true))
+        } else if r == RPC_E_CHANGED_MODE {
+            // Déjà initialisé autrement sur ce fil : utilisable tel quel
+            Ok(Com(false))
+        } else {
+            Err(format!("COM : {}", windows::core::Error::from_hresult(r)))
+        }
+    }
+}
+
+impl Drop for Com {
+    fn drop(&mut self) {
+        if self.0 {
+            // SAFETY: équilibre le CoInitializeEx réussi de ce fil.
+            unsafe { CoUninitialize() };
+        }
+    }
+}
+
+fn politique() -> Result<INetFwPolicy2, String> {
+    // SAFETY: COM initialisé par l'appelant (`Com`).
+    unsafe { CoCreateInstance(&NetFwPolicy2, None, CLSCTX_INPROC_SERVER) }
+        .map_err(|e| format!("pare-feu : {e}"))
+}
+
+/// Toutes les règles du pare-feu
+fn toutes(regles: &INetFwRules) -> Result<Vec<INetFwRule>, String> {
+    // SAFETY: objet COM valide.
+    let inconnu = unsafe { regles._NewEnum() }.map_err(|e| format!("règles : {e}"))?;
+    let enumeration: IEnumVARIANT = inconnu.cast().map_err(|e| format!("règles : {e}"))?;
+    let mut sortie = Vec::new();
+    loop {
+        let mut v = [VARIANT::default()];
+        let mut n = 0u32;
+        // SAFETY: tableau d'un élément ; chaque élément rendu est libéré par VariantClear.
+        let r = unsafe { enumeration.Next(&mut v, &mut n) };
+        if r.is_err() || n == 0 {
+            break;
+        }
+        // SAFETY: lecture du type puis, s'il le dit, de l'interface ; copie (AddRef) avant de
+        // libérer la variante.
+        unsafe {
+            if v[0].Anonymous.Anonymous.vt == VT_DISPATCH
+                && let Some(d) = (*v[0].Anonymous.Anonymous.Anonymous.pdispVal).clone()
+                && let Ok(regle) = d.cast::<INetFwRule>()
+            {
+                sortie.push(regle);
+            }
+            let _ = VariantClear(&mut v[0]);
+        }
+    }
+    Ok(sortie)
+}
+
+fn texte(b: windows::core::Result<BSTR>) -> String {
+    b.map(|b| String::from_utf16_lossy(&b)).unwrap_or_default()
+}
+
+fn meme_chemin(a: &str, b: &Path) -> bool {
+    !a.is_empty() && a.eq_ignore_ascii_case(&b.to_string_lossy())
+}
+
+/// Règle d'Accio PC (`Some(true)`), autre règle qui vise un de nos programmes
+/// (`Some(false)`), ou règle sans rapport (`None`)
+fn concernee(regle: &INetFwRule, programmes: &[&Path]) -> Option<bool> {
+    // SAFETY: objet COM valide ; lectures seules.
+    let (groupe, programme) = unsafe { (texte(regle.Grouping()), texte(regle.ApplicationName())) };
+    if groupe == GROUPE {
+        Some(true)
+    } else if programmes.iter().any(|p| meme_chemin(&programme, p)) {
+        Some(false)
+    } else {
+        None
+    }
+}
+
+/// Retire les règles du groupe, et toute autre règle qui vise ces programmes. Rend le nombre
+/// retiré.
+fn retirer_avec(r: &INetFwRules, programmes: &[&Path]) -> Result<usize, String> {
+    let a_retirer: Vec<INetFwRule> = toutes(r)?
+        .into_iter()
+        .filter(|regle| concernee(regle, programmes).is_some())
+        .collect();
+    let mut retirees = 0;
+    for regle in &a_retirer {
+        let mut alea = [0u8; 8];
+        getrandom::fill(&mut alea).map_err(|e| format!("aléa : {e}"))?;
+        let unique = format!("Accio PC - retrait {:016x}", u64::from_le_bytes(alea));
+        // SAFETY: objet COM valide ; renommer la règle la renomme dans le pare-feu.
+        unsafe {
+            regle
+                .SetName(&BSTR::from(unique.as_str()))
+                .and_then(|()| r.Remove(&BSTR::from(unique.as_str())))
+        }
+        .map_err(|e| format!("retrait d'une règle : {e}"))?;
+        retirees += 1;
+    }
+    Ok(retirees)
+}
+
+/// Pose les règles d'Accio PC (droits d'administrateur). Idempotente. Rend le nombre de
+/// règles posées et le nombre de règles retirées avant.
+pub fn installer(p: &Programmes) -> Result<(usize, usize), String> {
+    let liste = regles(p)?;
+    let _com = Com::initialiser()?;
+    let politique = politique()?;
+    // SAFETY: objet COM valide.
+    let r = unsafe { politique.Rules() }.map_err(|e| format!("règles : {e}"))?;
+    let retirees = retirer_avec(&r, &[&p.moteur, &p.compagnon, &p.pont])?;
+    for regle in &liste {
+        // SAFETY: COM initialisé ; objet créé pour cette règle.
+        let nouvelle: INetFwRule =
+            unsafe { CoCreateInstance(&NetFwRule, None, CLSCTX_INPROC_SERVER) }
+                .map_err(|e| format!("règle : {e}"))?;
+        // SAFETY: objet COM valide ; chaînes copiées par l'API.
+        (|| unsafe {
+            nouvelle.SetName(&BSTR::from(regle.nom.as_str()))?;
+            nouvelle.SetGrouping(&BSTR::from(GROUPE))?;
+            nouvelle.SetApplicationName(&BSTR::from(regle.programme.to_string_lossy().as_ref()))?;
+            nouvelle.SetProtocol(match regle.protocole {
+                Protocole::Tcp => NET_FW_IP_PROTOCOL_TCP.0,
+                Protocole::Udp => NET_FW_IP_PROTOCOL_UDP.0,
+            })?;
+            if let Some(ports) = &regle.ports {
+                nouvelle.SetLocalPorts(&BSTR::from(ports.as_str()))?;
+            }
+            if regle.local {
+                nouvelle.SetRemoteAddresses(&BSTR::from("LocalSubnet"))?;
+                nouvelle.SetInterfaceTypes(&BSTR::from("Lan,Wireless"))?;
+            }
+            nouvelle.SetDirection(NET_FW_RULE_DIR_IN)?;
+            nouvelle.SetAction(NET_FW_ACTION_ALLOW)?;
+            nouvelle.SetProfiles(NET_FW_PROFILE2_ALL.0)?;
+            nouvelle.SetEnabled(VARIANT_TRUE)?;
+            r.Add(&nouvelle)
+        })()
+        .map_err(|e: windows::core::Error| format!("règle « {} » : {e}", regle.nom))?;
+    }
+    Ok((liste.len(), retirees))
+}
+
+/// Retire les règles du groupe (droits d'administrateur). Idempotente. Rend le nombre retiré.
+pub fn retirer() -> Result<usize, String> {
+    let _com = Com::initialiser()?;
+    let politique = politique()?;
+    // SAFETY: objet COM valide.
+    let r = unsafe { politique.Rules() }.map_err(|e| format!("règles : {e}"))?;
+    retirer_avec(&r, &[])
+}
+
+/// Règles du groupe, et autres règles qui visent ces programmes, décrites (essais,
+/// diagnostic). Lisible sans droits d'administrateur.
+pub fn decrire(programmes: &[&Path]) -> Result<Vec<String>, String> {
+    let _com = Com::initialiser()?;
+    let politique = politique()?;
+    // SAFETY: objet COM valide.
+    let r = unsafe { politique.Rules() }.map_err(|e| format!("règles : {e}"))?;
+    let mut lignes = Vec::new();
+    for regle in toutes(&r)? {
+        let Some(du_groupe) = concernee(&regle, programmes) else {
+            continue;
+        };
+        // SAFETY: objet COM valide ; lectures seules.
+        unsafe {
+            let (nom, programme) = (texte(regle.Name()), texte(regle.ApplicationName()));
+            let protocole = match regle.Protocol().unwrap_or(0) {
+                6 => "TCP",
+                17 => "UDP",
+                _ => "autre",
+            };
+            let action = if regle.Action().is_ok_and(|a| a == NET_FW_ACTION_ALLOW) {
+                "autorise"
+            } else {
+                "bloque"
+            };
+            let fichier = Path::new(&programme)
+                .file_name()
+                .map(|f| f.to_string_lossy().into_owned())
+                .unwrap_or_default();
+            lignes.push(format!(
+                "{} : {action} {protocole} {} depuis {} ({fichier}, profils {:#x}, {}){}",
+                if du_groupe {
+                    nom
+                } else {
+                    format!("Hors du groupe (invite du pare-feu ?) « {nom} »")
+                },
+                texte(regle.LocalPorts()),
+                texte(regle.RemoteAddresses()),
+                regle.Profiles().unwrap_or(0),
+                if regle.Enabled().is_ok_and(|e| e.as_bool()) {
+                    "active"
+                } else {
+                    "inactive"
+                },
+                if regle.Direction().is_ok_and(|d| d == NET_FW_RULE_DIR_IN) {
+                    ""
+                } else {
+                    ", sortante"
+                }
+            ));
+        }
+    }
+    Ok(lignes)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn programmes(base: u16) -> Programmes {
+        Programmes {
+            moteur: PathBuf::from(r"C:\Program Files\Accio PC\moteur\moteur.exe"),
+            compagnon: PathBuf::from(r"C:\Program Files\Accio PC\accio-pc.exe"),
+            pont: PathBuf::from(r"C:\Program Files\Accio PC\accio-pc-reseau.exe"),
+            base,
+        }
+    }
+
+    #[test]
+    fn ports_du_moteur_jamais_son_administration() {
+        let r = regles(&programmes(48989)).expect("règles");
+        let ports = |nom: &str| {
+            r.iter()
+                .find(|x| x.nom.contains(nom))
+                .and_then(|x| x.ports.clone())
+                .unwrap_or_default()
+        };
+        assert_eq!(ports("streaming (TCP)"), "48984,48989,49010");
+        assert_eq!(ports("streaming (UDP)"), "48998,48999,49000,49002");
+        assert_eq!(ports("collage"), "48986");
+        let tous: Vec<&str> = r
+            .iter()
+            .filter_map(|x| x.ports.as_deref())
+            .flat_map(|p| p.split(','))
+            .collect();
+        assert!(
+            !tous.contains(&"48990"),
+            "administration ouverte : {tous:?}"
+        );
+        let pont = r
+            .iter()
+            .find(|x| x.nom.contains("accès partout"))
+            .expect("pont");
+        assert!(pont.ports.is_none() && !pont.local && pont.protocole == Protocole::Udp);
+        assert!(
+            r.iter()
+                .filter(|x| x.nom.contains("streaming") || x.nom.contains("collage"))
+                .all(|x| x.local)
+        );
+        assert!(r.iter().all(|x| x.nom.starts_with("Accio PC - ")));
+    }
+
+    #[test]
+    fn port_de_base_invalide() {
+        assert!(regles(&programmes(2)).is_err());
+        assert!(regles(&programmes(65530)).is_err());
+    }
+
+    /// Lecture seule : marche sans droits d'administrateur
+    #[test]
+    fn lecture_des_regles() {
+        let p = programmes(48989);
+        decrire(&[&p.moteur]).expect("lecture du pare-feu");
+    }
+}

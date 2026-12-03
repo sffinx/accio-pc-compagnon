@@ -80,6 +80,26 @@ pub struct Materiel {
     pub ecrans: Vec<Ecran>,
 }
 
+impl Materiel {
+    /// Carte qui encode le flux et rend l'écran virtuel : les deux doivent être la même, sinon
+    /// chaque image passe d'une carte à l'autre (portable hybride : carte intégrée et carte
+    /// dédiée). Celle qui a un encodeur connu et le plus de mémoire vidéo dédiée, comme le choix
+    /// par défaut du pilote d'écran ; à égalité NVIDIA, puis AMD, puis Intel. Son nom (description
+    /// DXGI) va au pilote (`<gpu><friendlyname>`) et au moteur (`adapter_name`).
+    pub fn carte_encodeur(&self) -> Option<&Carte> {
+        let rang = |f: Fabricant| match f {
+            Fabricant::Nvidia => 0,
+            Fabricant::Amd => 1,
+            Fabricant::Intel => 2,
+            Fabricant::Autre => 3,
+        };
+        self.cartes
+            .iter()
+            .filter(|c| c.encodeur_attendu.is_some())
+            .min_by_key(|c| (std::cmp::Reverse(c.memoire_video_mo), rang(c.fabricant)))
+    }
+}
+
 impl fmt::Display for Materiel {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let nom = if self.windows_11 {
@@ -208,7 +228,10 @@ mod windows_impl {
                 let sortie = match unsafe { carte.EnumOutputs(j) } {
                     Ok(s) => s,
                     Err(e) if e.code() == DXGI_ERROR_NOT_FOUND => break,
-                    Err(e) => return Err(format!("écran {j} de la carte {i} : {e}")),
+                    // Hors d'une session ouverte (service en session 0), les écrans ne se
+                    // lisent pas (DXGI_ERROR_NOT_CURRENTLY_AVAILABLE, constaté le
+                    // 2026-12-03) : les cartes restent connues
+                    Err(_) => break,
                 };
                 // SAFETY: structure remplie par le système.
                 let od = unsafe { sortie.GetDesc() }.map_err(|e| format!("écran {j} : {e}"))?;
@@ -290,6 +313,51 @@ mod windows_impl {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn carte_de_l_encodeur_sur_un_portable_hybride() {
+        let carte = |nom: &str, fabricant: Fabricant, memoire_video_mo: u64| Carte {
+            nom: nom.into(),
+            fabricant,
+            memoire_video_mo,
+            encodeur_attendu: fabricant.encodeur_attendu(),
+        };
+        let m = |cartes: Vec<Carte>| Materiel {
+            windows: VersionWindows {
+                majeure: 10,
+                mineure: 0,
+                build: 26100,
+            },
+            windows_11: true,
+            cartes,
+            ecrans: Vec::new(),
+        };
+        let hybride = m(vec![
+            carte("Intel(R) Iris(R) Xe Graphics", Fabricant::Intel, 128),
+            carte(
+                "NVIDIA GeForce RTX 4060 Laptop GPU",
+                Fabricant::Nvidia,
+                8188,
+            ),
+        ]);
+        assert_eq!(
+            hybride.carte_encodeur().map(|c| c.nom.as_str()),
+            Some("NVIDIA GeForce RTX 4060 Laptop GPU")
+        );
+        let amd = m(vec![
+            carte("AMD Radeon(TM) Graphics", Fabricant::Amd, 512),
+            carte("Carte inconnue", Fabricant::Autre, 16384),
+        ]);
+        assert_eq!(
+            amd.carte_encodeur().map(|c| c.nom.as_str()),
+            Some("AMD Radeon(TM) Graphics")
+        );
+        assert!(
+            m(vec![carte("Rendu", Fabricant::Autre, 0)])
+                .carte_encodeur()
+                .is_none()
+        );
+    }
 
     #[test]
     fn fabricants_et_encodeurs() {

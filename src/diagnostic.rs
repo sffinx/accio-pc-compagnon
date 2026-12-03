@@ -1,0 +1,383 @@
+//! Rapport de diagnostic (`diagnostic.creer` du canal) : état du compagnon, matériel, pare-feu,
+//! journaux récents. **Rien de personnel** : ni adresse (IP, MAC), ni lien, ni compte, ni nom du
+//! PC ou de l'utilisateur, ni code, ni texte collé (le journal du collage n'y est pas). Chaque
+//! ligne de journal passe par [`nettoyer`] ; une ligne qui parle d'un code ou d'un mot de passe
+//! est retirée entière.
+//!
+//! Rapports dans `<dossier du service>\Diagnostics`, lisibles par l'utilisateur de la console ;
+//! les 5 plus récents sont gardés.
+
+use std::fmt::Write as _;
+use std::path::{Path, PathBuf};
+
+/// Rapports gardés
+const GARDES: usize = 5;
+
+/// Un journal à joindre au rapport
+pub struct Journal {
+    pub titre: &'static str,
+    pub chemin: PathBuf,
+    /// Dernières lignes gardées
+    pub lignes: usize,
+    /// Lignes retenues (avant nettoyage)
+    pub filtre: fn(&str) -> bool,
+}
+
+/// Ce qui va dans le rapport (déjà sans lien ni compte : préparé par le cœur du service)
+pub struct Contenu {
+    /// Sections « titre : lignes »
+    pub sections: Vec<(&'static str, Vec<String>)>,
+    pub journaux: Vec<Journal>,
+    /// Textes à masquer en plus (nom du PC, de l'utilisateur)
+    pub masques: Vec<String>,
+}
+
+pub fn toutes_les_lignes(_: &str) -> bool {
+    true
+}
+
+/// Avertissements et erreurs seulement (journal du moteur)
+pub fn avertissements(ligne: &str) -> bool {
+    ["Warning:", "Error:", "Fatal:"]
+        .iter()
+        .any(|niveau| ligne.contains(niveau))
+}
+
+/// Crée le rapport et rend son chemin. `lecteur` : SID de l'utilisateur qui pourra le lire.
+#[cfg(windows)]
+pub fn creer(dossier: &Path, contenu: &Contenu, lecteur: Option<&str>) -> Result<PathBuf, String> {
+    crate::dossiers::proteger(dossier, crate::dossiers::SYSTEME)?;
+    let texte = rediger(contenu);
+    // SAFETY: fonction sans paramètre d'entrée.
+    let t = unsafe { windows::Win32::System::SystemInformation::GetLocalTime() };
+    let chemin = dossier.join(format!(
+        "diagnostic-{:04}-{:02}-{:02}-{:02}{:02}{:02}.txt",
+        t.wYear, t.wMonth, t.wDay, t.wHour, t.wMinute, t.wSecond
+    ));
+    std::fs::write(&chemin, texte).map_err(|e| format!("{} : {e}", chemin.display()))?;
+    let mut droits = String::from("D:P(A;;FA;;;SY)(A;;FA;;;BA)");
+    if let Some(sid) = lecteur {
+        let _ = write!(droits, "(A;;FR;;;{sid})");
+    }
+    crate::dossiers::appliquer(&chemin, &droits)?;
+    nettoyer_anciens(dossier);
+    Ok(chemin)
+}
+
+/// Garde les rapports les plus récents
+fn nettoyer_anciens(dossier: &Path) {
+    let Ok(entrees) = std::fs::read_dir(dossier) else {
+        return;
+    };
+    let mut rapports: Vec<PathBuf> = entrees
+        .filter_map(Result::ok)
+        .map(|e| e.path())
+        .filter(|p| {
+            p.file_name()
+                .and_then(|n| n.to_str())
+                .is_some_and(|n| n.starts_with("diagnostic-") && n.ends_with(".txt"))
+        })
+        .collect();
+    // Le nom porte la date : l'ordre alphabétique est l'ordre chronologique
+    rapports.sort();
+    let en_trop = rapports.len().saturating_sub(GARDES);
+    for ancien in rapports.into_iter().take(en_trop) {
+        let _ = std::fs::remove_file(ancien);
+    }
+}
+
+/// Texte du rapport
+pub fn rediger(contenu: &Contenu) -> String {
+    let mut r = format!(
+        "Accio PC, rapport de diagnostic\nCompagnon {}\n",
+        env!("CARGO_PKG_VERSION")
+    );
+    for (titre, lignes) in &contenu.sections {
+        let _ = write!(r, "\n== {titre}\n");
+        for l in lignes {
+            if let Some(propre) = nettoyer(l, &contenu.masques) {
+                let _ = writeln!(r, "{propre}");
+            }
+        }
+    }
+    for j in &contenu.journaux {
+        let _ = write!(r, "\n== {} (dernières lignes)\n", j.titre);
+        match std::fs::read(&j.chemin) {
+            Ok(octets) => {
+                let texte = String::from_utf8_lossy(&octets);
+                let retenues: Vec<&str> = texte.lines().filter(|l| (j.filtre)(l)).collect();
+                let debut = retenues.len().saturating_sub(j.lignes);
+                for l in &retenues[debut..] {
+                    if let Some(propre) = nettoyer(l, &contenu.masques) {
+                        let _ = writeln!(r, "{propre}");
+                    }
+                }
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => r.push_str("(absent)\n"),
+            Err(e) => {
+                let _ = writeln!(r, "(illisible : {})", e.kind());
+            }
+        }
+    }
+    r
+}
+
+/// Ligne sans donnée personnelle, ou `None` si elle parle d'un code ou d'un mot de passe
+pub fn nettoyer(ligne: &str, masques: &[String]) -> Option<String> {
+    let minuscules = ligne.to_lowercase();
+    let sensible = minuscules.split(|c: char| !c.is_alphanumeric()).any(|mot| {
+        matches!(
+            mot,
+            "pin" | "pins" | "password" | "passwd" | "credentials" | "jeton" | "token"
+        )
+    }) || [
+        "mot de passe",
+        "texte collé",
+        "code d'appairage",
+        "code d'association",
+    ]
+    .iter()
+    .any(|expression| minuscules.contains(expression));
+    if sensible {
+        return None;
+    }
+    let mut texte = ligne.to_owned();
+    for m in masques.iter().filter(|m| m.chars().count() >= 3) {
+        texte = remplacer_sans_casse(&texte, m, "<nom>");
+    }
+    let mut sortie = String::with_capacity(texte.len());
+    let mut mot = String::new();
+    for c in texte.chars() {
+        if c.is_whitespace() {
+            sortie.push_str(&masquer(&mot));
+            mot.clear();
+            sortie.push(c);
+        } else {
+            mot.push(c);
+        }
+    }
+    sortie.push_str(&masquer(&mot));
+    Some(sortie)
+}
+
+fn remplacer_sans_casse(texte: &str, motif: &str, par: &str) -> String {
+    let bas = texte.to_lowercase();
+    let motif_bas = motif.to_lowercase();
+    // Les minuscules ne changent pas la longueur pour les noms usuels ; sinon rien n'est touché
+    if bas.len() != texte.len() || motif_bas.is_empty() {
+        return texte.to_owned();
+    }
+    let mut sortie = String::new();
+    let mut i = 0;
+    while let Some(pos) = bas[i..].find(&motif_bas) {
+        sortie.push_str(&texte[i..i + pos]);
+        sortie.push_str(par);
+        i += pos + motif_bas.len();
+    }
+    sortie.push_str(&texte[i..]);
+    sortie
+}
+
+const PONCTUATION: &[char] = &[
+    '(', ')', '[', ']', '{', '}', '<', '>', ',', ';', '"', '\'', '«', '»', '`',
+];
+
+/// Un mot, masqué s'il est une adresse, un lien, un compte, un nom de réseau, un jeton ou un
+/// chemin de profil
+fn masquer(mot: &str) -> String {
+    let coeur = mot.trim_matches(PONCTUATION);
+    if coeur.is_empty() {
+        return mot.to_owned();
+    }
+    let debut = mot.find(coeur).unwrap_or(0);
+    let (avant, apres) = (&mot[..debut], &mot[debut + coeur.len()..]);
+    let remplace = |par: &str| format!("{avant}{par}{apres}");
+    if coeur.contains("://") {
+        return remplace("<lien>");
+    }
+    if let Some((nom, domaine)) = coeur.split_once('@')
+        && !nom.is_empty()
+        && domaine.contains('.')
+    {
+        return remplace("<compte>");
+    }
+    let sans_port = coeur.trim_end_matches(['.', ':']);
+    if ipv4(sans_port.split(':').next().unwrap_or(""))
+        && !sans_port.starts_with("127.0.0.1")
+        && !sans_port.starts_with("0.0.0.0")
+    {
+        return remplace("<adresse>");
+    }
+    if ipv6_ou_mac(sans_port) {
+        return remplace("<adresse>");
+    }
+    if coeur
+        .to_ascii_lowercase()
+        .trim_end_matches('.')
+        .ends_with(".ts.net")
+    {
+        return remplace("<nom>");
+    }
+    if coeur.len() >= 16
+        && coeur
+            .chars()
+            .all(|c| c.is_ascii_uppercase() || ('2'..='7').contains(&c))
+    {
+        return remplace("<jeton>");
+    }
+    if coeur.len() >= 32 && coeur.chars().all(|c| c.is_ascii_hexdigit()) {
+        return remplace("<clé>");
+    }
+    for separateur in ['\\', '/'] {
+        let repere = format!("{separateur}users{separateur}");
+        if let Some(pos) = coeur.to_ascii_lowercase().find(&repere) {
+            let fin_repere = pos + repere.len();
+            let reste = &coeur[fin_repere..];
+            let fin_nom = reste.find(separateur).unwrap_or(reste.len());
+            let nom = &reste[..fin_nom];
+            if !nom.eq_ignore_ascii_case("public") && !nom.is_empty() {
+                return remplace(&format!(
+                    "{}<compte>{}",
+                    &coeur[..fin_repere],
+                    &reste[fin_nom..]
+                ));
+            }
+        }
+    }
+    mot.to_owned()
+}
+
+fn ipv4(t: &str) -> bool {
+    let parties: Vec<&str> = t.split('.').collect();
+    parties.len() == 4
+        && parties
+            .iter()
+            .all(|p| !p.is_empty() && p.len() <= 3 && p.parse::<u8>().is_ok())
+}
+
+/// Adresse IPv6 ou MAC : au moins 4 deux-points (ou « :: »), seulement des chiffres
+/// hexadécimaux. Une heure (« 12:34:56.789 ») n'en a que deux.
+fn ipv6_ou_mac(t: &str) -> bool {
+    let t = t.split('%').next().unwrap_or("");
+    let deux_points = t.matches(':').count();
+    let tirets = t.matches('-').count();
+    let mac_tirets = tirets == 5
+        && t.len() == 17
+        && t.split('-')
+            .all(|p| p.len() == 2 && p.chars().all(|c| c.is_ascii_hexdigit()));
+    mac_tirets
+        || ((deux_points >= 4 || (t.contains("::") && deux_points >= 2))
+            && t.chars().any(|c| c.is_ascii_hexdigit())
+            && t.chars()
+                .all(|c| c.is_ascii_hexdigit() || c == ':' || c == '.'))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn n(l: &str) -> Option<String> {
+        nettoyer(l, &["POSTE-CAMILLE".into(), "Camille".into()])
+    }
+
+    #[test]
+    fn adresses_liens_comptes_masques() {
+        assert_eq!(
+            n("Demande de 192.168.1.30:48989 (iPhone)").as_deref(),
+            Some("Demande de <adresse> (iPhone)")
+        );
+        assert_eq!(
+            n("écoute sur 127.0.0.1:48989").as_deref(),
+            Some("écoute sur 127.0.0.1:48989")
+        );
+        assert_eq!(
+            n("pair à 100.101.102.103, fd7a:115c:a1e0::1").as_deref(),
+            Some("pair à <adresse>, <adresse>")
+        );
+        assert_eq!(
+            n("carte 00:1a:2b:3c:4d:5e ou 00-1A-2B-3C-4D-5E").as_deref(),
+            Some("carte <adresse> ou <adresse>")
+        );
+        assert_eq!(
+            n("ouvrir https://login.tailscale.com/a/abc123 maintenant").as_deref(),
+            Some("ouvrir <lien> maintenant")
+        );
+        assert_eq!(
+            n("compte nom@exemple.fr actif").as_deref(),
+            Some("compte <compte> actif")
+        );
+        assert_eq!(
+            n("nœud bureau.tail1234.ts.net en ligne").as_deref(),
+            Some("nœud <nom> en ligne")
+        );
+        assert_eq!(
+            n(r"lancé depuis C:\Users\Camille\AppData\Local\x.exe").as_deref(),
+            Some(r"lancé depuis C:\Users\<compte>\AppData\Local\x.exe")
+        );
+        assert_eq!(
+            n(r"C:\Users\quelquun\Desktop\a").as_deref(),
+            Some(r"C:\Users\<compte>\Desktop\a")
+        );
+        assert_eq!(n("PC POSTE-CAMILLE prêt").as_deref(), Some("PC <nom> prêt"));
+        assert_eq!(
+            n("appareil ABCDEFGHIJKLMNOP refusé").as_deref(),
+            Some("appareil <jeton> refusé")
+        );
+    }
+
+    #[test]
+    fn heures_et_textes_ordinaires_gardes() {
+        let l = "2026-12-03 04:12:33.123 Moteur lancé (processus 1234, session 1)";
+        assert_eq!(n(l).as_deref(), Some(l));
+        let l = "[2026-12-03 04:12:33.123]: Info: Desktop resolution [2796x1290]";
+        assert_eq!(n(l).as_deref(), Some(l));
+        let l = "Accès partout : actif, relais actif";
+        assert_eq!(n(l).as_deref(), Some(l));
+        let l = "Le moteur s'est arrêté (code 1067)";
+        assert_eq!(n(l).as_deref(), Some(l));
+    }
+
+    #[test]
+    fn lignes_sensibles_retirees() {
+        assert_eq!(n("Info: PIN: 1234"), None);
+        assert_eq!(n("Code d'appairage : 1234"), None);
+        assert_eq!(n("texte collé : bonjour"), None);
+        assert_eq!(n("mot de passe changé"), None);
+        assert_eq!(n("Warning: invalid token"), None);
+    }
+
+    #[test]
+    fn rapport_complet() {
+        let d = std::env::temp_dir().join(format!("accio-diag-{}", std::process::id()));
+        std::fs::create_dir_all(&d).expect("dossier");
+        let journal = d.join("service.log");
+        std::fs::write(
+            &journal,
+            "ligne 1\nconnexion de 10.0.0.2\nlien https://exemple.invalid/a\nPIN 4321\nfin\n",
+        )
+        .expect("journal");
+        let texte = rediger(&Contenu {
+            sections: vec![("État", vec!["Moteur : prêt".into()])],
+            journaux: vec![
+                Journal {
+                    titre: "Service",
+                    chemin: journal,
+                    lignes: 3,
+                    filtre: toutes_les_lignes,
+                },
+                Journal {
+                    titre: "Absent",
+                    chemin: d.join("absent.log"),
+                    lignes: 3,
+                    filtre: toutes_les_lignes,
+                },
+            ],
+            masques: vec![],
+        });
+        assert!(texte.contains("== État\nMoteur : prêt\n"));
+        assert!(texte.contains("lien <lien>\nfin\n"));
+        assert!(!texte.contains("10.0.0.2") && !texte.contains("4321"));
+        assert!(texte.contains("== Absent (dernières lignes)\n(absent)"));
+        let _ = std::fs::remove_dir_all(&d);
+    }
+}
