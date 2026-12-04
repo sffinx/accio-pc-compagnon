@@ -159,6 +159,15 @@ struct RecuManette {
     produit: Option<Produit>,
 }
 
+fn verifier_recu(recu: Option<&Produit>, installe: &Produit) -> Result<(), String> {
+    let attendu = recu
+        .ok_or("Installation du bus interrompue sans identité MSI confirmée : produit conservé.")?;
+    if attendu != installe || !code_produit_valide(&installe.code) || installe.version != "1.22.0" {
+        return Err("Le produit de manette diffère de celui installé : retrait refusé.".into());
+    }
+    Ok(())
+}
+
 pub struct PiloteManette {
     pub installateur: PathBuf,
     pub editeurs: Vec<String>,
@@ -213,7 +222,6 @@ impl Composant for PiloteManette {
             ],
             Duration::from_secs(300),
         );
-        self.garder(produit_installe()?)?;
         let r = resultat?;
         if r.code != 0 {
             return Err(format!(
@@ -221,10 +229,10 @@ impl Composant for PiloteManette {
                 r.code
             ));
         }
-        if !self.present()? {
-            return Err("Bus de manette absent après installation.".into());
-        }
-        Ok(())
+        let produit = produit_installe()?
+            .filter(|p| p.version == "1.22.0")
+            .ok_or("Bus de manette attendu absent après installation.")?;
+        self.garder(Some(produit))
     }
     fn retirer(&mut self, _: bool) -> Result<(), String> {
         if !self
@@ -238,11 +246,7 @@ impl Composant for PiloteManette {
             serde_json::from_slice(&crate::mises_a_jour::lire_borne(&self.recu, 8192)?)
                 .map_err(|e| format!("Reçu de manette invalide : {e}"))?;
         if let Some(p) = produit_installe()? {
-            if !code_produit_valide(&p.code)
-                || recu.produit.as_ref().is_some_and(|avant| avant != &p)
-            {
-                return Err("Le produit de manette a été remplacé : retrait refusé.".into());
-            }
+            verifier_recu(recu.produit.as_ref(), &p)?;
             let exe = super::dossiers::windows()?.join("System32/msiexec.exe");
             let r = crate::processus::executer(
                 &exe,
@@ -281,6 +285,21 @@ mod tests {
         ] {
             assert!(!code_produit_valide(code), "{code}");
         }
+    }
+
+    #[test]
+    fn retrait_msi_exige_un_recu_termine_et_identique() {
+        let p = Produit {
+            code: "{12345678-1234-1234-1234-1234567890AB}".into(),
+            version: "1.22.0".into(),
+        };
+        assert!(verifier_recu(None, &p).is_err());
+        assert!(verifier_recu(Some(&p), &p).is_ok());
+        let modifie = Produit {
+            version: "1.23.0".into(),
+            ..p.clone()
+        };
+        assert!(verifier_recu(Some(&p), &modifie).is_err());
     }
 
     #[test]
