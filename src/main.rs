@@ -28,14 +28,21 @@
 //!   de l'interface, pour essayer le service sans interface.
 //! - `accio-pc essai-pare-feu installer [--base <port>] | retirer | lister` : règles du pare-feu pour
 //!   le moteur du service d'essai (droits d'administrateur pour installer et retirer).
+//! - `accio-pc presse-papiers` : lancé par le service dans la session de la console, presse-papiers
+//!   de Windows pour le canal à double certificat (`presse_papiers`).
+//! - `accio-pc essai-collage serveur <dossier du moteur> <port> [<secondes>] | <ip:port> code <code>
+//!   | <ip:port> <certificat du PC> <certificat> <clé> <commande>` : serveur et client d'essai du
+//!   canal à double certificat (`collage::essai`), sans service ni droits d'administrateur.
 //!
 //! Le reste suit les étapes du document de conception (voir `AGENTS.md`).
 
 mod association;
 #[cfg(windows)]
 mod canal;
+mod code_manuel;
 #[cfg(windows)]
 mod coeur;
+mod collage;
 mod config_moteur;
 mod diagnostic;
 #[cfg(windows)]
@@ -43,11 +50,14 @@ mod dossiers;
 mod ecran_session;
 #[cfg(windows)]
 mod ecran_virtuel;
+mod identite;
 mod materiel;
 mod moteur;
 #[cfg(windows)]
 mod pare_feu;
 mod ports;
+#[cfg(windows)]
+mod presse_papiers;
 mod reseau;
 #[cfg(windows)]
 mod service;
@@ -66,6 +76,7 @@ const USAGE: &str = "Usage : accio-pc materiel [--json]
        accio-pc essai-canal [<demande> [<paramètres JSON>] | ecouter <secondes>]
        accio-pc essai-pare-feu installer [--base <port>] | retirer | lister
        accio-pc essai-ports [<base>]
+       accio-pc essai-collage serveur <dossier> <port> [<secondes>] | <ip:port> code <code> | <ip:port> <certificat du PC> <certificat> <clé> copier | coller <texte> | seq | diag <fichier> | sync [<secondes> [<mode>]]
        accio-pc session-ecran debut [<largeur> <hauteur> <hz>] | fin
        accio-pc ecran-etat";
 
@@ -166,6 +177,9 @@ fn main() -> ExitCode {
         Some("essai-canal") => resultat(essai_canal(&args[1..])),
         #[cfg(windows)]
         Some("essai-pare-feu") => resultat(essai_pare_feu(&args[1..])),
+        #[cfg(windows)]
+        Some("presse-papiers") => resultat(presse_papiers::servir()),
+        Some("essai-collage") => resultat(collage::essai(&args[1..])),
         Some("--version" | "-V") => {
             println!("accio-pc {}", env!("CARGO_PKG_VERSION"));
             ExitCode::SUCCESS

@@ -36,7 +36,11 @@ pub const FICHIER_ACCES: &str = "acces.json";
 /// Appareils appairés, écrits par le moteur
 pub const FICHIER_ETAT: &str = "etat.json";
 pub const CERTIFICAT: &str = "certificat.pem";
-pub const CLE: &str = "cle.pem";
+/// Clé privée du moteur, chiffrée par DPAPI avec la clé de la machine (correctif
+/// `moteur/correctifs/04-cle-dpapi.patch` : le moteur la lit et la crée ainsi ; voir `identite`)
+pub const CLE: &str = "cle.dpapi";
+/// Clé en clair des installations d'avant le chiffrement : chiffrée puis effacée par `preparer`
+pub const CLE_EN_CLAIR: &str = "cle.pem";
 pub const JOURNAL: &str = "moteur.log";
 /// Nom de l'unique appli : l'appli iPhone lance « Desktop » s'il existe, sinon la seule appli
 pub const NOM_APPLI: &str = "Bureau";
@@ -252,7 +256,7 @@ fn aleatoire(longueur: usize) -> Result<String, String> {
 }
 
 #[cfg(windows)]
-pub use windows_impl::{Parametres, Preparation, lire_identifiants, preparer};
+pub use windows_impl::{Parametres, Preparation, dechiffrer_machine, lire_identifiants, preparer};
 
 #[cfg(windows)]
 mod windows_impl {
@@ -336,6 +340,9 @@ mod windows_impl {
             notes.push("config écrite".into());
         }
         ecrire_si_change(&dossier.join(FICHIER_APPLIS), &texte_applis())?;
+        if chiffrer_cle_en_clair(dossier)? {
+            notes.push("clé du moteur chiffrée".into());
+        }
 
         let identifiants = match lire_identifiants(p.identifiants) {
             Ok(mut i) if dossier.join(FICHIER_ACCES).is_file() => {
@@ -374,6 +381,35 @@ mod windows_impl {
             identifiants,
             resume,
         })
+    }
+
+    /// Clé du moteur laissée en clair par une version d'avant (`cle.pem`) : chiffrée dans
+    /// `cle.dpapi`, puis effacée. Le certificat ne change pas : les appareils appairés le
+    /// reconnaissent toujours. Rend vrai si une clé a été chiffrée.
+    fn chiffrer_cle_en_clair(dossier: &Path) -> Result<bool, String> {
+        let ancienne = dossier.join(CLE_EN_CLAIR);
+        let nouvelle = dossier.join(CLE);
+        if !ancienne.is_file() {
+            return Ok(false);
+        }
+        let pem =
+            std::fs::read(&ancienne).map_err(|e| format!("lecture de l'ancienne clé : {e}"))?;
+        if !nouvelle.exists() {
+            let chiffre = chiffrer_machine(&pem, crate::identite::ENTROPIE_CLE)?;
+            ecrire_atomique(&nouvelle, &chiffre)?;
+        }
+        // Une reprise après interruption ne doit jamais effacer la seule clé utilisable.
+        let chiffre =
+            std::fs::read(&nouvelle).map_err(|e| format!("relecture de la clé chiffrée : {e}"))?;
+        let relue = dechiffrer_machine(&chiffre, crate::identite::ENTROPIE_CLE)
+            .map_err(|e| format!("vérification de la clé chiffrée : {e}"))?;
+        if relue != pem {
+            return Err(
+                "Migration interrompue : les deux clés diffèrent ; ancienne clé conservée.".into(),
+            );
+        }
+        std::fs::remove_file(&ancienne).map_err(|e| format!("{} : {e}", ancienne.display()))?;
+        Ok(true)
     }
 
     /// Utilisateur et mot de passe aléatoires, donnés au moteur (`--creds`, qui les garde
@@ -429,13 +465,14 @@ mod windows_impl {
 
     fn ecrire_identifiants(chemin: &Path, i: &Identifiants) -> Result<(), String> {
         let json = serde_json::to_vec(i).map_err(|e| e.to_string())?;
-        ecrire_atomique(chemin, &chiffrer(&json)?)
+        ecrire_atomique(chemin, &chiffrer_machine(&json, ENTROPIE)?)
     }
 
     /// Lit les identifiants chiffrés (service, ou essais avec droits d'administrateur)
     pub fn lire_identifiants(chemin: &Path) -> Result<Identifiants, String> {
         let chiffre = std::fs::read(chemin).map_err(|e| format!("{} : {e}", chemin.display()))?;
-        let json = dechiffrer(&chiffre).map_err(|e| format!("{} : {e}", chemin.display()))?;
+        let json = dechiffrer_machine(&chiffre, ENTROPIE)
+            .map_err(|e| format!("{} : {e}", chemin.display()))?;
         serde_json::from_slice(&json).map_err(|e| format!("{} : {e}", chemin.display()))
     }
 
@@ -458,11 +495,13 @@ mod windows_impl {
         octets
     }
 
-    fn chiffrer(clair: &[u8]) -> Result<Vec<u8>, String> {
+    /// Chiffre par DPAPI avec la clé de la machine. `entropie` lie le résultat à son usage : un
+    /// autre secret DPAPI de la machine ne peut pas lui être substitué.
+    pub fn chiffrer_machine(clair: &[u8], entropie: &[u8]) -> Result<Vec<u8>, String> {
         let entree = blob(clair)?;
-        let entropie = blob(ENTROPIE)?;
+        let entropie = blob(entropie)?;
         let mut sortie = CRYPT_INTEGER_BLOB::default();
-        // SAFETY: blobs valides pendant l'appel (ils empruntent `clair` et ENTROPIE) ; sortie
+        // SAFETY: blobs valides pendant l'appel (ils empruntent `clair` et l'entropie) ; sortie
         // allouée par DPAPI, libérée par `prendre`.
         unsafe {
             CryptProtectData(
@@ -479,9 +518,10 @@ mod windows_impl {
         Ok(prendre(sortie))
     }
 
-    fn dechiffrer(chiffre: &[u8]) -> Result<Vec<u8>, String> {
+    /// Déchiffre ce qu'a chiffré [`chiffrer_machine`] avec la même entropie
+    pub fn dechiffrer_machine(chiffre: &[u8], entropie: &[u8]) -> Result<Vec<u8>, String> {
         let entree = blob(chiffre)?;
-        let entropie = blob(ENTROPIE)?;
+        let entropie = blob(entropie)?;
         let mut sortie = CRYPT_INTEGER_BLOB::default();
         // SAFETY: idem.
         unsafe {
@@ -506,9 +546,12 @@ mod windows_impl {
         #[test]
         fn dpapi_aller_retour_et_entropie() {
             let clair = br#"{"port":48889}"#;
-            let chiffre = chiffrer(clair).expect("chiffrement");
+            let chiffre = chiffrer_machine(clair, ENTROPIE).expect("chiffrement");
             assert!(!chiffre.windows(clair.len()).any(|w| w == clair));
-            assert_eq!(dechiffrer(&chiffre).expect("déchiffrement"), clair);
+            assert_eq!(
+                dechiffrer_machine(&chiffre, ENTROPIE).expect("déchiffrement"),
+                clair
+            );
             // Sans la même entropie, refus
             let entree = blob(&chiffre).expect("blob");
             let mut sortie = CRYPT_INTEGER_BLOB::default();
@@ -552,6 +595,53 @@ mod windows_impl {
                 (i.port, i.utilisateur, i.mot_de_passe, i.config)
             );
             let _ = std::fs::remove_dir_all(&d);
+        }
+
+        #[test]
+        fn cle_en_clair_chiffree_puis_effacee() {
+            let d = std::env::temp_dir().join(format!("accio-cle-{}", std::process::id()));
+            std::fs::create_dir_all(&d).expect("dossier");
+            let pem = b"-----BEGIN PRIVATE KEY-----\nMIIE\n-----END PRIVATE KEY-----\n";
+            std::fs::write(d.join(CLE_EN_CLAIR), pem).expect("clé en clair");
+            assert!(chiffrer_cle_en_clair(&d).expect("migration"));
+            assert!(!d.join(CLE_EN_CLAIR).exists());
+            let chiffre = std::fs::read(d.join(CLE)).expect("clé chiffrée");
+            assert!(!String::from_utf8_lossy(&chiffre).contains("PRIVATE KEY"));
+            // Même entropie que le moteur (`04-cle-dpapi.patch`) et que `identite`
+            assert_eq!(
+                dechiffrer_machine(&chiffre, crate::identite::ENTROPIE_CLE).expect("déchiffrement"),
+                pem
+            );
+            // Rien à faire ensuite
+            assert!(!chiffrer_cle_en_clair(&d).expect("migration"));
+            let _ = std::fs::remove_dir_all(&d);
+        }
+
+        #[test]
+        fn migration_conserve_la_cle_si_la_copie_chiffree_differe() {
+            let d = std::env::temp_dir().join(format!("accio-cle-conflit-{}", std::process::id()));
+            std::fs::create_dir_all(&d).expect("dossier");
+            let pem = b"cle historique";
+            std::fs::write(d.join(CLE_EN_CLAIR), pem).expect("ancienne clé");
+            for chiffre in [
+                b"copie corrompue".to_vec(),
+                chiffrer_machine(b"autre cle", crate::identite::ENTROPIE_CLE).expect("chiffrement"),
+            ] {
+                std::fs::write(d.join(CLE), chiffre).expect("copie chiffrée");
+                assert!(chiffrer_cle_en_clair(&d).is_err());
+                assert_eq!(
+                    std::fs::read(d.join(CLE_EN_CLAIR)).expect("clé gardée"),
+                    pem
+                );
+            }
+            std::fs::write(
+                d.join(CLE),
+                chiffrer_machine(pem, crate::identite::ENTROPIE_CLE).expect("chiffrement"),
+            )
+            .expect("copie identique");
+            assert!(chiffrer_cle_en_clair(&d).expect("migration reprise"));
+            assert!(!d.join(CLE_EN_CLAIR).exists());
+            std::fs::remove_dir_all(&d).expect("nettoyage");
         }
     }
 }
@@ -662,6 +752,7 @@ mod tests {
             ("nvenc_opengl_vulkan_on_dxgi", "disabled"),
             ("file_apps", r"C:\ProgramData\Accio PC\Moteur\applis.json"),
             ("cert", r"C:\ProgramData\Accio PC\Moteur\certificat.pem"),
+            ("pkey", r"C:\ProgramData\Accio PC\Moteur\cle.dpapi"),
             ("log_path", r"C:\ProgramData\Accio PC\Moteur\moteur.log"),
         ] {
             assert_eq!(valeur_de(&t, cle), Some(attendu), "{cle}");

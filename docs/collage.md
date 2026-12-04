@@ -1,0 +1,212 @@
+# Canal à double certificat (PC ↔ appli Accio PC)
+
+Contrat commun au compagnon PC (`src/collage.rs`, `src/code_manuel.rs`, `src/presse_papiers.rs`)
+et à l'appli Accio PC. Version 1, 2026-12-03. Il remplace le script PowerShell du presse-papiers
+(`MBCLIP1`, `MBCOPY1`, `MBSEQ1`, `MBDIAG1` inchangés : l'appli actuelle marche sans changement)
+et l'étend par des messages versionnés et le code manuel d'association.
+
+## Transport
+
+- TCP, port de base − 3 (base : port HTTP du moteur d'Accio PC, choisi par `src/ports.rs`,
+  48989 par défaut, donc 48986). Le service écoute sur toutes les adresses ; le pare-feu
+  (« Accio PC - collage (TCP) ») ne l'ouvre qu'au réseau local. Accès partout : le pont réseau
+  relaie ce port, l'appli y vient par 127.0.0.1.
+- Premier octet `0x16` : poignée de main TLS (ci-dessous). Sinon : code manuel, en clair.
+- 16 connexions à la fois au plus ; les refus vont au journal une fois par minute au plus.
+
+### TLS mutuel
+
+- TLS 1.3 ou 1.2 (rustls). Le PC présente **le certificat du moteur** : celui que l'appli a
+  épinglé à l'appairage (et dont le QR code porte l'empreinte). Sa clé est chiffrée par DPAPI
+  avec la clé de la machine (`cle.dpapi`, correctif `moteur/correctifs/04-cle-dpapi.patch`) ;
+  le compagnon la lit avec la même entropie (`src/identite.rs`).
+- L'appli présente son certificat d'appairage. Le PC ne l'accepte que s'il est, octet pour octet,
+  celui d'un appareil appairé au moteur et activé (`etat.json` du moteur, relu à chaque
+  connexion). Signatures de la poignée de main vérifiées par rustls. Aucune reprise de session.
+- Appareil retiré du moteur : refusé à la connexion suivante ; une connexion `ACCIO1` ouverte se
+  ferme dans les 5 s.
+- Une demande entière (anciens messages) : 10 s au plus. Écriture : 5 s au plus.
+
+## Anciens messages (une demande par connexion)
+
+Entête : une ligne ASCII terminée par `\n`, 32 octets au plus. Taille : 4 Mio au plus. Une
+demande inconnue ou refusée ferme la connexion sans réponse.
+
+| Demande | Réponse |
+|---|---|
+| `MBCLIP1 <octets>\n` + texte UTF-8 | `OK\n` : texte mis dans le presse-papiers de Windows, fins de ligne en CRLF |
+| `MBCOPY1\n` | `MBTEXT <octets>\n` + texte du presse-papiers en UTF-8, fins de ligne en LF (vide s'il n'y a pas de texte) |
+| `MBSEQ1\n` | `MBSEQ <n>\n` : compteur de modifications du presse-papiers |
+| `MBDIAG1 <octets>\n` + rapport JSON | `OK\n` ; le PC enregistre le rapport complété par le sien (`Diagnostics\appli-<date>.json`, lisible par l'utilisateur de la console, 5 gardés) |
+
+Le presse-papiers est celui de la session ouverte à la console : le service (session 0) passe par
+un processus d'aide qu'il lance dans cette session (`accio-pc presse-papiers`).
+
+Journal : nom de l'appareil dans le moteur et nombre de caractères seulement. Jamais de texte
+collé ni d'adresse.
+
+## Messages versionnés (`ACCIO1`)
+
+Après la poignée de main, l'appli envoie `ACCIO1\n`, puis un objet JSON par ligne (UTF-8, `\n`,
+64 Kio au plus). La connexion reste ouverte. Chaque message a un `type`.
+
+### Ouverture
+
+L'appli envoie d'abord :
+
+```json
+{"type": "bonjour", "protocole": 1, "appli": "0.13.0"}
+```
+
+Le PC répond :
+
+```json
+{"type": "bonjour", "protocole": 1, "pc": "0.1.0", "appareil": "iPhone"}
+```
+
+- `protocole` : le plus petit des deux. Une appli plus récente parle alors la version du PC (et
+  peut proposer de mettre à jour Accio PC sur le PC).
+- Appli trop ancienne pour ce PC (`protocole` < 1) : `{"type": "mise_a_jour", "qui": "appli"}`,
+  puis fermeture.
+- Premier message autre que `bonjour` : `{"type": "erreur", "erreur": "bonjour_attendu"}`, puis
+  fermeture.
+- `appareil` : le nom de l'appareil dans le moteur (celui des choix d'écran).
+
+Puis le PC envoie `pc.etat` et `ecran.modes`, et les renvoie **à chaque changement**.
+
+### PC → appli
+
+`pc.etat` : ce qui est synchronisé (conception, section 5). Ni lien, ni compte, ni nom du PC dans
+le réseau.
+
+```json
+{"type": "pc.etat", "version": 1796313600123, "nom": "BUREAU",
+ "moteur": "pret", "session": {"active": false, "appareil": null, "definition": null},
+ "acces": {"etat": "actif", "expiration": 1811865600},
+ "appareils": [{"nom": "iPhone", "derniere_connexion": 1796313000}]}
+```
+
+- `moteur` : `demarrage`, `pret`, `en_session`, `arrete`, `erreur`.
+- `acces.etat` : celui du canal de l'interface (`docs/canal.md`) ; `expiration` : secondes Unix,
+  0 si inconnue.
+
+`ecran.modes` : ce que l'écran du PC permet, et le mode gardé pour cet appareil.
+
+```json
+{"type": "ecran.modes", "version": 1796313600124,
+ "modes": {"eteint": "ok", "cote": "ok", "meme": "ok", "telquel": "ok"},
+ "largeur": 2560, "hauteur": 1440, "choix": "cote"}
+```
+
+- `modes` : `ok`, `aucun_ecran` ou `impossible` par mode ; `{}` tant que l'écran n'a pas été
+  relevé (le PC le relève à chaque ouverture). Même forme que les modes que l'appli garde
+  aujourd'hui.
+- `largeur`, `hauteur` : définition de l'écran du PC, `null` si inconnue.
+- `choix` : mode gardé pour cet appareil, `null` s'il n'en a pas choisi (Éteint s'applique).
+  L'appli qui a un choix enregistré et voit `null` l'envoie.
+
+`pc.evenement` : `{"type": "pc.evenement", "evenement": "veille"}`. Valeurs : `veille`,
+`verrouillage`, `deverrouillage`, `arret` (arrêt du service, donc de Windows ou d'Accio PC).
+
+`version` : numéro croissant pour tout le PC, au moins l'heure en millisecondes (il croît aussi
+d'un démarrage du service à l'autre). L'appli ignore un `pc.etat` ou un `ecran.modes` d'une
+version plus petite que le dernier reçu (connexions qui se chevauchent).
+
+### Appli → PC
+
+`ecran.choix` : le mode de l'écran du PC pendant les sessions de cet appareil (conception 3.4).
+
+```json
+{"type": "ecran.choix", "id": 1, "mode": "cote", "version": 1796313600500}
+```
+
+- `version` : choisie par l'appli, croissante (l'heure en millisecondes convient). Le PC garde le
+  choix si `version` n'est pas plus petite que celle du dernier choix accepté de cet appareil
+  (« la dernière écriture du propriétaire gagne », conception 5).
+- Réponse :
+
+```json
+{"type": "ecran.choix", "id": 1, "choix": "cote", "mode": "eteint", "raison": "aucun_ecran",
+ "version": 1796313600500}
+```
+
+- `choix` : le mode gardé ; `mode` : celui qui sera appliqué au début de la prochaine session ;
+  `raison` : pourquoi il diffère (`aucun_ecran`, `impossible`), `null` sinon.
+- Choix plus ancien que le dernier accepté : non gardé, réponse avec le choix en place, sa
+  version et `"ignore": true`.
+- Un `ecran.modes` suit, avec le nouveau `choix`.
+
+`ping` : `{"type": "ping", "id": 2}` → `{"type": "pong", "id": 2}`. L'appli en envoie un toutes
+les 5 s. Le PC ferme la connexion après 30 s sans message.
+
+Erreurs : `{"type": "erreur", "id": <id ou null>, "erreur": "<code>"}` ; codes `illisible`
+(pas du JSON, champ manquant ou invalide), `inconnu` (type inconnu), `indisponible` (choix non
+gardé).
+
+### États fantômes
+
+L'appli ne montre l'état du PC que si elle a reçu un message de cette connexion depuis moins de
+12 s (pong compris) ; sinon « Recherche ». Le PC prévient avant la veille, au verrouillage et à
+l'arrêt.
+
+## Code manuel d'association
+
+Pour l'iPhone qui ne peut pas lire le QR code (conception 4.2). L'interface affiche un code de
+12 caractères à côté du QR code, groupé par 4 : `ABCD-EFGH-JKLM`.
+
+- Alphabet : `ABCDEFGHJKLMNPQRSTUVWXYZ23456789` (ni 0, ni O, ni 1, ni I) : 60 bits.
+- Saisie : l'appli met en majuscules, retire espaces et tirets, refuse tout autre caractère et
+  toute longueur autre que 12. Le mot de passe est ces 12 caractères ASCII.
+- Même cycle que le QR code : 5 minutes, un seul usage. Chaque échange commencé compte : après
+  5 échanges sans succès, le code et l'association sont annulés (`association.etat` :
+  `bloquee`).
+- Il protège contre un faux PC sur le réseau local : seul le PC qui affiche le code peut ouvrir
+  la boîte, et la boîte porte l'empreinte du certificat du moteur.
+
+### Échange
+
+Connexion TCP en clair au même port (l'appli a trouvé le PC sur le réseau local ; son port HTTP
+moins 3). Lignes JSON terminées par `\n`. SPAKE2 sur Ed25519 (bibliothèque `spake2` de
+RustCrypto, MIT ou Apache-2.0 ; compatible avec python-spake2 et magic-wormhole), rôles
+asymétriques : l'appli est le côté A, identité `accio-appli` ; le PC le côté B, identité
+`accio-pc`. Base 64 : standard, avec `=`.
+
+1. Appli : `ACCIOCODE1\n` puis `{"spake2": "<message A, 33 octets>"}`.
+2. PC : `{"spake2": "<message B, 33 octets>"}`, ou `{"erreur": "aucun_code"}` (aucune
+   association en cours, ou code déjà utilisé ou annulé), puis fermeture.
+3. Les deux côtés calculent la clé SPAKE2 `K` (32 octets).
+4. Appli : `{"preuve": "<HMAC-SHA256(K, \"accio-code-1 preuve appli\")>"}`.
+5. PC, preuve fausse : `{"erreur": "code_faux", "restants": <n>}`, ou `{"erreur":
+   "code_annule"}` au 5e échange sans succès. Preuve juste :
+   `{"boite": "<nonce (12 octets) ‖ chiffré ‖ étiquette (16 octets)>"}`, ChaCha20-Poly1305,
+   clé `HMAC-SHA256(K, "accio-code-1 boite pc")`, données associées `accio-code-1`.
+6. L'appli ouvre la boîte (échec : ce n'est pas le bon PC, ne rien garder). Contenu :
+
+```json
+{"jeton": "ABCDEFGHIJKLMNOP", "empreinte": "<SHA-256 du certificat du moteur, 64 hexa>",
+ "code": "1234", "port": 48989, "nom": "BUREAU"}
+```
+
+7. La suite est celle du QR code : demande d'appairage au moteur avec `jeton` comme nom
+   d'appareil et `code` comme code d'appairage, en vérifiant que le certificat du moteur a
+   `empreinte` (complète ici, pas seulement les 128 premiers bits).
+
+Délais : 30 s par étape. Le journal note l'issue (« code manuel prouvé », « faux, n essais
+restants », « annulé »), jamais le code.
+
+## Essais
+
+- Unitaires (`cargo test`) : faux client TLS avec certificats générés, anciens messages, refus
+  (certificat inconnu, retiré, absent, faux PC), messages versionnés, version en retard, arrêt,
+  code manuel (bon, faux, 5 échecs, un seul usage, échange coupé).
+- Réel sans droits : `outils/essai-collage.ps1` (moteur d'essai, client d'essai appairé, OpenSSL
+  comme l'appli, presse-papiers de la session).
+- Client d'essai en ligne de commande : `accio-pc essai-collage` (`src/collage.rs`, `essai`).
+- Réel par le service : `outils/essai-collage.ps1 -Service`, élevé, sans installation de pilote.
+  Un certificat synthétique est admis dans l'état du moteur d'essai isolé. Vérifie la migration
+  d'une ancienne clé, le certificat inchangé, la session 0 du service, l'aide du presse-papiers
+  dans la session utilisateur, copie et collage TLS mutuels, `ACCIO1`, puis le nettoyage.
+  Le service pose la règle TCP base moins 3, limitée au réseau local, et la retire à son arrêt.
+  Le nom inclut le port ; seul le programme concerné est visé, sans retirer les autres règles.
+  Vérifié le 3 décembre 2026 : 11 contrôles réussis, zéro échec. La véritable appli iPhone et
+  l'avis de veille moderne restent à essayer sur ces appareils.

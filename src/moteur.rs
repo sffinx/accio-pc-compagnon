@@ -252,9 +252,9 @@ fn recoller_morceaux(mut reste: &[u8]) -> Result<Vec<u8>, String> {
 /// N'accepte que le certificat du moteur, octet pour octet. Les signatures de la poignée de
 /// main TLS restent vérifiées par rustls avec la clé de ce certificat.
 #[derive(Debug)]
-struct CertificatEpingle {
-    attendu: CertificateDer<'static>,
-    algorithmes: WebPkiSupportedAlgorithms,
+pub struct CertificatEpingle {
+    pub attendu: CertificateDer<'static>,
+    pub algorithmes: WebPkiSupportedAlgorithms,
 }
 
 impl ServerCertVerifier for CertificatEpingle {

@@ -1,0 +1,1831 @@
+//! Canal à double certificat entre le PC et l'appli Accio PC (port de base − 3).
+//!
+//! - **TLS mutuel** : le PC présente le certificat du moteur (celui que l'appli a épinglé à
+//!   l'appairage, `identite`) ; il n'accepte que le certificat d'un appareil appairé au moteur et
+//!   activé, relu à chaque connexion (un appareil retiré est refusé aussitôt, et une connexion
+//!   ouverte se ferme dans les 5 s). Pas de reprise de session TLS.
+//! - **Anciens messages** (une demande par connexion, comme le script PowerShell qu'il remplace) :
+//!   `MBCLIP1` (coller sur le PC), `MBCOPY1` (copier depuis le PC), `MBSEQ1` (compteur du
+//!   presse-papiers), `MBDIAG1` (rapport de l'appli).
+//! - **Messages versionnés** (`ACCIO1`) : une connexion qui reste ouverte, un objet JSON par ligne.
+//!   État du PC (`pc.etat`), modes de l'écran (`ecran.modes`), choix du mode (`ecran.choix`),
+//!   veille, verrouillage et arrêt du PC (`pc.evenement`).
+//! - **Code manuel** (`ACCIOCODE1`, en clair : l'appli n'a encore aucun certificat du PC) :
+//!   `code_manuel`.
+//!
+//! Le journal ne reçoit jamais de texte collé ni d'adresse : seulement le nom de l'appareil
+//! dans le moteur et des tailles. Format exact : `docs/collage.md`.
+
+use std::collections::{HashMap, VecDeque};
+use std::io::{self, BufRead, BufReader, Read, Write};
+use std::net::{Ipv4Addr, SocketAddr, TcpListener, TcpStream};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
+use std::thread::JoinHandle;
+use std::time::{Duration, Instant};
+
+use rustls::client::danger::HandshakeSignatureValid;
+use rustls::crypto::{WebPkiSupportedAlgorithms, verify_tls12_signature, verify_tls13_signature};
+use rustls::pki_types::{CertificateDer, UnixTime};
+use rustls::server::danger::{ClientCertVerified, ClientCertVerifier};
+use rustls::{
+    DigitallySignedStruct, DistinguishedName, ServerConfig, ServerConnection, SignatureScheme,
+};
+use serde_json::{Map, Value, json};
+
+use crate::code_manuel::{self, CodeManuel, Issue};
+use crate::ecran_session::{EtatEcran, Mode, Possibilite};
+use crate::identite::Identite;
+
+/// Écart du port du canal depuis la base (`ports`)
+pub const ECART: i32 = -3;
+/// Version des messages `ACCIO1`
+pub const PROTOCOLE: u64 = 1;
+/// Version la plus ancienne que le PC accepte : en dessous, l'appli doit être mise à jour
+pub const PROTOCOLE_MIN: u64 = 1;
+/// Entête d'une demande (ligne)
+const ENTETE_MAX: usize = 32;
+/// Texte collé ou copié, rapport de l'appli
+const TEXTE_MAX: usize = 4 * 1024 * 1024;
+/// Un message `ACCIO1`
+const MESSAGE_MAX: usize = 64 * 1024;
+/// Une demande entière (anciens messages), ou chaque message
+const DELAI_DEMANDE: Duration = Duration::from_secs(10);
+/// Chaque étape du code manuel (le temps de taper n'en fait pas partie)
+const DELAI_CODE: Duration = Duration::from_secs(30);
+const DELAI_ECRITURE: Duration = Duration::from_secs(5);
+/// `ACCIO1` : connexion fermée après ce silence (l'appli envoie `ping` toutes les 5 s)
+const SILENCE_MAX: Duration = Duration::from_secs(30);
+/// `ACCIO1` : l'état est comparé à ce qui a été envoyé à ce rythme
+const SONDAGE: Duration = Duration::from_millis(250);
+/// `ACCIO1` : l'appareil est revérifié à ce rythme (retiré entre-temps : connexion fermée)
+const REVERIFICATION: Duration = Duration::from_secs(5);
+const CONNEXIONS_MAX: usize = 16;
+/// Une connexion refusée au plus par minute dans le journal
+const REFUS_JOURNAL: Duration = Duration::from_secs(60);
+
+/// Presse-papiers de la session ouverte (`presse_papiers::Agent` dans le service)
+pub trait PressePapiers: Send + Sync {
+    fn sequence(&self) -> Result<u32, String>;
+    fn lire(&self) -> Result<String, String>;
+    fn ecrire(&self, texte: &str) -> Result<(), String>;
+}
+
+/// Ce que le canal demande au service
+pub trait Hote: Send + Sync + 'static {
+    /// Certificat et clé du moteur
+    fn identite(&self) -> Result<Arc<Identite>, String>;
+    /// Nom dans le moteur de l'appareil appairé et activé qui présente ce certificat
+    fn appareil(&self, certificat: &[u8]) -> Result<Option<String>, String>;
+    fn presse_papiers(&self) -> &dyn PressePapiers;
+    /// État du PC envoyé à l'appli (`pc.etat`, sans `type` ni `version`)
+    fn pc(&self) -> Value;
+    /// Ce que l'écran sait faire, s'il a été relevé
+    fn ecran(&self) -> Option<EtatEcran>;
+    /// Mode gardé pour l'appareil, s'il en a choisi un
+    fn choix(&self, appareil: &str) -> Option<Mode>;
+    fn garder_choix(&self, appareil: &str, mode: Mode) -> Result<(), String>;
+    /// Relève l'écran (à la connexion de l'appli)
+    fn actualiser_ecran(&self);
+    /// Code manuel de l'association en cours
+    fn code_manuel(&self) -> Option<Arc<CodeManuel>>;
+    /// Code annulé après trop d'échanges sans succès
+    fn code_annule(&self);
+    /// Rapport de diagnostic de l'appli
+    fn rapport(&self, appareil: &str, rapport: &[u8]);
+    fn journal(&self, ligne: &str);
+}
+
+/// Événements du PC (veille, verrouillage, arrêt) : envoyés aux appareils connectés en
+/// `ACCIO1`. Créés avant le serveur : le gestionnaire du service les signale.
+#[derive(Default)]
+pub struct Evenements(Mutex<(u64, VecDeque<(u64, &'static str)>)>);
+
+impl Evenements {
+    pub fn signaler(&self, evenement: &'static str) {
+        if let Ok(mut e) = self.0.lock() {
+            e.0 += 1;
+            let n = e.0;
+            e.1.push_back((n, evenement));
+            while e.1.len() > 16 {
+                e.1.pop_front();
+            }
+        }
+    }
+
+    fn dernier(&self) -> u64 {
+        self.0.lock().map(|e| e.0).unwrap_or(0)
+    }
+
+    /// Événements signalés après `vu`, qui avance
+    fn depuis(&self, vu: &mut u64) -> Vec<&'static str> {
+        let Ok(e) = self.0.lock() else {
+            return Vec::new();
+        };
+        let nouveaux =
+            e.1.iter()
+                .filter(|(n, _)| *n > *vu)
+                .map(|(_, x)| *x)
+                .collect();
+        *vu = e.0;
+        nouveaux
+    }
+}
+
+struct Partage {
+    hote: Arc<dyn Hote>,
+    evenements: Arc<Evenements>,
+    arret: AtomicBool,
+    connexions: AtomicUsize,
+    /// Dernier numéro de version donné (`pc.etat`, `ecran.modes`)
+    version: Mutex<u64>,
+    /// Version du dernier choix accepté, par appareil
+    versions_choix: Mutex<HashMap<String, u64>>,
+    /// Dernier refus écrit au journal, refus tus depuis
+    refus: Mutex<(Option<Instant>, u32)>,
+}
+
+impl Partage {
+    /// Numéro croissant, au moins l'heure en millisecondes : il croît aussi d'un démarrage du
+    /// service à l'autre
+    fn version(&self) -> u64 {
+        let maintenant = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX));
+        let Ok(mut v) = self.version.lock() else {
+            return maintenant;
+        };
+        *v = (*v + 1).max(maintenant);
+        *v
+    }
+
+    fn refuser(&self, raison: &str) {
+        let Ok(mut r) = self.refus.lock() else {
+            return;
+        };
+        if r.0.is_some_and(|t| t.elapsed() < REFUS_JOURNAL) {
+            r.1 += 1;
+            return;
+        }
+        let tus = std::mem::take(&mut r.1);
+        r.0 = Some(Instant::now());
+        drop(r);
+        let suite = if tus > 0 {
+            format!(" ; {tus} autres refus depuis le précédent")
+        } else {
+            String::new()
+        };
+        self.hote
+            .journal(&format!("Collage : connexion refusée ({raison}){suite}"));
+    }
+
+    fn config_tls(self: &Arc<Self>) -> Result<Arc<ServerConfig>, String> {
+        let identite = self.hote.identite()?;
+        let fournisseur = Arc::new(rustls::crypto::ring::default_provider());
+        let verificateur = Arc::new(AppareilAppaire {
+            hote: Arc::clone(&self.hote),
+            algorithmes: fournisseur.signature_verification_algorithms,
+        });
+        let mut config = ServerConfig::builder_with_provider(fournisseur)
+            .with_safe_default_protocol_versions()
+            .map_err(|e| format!("TLS : {e}"))?
+            .with_client_cert_verifier(verificateur)
+            .with_single_cert(vec![identite.certificat.clone()], identite.cle.clone_key())
+            .map_err(|e| format!("identité du PC : {e}"))?;
+        // Chaque connexion refait la poignée de main entière : l'appareil y est revérifié
+        config.session_storage = Arc::new(rustls::server::NoServerSessionStorage {});
+        config.send_tls13_tickets = 0;
+        Ok(Arc::new(config))
+    }
+}
+
+/// Serveur du canal : un fil d'écoute, un fil par connexion
+pub struct Serveur {
+    partage: Arc<Partage>,
+    adresse: SocketAddr,
+    fil: Mutex<Option<JoinHandle<()>>>,
+}
+
+impl Serveur {
+    pub fn demarrer(
+        hote: Arc<dyn Hote>,
+        evenements: Arc<Evenements>,
+        adresse: SocketAddr,
+    ) -> Result<Self, String> {
+        let ecoute =
+            TcpListener::bind(adresse).map_err(|e| format!("port {} : {e}", adresse.port()))?;
+        let adresse = ecoute.local_addr().map_err(|e| e.to_string())?;
+        let partage = Arc::new(Partage {
+            hote,
+            evenements,
+            arret: AtomicBool::new(false),
+            connexions: AtomicUsize::new(0),
+            version: Mutex::new(0),
+            versions_choix: Mutex::new(HashMap::new()),
+            refus: Mutex::new((None, 0)),
+        });
+        let p = Arc::clone(&partage);
+        let fil = std::thread::spawn(move || ecouter(&p, &ecoute));
+        Ok(Self {
+            partage,
+            adresse,
+            fil: Mutex::new(Some(fil)),
+        })
+    }
+
+    pub fn adresse(&self) -> SocketAddr {
+        self.adresse
+    }
+
+    /// Ferme l'écoute ; les connexions se ferment dans les 250 ms (`ACCIO1`) ou à la fin de leur
+    /// demande
+    pub fn arreter(&self) {
+        if self.partage.arret.swap(true, Ordering::AcqRel) {
+            return;
+        }
+        // Réveille `accept`
+        let mut reveil = self.adresse;
+        if reveil.ip().is_unspecified() {
+            reveil.set_ip(Ipv4Addr::LOCALHOST.into());
+        }
+        let _ = TcpStream::connect_timeout(&reveil, Duration::from_secs(1));
+        if let Ok(mut f) = self.fil.lock()
+            && let Some(f) = f.take()
+        {
+            let _ = f.join();
+        }
+    }
+}
+
+impl Drop for Serveur {
+    fn drop(&mut self) {
+        self.arreter();
+    }
+}
+
+fn ecouter(p: &Arc<Partage>, ecoute: &TcpListener) {
+    for flux in ecoute.incoming() {
+        if p.arret.load(Ordering::Acquire) {
+            return;
+        }
+        let Ok(sock) = flux else {
+            std::thread::sleep(Duration::from_millis(50));
+            continue;
+        };
+        if p.connexions.fetch_add(1, Ordering::AcqRel) >= CONNEXIONS_MAX {
+            p.connexions.fetch_sub(1, Ordering::AcqRel);
+            p.refuser("trop de connexions");
+            continue;
+        }
+        let p = Arc::clone(p);
+        std::thread::spawn(move || {
+            servir(&p, sock);
+            p.connexions.fetch_sub(1, Ordering::AcqRel);
+        });
+    }
+}
+
+fn servir(p: &Arc<Partage>, sock: TcpStream) {
+    let debut = Instant::now();
+    let _ = sock.set_nodelay(true);
+    if sock.set_write_timeout(Some(DELAI_ECRITURE)).is_err()
+        || sock.set_read_timeout(Some(DELAI_DEMANDE)).is_err()
+    {
+        return;
+    }
+    let mut premier = [0u8; 1];
+    if !matches!(sock.peek(&mut premier), Ok(1)) {
+        return;
+    }
+    // 0x16 : début d'une poignée de main TLS
+    if premier[0] == 0x16 {
+        servir_tls(p, sock, debut);
+    } else if let Err(e) = servir_code(p, sock) {
+        p.refuser(&e);
+    }
+}
+
+// --- Code manuel (en clair) ---
+
+fn servir_code(p: &Partage, sock: TcpStream) -> Result<(), String> {
+    let mut lecture = BufReader::new(sock.try_clone().map_err(|e| e.to_string())?);
+    let mut ecriture = sock;
+    let entete = lire_ligne(&mut lecture, ENTETE_MAX)?;
+    if entete.as_deref() != Some(code_manuel::ENTETE) {
+        return Err("demande inconnue".into());
+    }
+    ecriture
+        .set_read_timeout(Some(DELAI_CODE))
+        .map_err(|e| e.to_string())?;
+    let Some(code) = p.hote.code_manuel() else {
+        // Message de l'appli lu avant de répondre : fermer sur des octets non lus couperait la
+        // connexion (RST) avant que l'appli lise la réponse
+        lire_ligne(&mut lecture, MESSAGE_MAX)?;
+        let _ = ecriture.write_all(b"{\"erreur\":\"aucun_code\"}\n");
+        return Ok(());
+    };
+    match code.repondre(&mut lecture, &mut ecriture)? {
+        Issue::Reussi => p
+            .hote
+            .journal("Association : code manuel prouvé, appairage attendu"),
+        Issue::Faux { restants } => p.hote.journal(&format!(
+            "Association : code manuel faux, {restants} essais restants"
+        )),
+        Issue::Annule => {
+            p.hote.journal(&format!(
+                "Association : code manuel annulé après {} échanges sans succès",
+                code_manuel::ESSAIS_MAX
+            ));
+            p.hote.code_annule();
+        }
+        Issue::Interrompu => p.hote.journal("Association : échange du code manuel coupé"),
+        Issue::Indisponible => {}
+    }
+    Ok(())
+}
+
+// --- TLS ---
+
+/// N'accepte que le certificat d'un appareil appairé au moteur et activé. Les signatures de la
+/// poignée de main restent vérifiées par rustls avec la clé de ce certificat.
+struct AppareilAppaire {
+    hote: Arc<dyn Hote>,
+    algorithmes: WebPkiSupportedAlgorithms,
+}
+
+impl std::fmt::Debug for AppareilAppaire {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("AppareilAppaire")
+    }
+}
+
+impl ClientCertVerifier for AppareilAppaire {
+    fn root_hint_subjects(&self) -> &[DistinguishedName] {
+        &[]
+    }
+
+    fn verify_client_cert(
+        &self,
+        certificat: &CertificateDer<'_>,
+        _intermediaires: &[CertificateDer<'_>],
+        _maintenant: UnixTime,
+    ) -> Result<ClientCertVerified, rustls::Error> {
+        match self.hote.appareil(certificat.as_ref()) {
+            Ok(Some(_)) => Ok(ClientCertVerified::assertion()),
+            Ok(None) => Err(rustls::Error::InvalidCertificate(
+                rustls::CertificateError::ApplicationVerificationFailure,
+            )),
+            Err(e) => Err(rustls::Error::General(e)),
+        }
+    }
+
+    fn verify_tls12_signature(
+        &self,
+        message: &[u8],
+        certificat: &CertificateDer<'_>,
+        signature: &DigitallySignedStruct,
+    ) -> Result<HandshakeSignatureValid, rustls::Error> {
+        verify_tls12_signature(message, certificat, signature, &self.algorithmes)
+    }
+
+    fn verify_tls13_signature(
+        &self,
+        message: &[u8],
+        certificat: &CertificateDer<'_>,
+        signature: &DigitallySignedStruct,
+    ) -> Result<HandshakeSignatureValid, rustls::Error> {
+        verify_tls13_signature(message, certificat, signature, &self.algorithmes)
+    }
+
+    fn supported_verify_schemes(&self) -> Vec<SignatureScheme> {
+        self.algorithmes.supported_schemes()
+    }
+}
+
+/// Connexion TLS côté PC. Les lectures attendent au plus jusqu'à `fin`.
+struct Canal {
+    conn: ServerConnection,
+    sock: TcpStream,
+    fin: Instant,
+}
+
+enum Attente {
+    Donnees,
+    Rien,
+    Fin,
+}
+
+fn delai_io(e: &io::Error) -> bool {
+    matches!(
+        e.kind(),
+        io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut
+    )
+}
+
+impl Canal {
+    /// Envoie ce que rustls a préparé
+    fn vider(&mut self) -> io::Result<()> {
+        while self.conn.wants_write() {
+            self.conn.write_tls(&mut self.sock)?;
+        }
+        Ok(())
+    }
+
+    /// Lit des octets chiffrés, au plus jusqu'à `jusqua` ; `Ok(false)` : fin de la connexion
+    fn recevoir(&mut self, jusqua: Instant) -> io::Result<bool> {
+        self.vider()?;
+        let reste = jusqua.saturating_duration_since(Instant::now());
+        if reste.is_zero() {
+            return Err(io::ErrorKind::TimedOut.into());
+        }
+        self.sock.set_read_timeout(Some(reste))?;
+        match self.conn.read_tls(&mut self.sock) {
+            Ok(0) => Ok(false),
+            Ok(_) => {
+                self.conn.process_new_packets().map_err(io::Error::other)?;
+                Ok(true)
+            }
+            Err(e) if delai_io(&e) => Err(io::ErrorKind::TimedOut.into()),
+            Err(e) => Err(e),
+        }
+    }
+
+    fn poignee_de_main(&mut self) -> io::Result<()> {
+        while self.conn.is_handshaking() {
+            if !self.recevoir(self.fin)? {
+                return Err(io::ErrorKind::UnexpectedEof.into());
+            }
+        }
+        self.vider()
+    }
+
+    /// Attend des données au plus `duree`
+    fn attendre(&mut self, duree: Duration) -> io::Result<Attente> {
+        let jusqua = Instant::now() + duree;
+        loop {
+            let etat = self.conn.process_new_packets().map_err(io::Error::other)?;
+            if etat.plaintext_bytes_to_read() > 0 {
+                return Ok(Attente::Donnees);
+            }
+            if etat.peer_has_closed() {
+                return Ok(Attente::Fin);
+            }
+            match self.recevoir(jusqua) {
+                Ok(true) => {}
+                Ok(false) => return Ok(Attente::Fin),
+                Err(e) if e.kind() == io::ErrorKind::TimedOut => return Ok(Attente::Rien),
+                Err(e) => return Err(e),
+            }
+        }
+    }
+
+    fn fermer(&mut self) {
+        self.conn.send_close_notify();
+        let _ = self.vider();
+    }
+}
+
+impl Read for Canal {
+    fn read(&mut self, tampon: &mut [u8]) -> io::Result<usize> {
+        loop {
+            match self.conn.reader().read(tampon) {
+                Ok(n) => return Ok(n),
+                Err(e) if e.kind() == io::ErrorKind::WouldBlock => {}
+                Err(e) => return Err(e),
+            }
+            if !self.recevoir(self.fin)? {
+                return Ok(0);
+            }
+        }
+    }
+}
+
+impl Write for Canal {
+    fn write(&mut self, octets: &[u8]) -> io::Result<usize> {
+        self.conn.writer().write(octets)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        self.conn.writer().flush()?;
+        self.vider()
+    }
+}
+
+fn servir_tls(p: &Arc<Partage>, sock: TcpStream, debut: Instant) {
+    let config = match p.config_tls() {
+        Ok(c) => c,
+        Err(e) => {
+            p.refuser(&e);
+            return;
+        }
+    };
+    let conn = match ServerConnection::new(config) {
+        Ok(c) => c,
+        Err(e) => {
+            p.refuser(&format!("TLS : {e}"));
+            return;
+        }
+    };
+    let mut canal = Canal {
+        conn,
+        sock,
+        fin: debut + DELAI_DEMANDE,
+    };
+    if let Err(e) = canal.poignee_de_main() {
+        // Certificat inconnu ou retiré, ou simple coupure : rien de plus au journal
+        let raison = if e.to_string().contains("ApplicationVerificationFailure") {
+            "appareil inconnu ou retiré".to_owned()
+        } else {
+            format!("poignée de main TLS : {}", erreur_io(&e))
+        };
+        p.refuser(&raison);
+        return;
+    }
+    let certificat = canal
+        .conn
+        .peer_certificates()
+        .and_then(|c| c.first())
+        .map(|c| c.as_ref().to_vec());
+    let appareil = match certificat.as_deref().map(|c| p.hote.appareil(c)) {
+        Some(Ok(Some(nom))) => nom,
+        _ => {
+            p.refuser("appareil inconnu ou retiré");
+            return;
+        }
+    };
+    let mut lecteur = BufReader::new(canal);
+    let r = demande(
+        p,
+        &mut lecteur,
+        &appareil,
+        certificat.as_deref().unwrap_or_default(),
+    );
+    let canal = lecteur.get_mut();
+    canal.fermer();
+    if let Err(e) = r {
+        p.hote.journal(&format!(
+            "Collage : échange avec {appareil} interrompu ({e})"
+        ));
+    }
+}
+
+fn demande(
+    p: &Arc<Partage>,
+    lecteur: &mut BufReader<Canal>,
+    appareil: &str,
+    certificat: &[u8],
+) -> Result<(), String> {
+    let entete = lire_ligne(lecteur, ENTETE_MAX)?.ok_or("connexion fermée")?;
+    let (nom, taille) = match entete.split_once(' ') {
+        Some((n, t)) => (
+            n,
+            Some(
+                t.parse::<usize>()
+                    .ok()
+                    .filter(|t| *t <= TEXTE_MAX)
+                    .ok_or("taille refusée")?,
+            ),
+        ),
+        None => (entete.as_str(), None),
+    };
+    let hote = &p.hote;
+    match (nom, taille) {
+        ("MBCLIP1", Some(n)) => {
+            let mut octets = vec![0u8; n];
+            lecteur.read_exact(&mut octets).map_err(|e| erreur_io(&e))?;
+            let texte = vers_crlf(&String::from_utf8_lossy(&octets));
+            hote.presse_papiers().ecrire(&texte)?;
+            envoyer(lecteur, b"OK\n")?;
+            hote.journal(&format!(
+                "Collage : texte reçu de {appareil}, {} caractères",
+                texte.chars().count()
+            ));
+        }
+        ("MBCOPY1", None) => {
+            let texte = hote.presse_papiers().lire()?.replace("\r\n", "\n");
+            if texte.len() > TEXTE_MAX {
+                return Err("presse-papiers trop long".into());
+            }
+            let mut reponse = format!("MBTEXT {}\n", texte.len()).into_bytes();
+            reponse.extend_from_slice(texte.as_bytes());
+            envoyer(lecteur, &reponse)?;
+            hote.journal(&format!(
+                "Collage : presse-papiers envoyé à {appareil}, {} caractères",
+                texte.chars().count()
+            ));
+        }
+        ("MBSEQ1", None) => {
+            let n = hote.presse_papiers().sequence()?;
+            envoyer(lecteur, format!("MBSEQ {n}\n").as_bytes())?;
+        }
+        ("MBDIAG1", Some(n)) => {
+            let mut octets = vec![0u8; n];
+            lecteur.read_exact(&mut octets).map_err(|e| erreur_io(&e))?;
+            envoyer(lecteur, b"OK\n")?;
+            hote.rapport(appareil, &octets);
+            hote.journal(&format!(
+                "Collage : rapport de l'appli reçu de {appareil} ({n} octets)"
+            ));
+        }
+        ("ACCIO1", None) => synchroniser(p, lecteur, appareil, certificat)?,
+        _ => return Err("demande inconnue".into()),
+    }
+    Ok(())
+}
+
+fn envoyer(lecteur: &mut BufReader<Canal>, octets: &[u8]) -> Result<(), String> {
+    let canal = lecteur.get_mut();
+    canal
+        .write_all(octets)
+        .and_then(|()| canal.flush())
+        .map_err(|e| erreur_io(&e))
+}
+
+fn envoyer_json(lecteur: &mut BufReader<Canal>, message: &Value) -> Result<(), String> {
+    let mut ligne = message.to_string().into_bytes();
+    ligne.push(b'\n');
+    envoyer(lecteur, &ligne)
+}
+
+/// Texte venu de l'iPhone : fins de ligne de Windows
+fn vers_crlf(texte: &str) -> String {
+    texte.replace("\r\n", "\n").replace('\n', "\r\n")
+}
+
+// --- Messages versionnés (`ACCIO1`) ---
+
+fn texte_possibilite(p: Possibilite) -> &'static str {
+    match p {
+        Possibilite::Possible => "ok",
+        Possibilite::AucunEcran => "aucun_ecran",
+        Possibilite::Impossible => "impossible",
+    }
+}
+
+/// Ce que l'écran sait faire, relevé seulement
+fn ecran_releve(hote: &dyn Hote) -> Option<EtatEcran> {
+    hote.ecran().filter(|e| e.releve > 0)
+}
+
+/// Mode appliqué pour un choix, et la raison d'un repli (`aucun_ecran`, `impossible`).
+/// Écran pas encore relevé : le choix tel quel.
+fn applique(ecran: Option<&EtatEcran>, choix: Mode) -> (Mode, Option<&'static str>) {
+    match ecran {
+        None => (choix, None),
+        Some(e) => {
+            let (mode, _) = e.appliquer(choix);
+            let raison = (mode != choix).then(|| texte_possibilite(e.possibilite(choix)));
+            (mode, raison)
+        }
+    }
+}
+
+/// `ecran.modes`, sans `type` ni `version`
+fn vue_ecran(hote: &dyn Hote, appareil: &str) -> Value {
+    let ecran = ecran_releve(hote);
+    let modes: Map<String, Value> = ecran
+        .as_ref()
+        .map(|e| {
+            e.modes()
+                .into_iter()
+                .map(|(m, p)| (m.texte().to_owned(), json!(texte_possibilite(p))))
+                .collect()
+        })
+        .unwrap_or_default();
+    // Définition de l'écran du PC, si connue
+    let dimension = |d: fn(&EtatEcran) -> u32| ecran.as_ref().map(d).filter(|d| *d > 0);
+    json!({
+        "modes": modes,
+        "largeur": dimension(|e| e.largeur),
+        "hauteur": dimension(|e| e.hauteur),
+        "choix": hote.choix(appareil).map(Mode::texte),
+    })
+}
+
+/// Ajoute `type` et `version` à une vue
+fn avec_version(type_: &str, version: u64, vue: &Value) -> Value {
+    let mut m = Map::new();
+    m.insert("type".into(), json!(type_));
+    m.insert("version".into(), json!(version));
+    if let Value::Object(o) = vue {
+        for (k, v) in o {
+            m.insert(k.clone(), v.clone());
+        }
+    }
+    Value::Object(m)
+}
+
+fn synchroniser(
+    p: &Arc<Partage>,
+    lecteur: &mut BufReader<Canal>,
+    appareil: &str,
+    certificat: &[u8],
+) -> Result<(), String> {
+    let hote = p.hote.as_ref();
+    lecteur.get_mut().fin = Instant::now() + DELAI_DEMANDE;
+    let premier = lire_ligne(lecteur, MESSAGE_MAX)?.ok_or("connexion fermée")?;
+    let premier: Value = serde_json::from_str(&premier).unwrap_or(Value::Null);
+    if premier.get("type").and_then(Value::as_str) != Some("bonjour") {
+        return envoyer_json(
+            lecteur,
+            &json!({"type": "erreur", "erreur": "bonjour_attendu"}),
+        );
+    }
+    let protocole = premier
+        .get("protocole")
+        .and_then(Value::as_u64)
+        .unwrap_or(0);
+    if protocole < PROTOCOLE_MIN {
+        return envoyer_json(lecteur, &json!({"type": "mise_a_jour", "qui": "appli"}));
+    }
+    envoyer_json(
+        lecteur,
+        &json!({
+            "type": "bonjour",
+            "protocole": protocole.min(PROTOCOLE),
+            "pc": env!("CARGO_PKG_VERSION"),
+            "appareil": appareil,
+        }),
+    )?;
+    let version_appli = premier.get("appli").and_then(Value::as_str).unwrap_or("?");
+    hote.journal(&format!(
+        "Collage : {appareil} synchronisé (appli {version_appli})"
+    ));
+    hote.actualiser_ecran();
+
+    let mut envoye_pc = Value::Null;
+    let mut envoye_ecran = Value::Null;
+    let mut evenement_vu = p.evenements.dernier();
+    let mut dernier_message = Instant::now();
+    let mut verifie = Instant::now();
+    loop {
+        // Ce qui a changé depuis le dernier envoi
+        let pc = hote.pc();
+        if pc != envoye_pc {
+            envoyer_json(lecteur, &avec_version("pc.etat", p.version(), &pc))?;
+            envoye_pc = pc;
+        }
+        let ecran = vue_ecran(hote, appareil);
+        if ecran != envoye_ecran {
+            envoyer_json(lecteur, &avec_version("ecran.modes", p.version(), &ecran))?;
+            envoye_ecran = ecran;
+        }
+        for e in p.evenements.depuis(&mut evenement_vu) {
+            envoyer_json(lecteur, &json!({"type": "pc.evenement", "evenement": e}))?;
+        }
+        if p.arret.load(Ordering::Acquire) {
+            return Ok(());
+        }
+        if verifie.elapsed() >= REVERIFICATION {
+            verifie = Instant::now();
+            if !matches!(hote.appareil(certificat), Ok(Some(_))) {
+                hote.journal(&format!("Collage : {appareil} retiré, connexion fermée"));
+                return Ok(());
+            }
+        }
+        // Un message de l'appli ?
+        if lecteur.buffer().is_empty() {
+            match lecteur
+                .get_mut()
+                .attendre(SONDAGE)
+                .map_err(|e| erreur_io(&e))?
+            {
+                Attente::Donnees => {}
+                Attente::Rien => {
+                    if dernier_message.elapsed() > SILENCE_MAX {
+                        return Ok(());
+                    }
+                    continue;
+                }
+                Attente::Fin => return Ok(()),
+            }
+        }
+        lecteur.get_mut().fin = Instant::now() + DELAI_DEMANDE;
+        let Some(ligne) = lire_ligne(lecteur, MESSAGE_MAX)? else {
+            return Ok(());
+        };
+        dernier_message = Instant::now();
+        let reponse = traiter(p, appareil, &ligne);
+        envoyer_json(lecteur, &reponse)?;
+    }
+}
+
+/// Réponse à un message de l'appli
+fn traiter(p: &Partage, appareil: &str, ligne: &str) -> Value {
+    let Ok(message) = serde_json::from_str::<Value>(ligne) else {
+        return json!({"type": "erreur", "erreur": "illisible"});
+    };
+    let id = message.get("id").cloned().unwrap_or(Value::Null);
+    match message.get("type").and_then(Value::as_str) {
+        Some("ping") => json!({"type": "pong", "id": id}),
+        Some("ecran.choix") => {
+            let mode = message
+                .get("mode")
+                .and_then(Value::as_str)
+                .and_then(Mode::depuis);
+            let version = message.get("version").and_then(Value::as_u64);
+            let (Some(mode), Some(version)) = (mode, version) else {
+                return json!({"type": "erreur", "id": id, "erreur": "illisible"});
+            };
+            choisir(p, appareil, &id, mode, version)
+        }
+        Some(_) => json!({"type": "erreur", "id": id, "erreur": "inconnu"}),
+        None => json!({"type": "erreur", "id": id, "erreur": "illisible"}),
+    }
+}
+
+/// Garde le choix s'il n'est pas plus ancien que le dernier accepté ; répond avec le mode qui
+/// sera appliqué au début de la prochaine session
+fn choisir(p: &Partage, appareil: &str, id: &Value, mode: Mode, version: u64) -> Value {
+    let hote = p.hote.as_ref();
+    let Ok(mut versions) = p.versions_choix.lock() else {
+        return json!({"type": "erreur", "id": id, "erreur": "indisponible"});
+    };
+    let gardee = versions.get(appareil).copied();
+    let en_retard = gardee.is_some_and(|g| version < g);
+    let (choix, version) = if en_retard {
+        (
+            hote.choix(appareil).unwrap_or(mode),
+            gardee.unwrap_or(version),
+        )
+    } else {
+        if let Err(e) = hote.garder_choix(appareil, mode) {
+            hote.journal(&format!("Collage : choix de l'écran non gardé ({e})"));
+            return json!({"type": "erreur", "id": id, "erreur": "indisponible"});
+        }
+        versions.insert(appareil.to_owned(), version);
+        (mode, version)
+    };
+    drop(versions);
+    let ecran = ecran_releve(hote);
+    let (applique, raison) = applique(ecran.as_ref(), choix);
+    let mut r = json!({
+        "type": "ecran.choix",
+        "id": id,
+        "choix": choix.texte(),
+        "mode": applique.texte(),
+        "raison": raison,
+        "version": version,
+    });
+    if en_retard {
+        r["ignore"] = json!(true);
+    } else {
+        hote.journal(&format!(
+            "Collage : écran « {} » choisi par {appareil}",
+            choix.texte()
+        ));
+    }
+    r
+}
+
+// --- Outils ---
+
+/// Lit une ligne (sans `\n` ni `\r`) d'au plus `max` octets. `None` : fin de la connexion.
+pub fn lire_ligne(lecture: &mut impl BufRead, max: usize) -> Result<Option<String>, String> {
+    let mut octets = Vec::new();
+    let limite = u64::try_from(max).unwrap_or(u64::MAX).saturating_add(1);
+    let n = lecture
+        .take(limite)
+        .read_until(b'\n', &mut octets)
+        .map_err(|e| erreur_io(&e))?;
+    if n == 0 {
+        return Ok(None);
+    }
+    if octets.last() != Some(&b'\n') {
+        return Err(if octets.len() > max {
+            "ligne trop longue".into()
+        } else {
+            "connexion coupée".into()
+        });
+    }
+    octets.pop();
+    if octets.last() == Some(&b'\r') {
+        octets.pop();
+    }
+    String::from_utf8(octets)
+        .map(Some)
+        .map_err(|_| "ligne illisible".into())
+}
+
+fn erreur_io(e: &io::Error) -> String {
+    if delai_io(e) {
+        "délai dépassé".into()
+    } else {
+        e.to_string()
+    }
+}
+
+// --- Client (client d'essai et tests) ---
+
+/// Client du canal, comme l'appli Accio PC : épingle le certificat du PC, présente le sien
+pub mod client {
+    use std::io::{BufReader, Read, Write};
+    use std::net::{SocketAddr, TcpStream};
+    use std::sync::Arc;
+    use std::time::Duration;
+
+    use rustls::pki_types::{CertificateDer, PrivateKeyDer, ServerName};
+    use rustls::{ClientConfig, ClientConnection, StreamOwned};
+
+    pub type Flux = StreamOwned<ClientConnection, TcpStream>;
+
+    pub fn connecter(
+        adresse: SocketAddr,
+        certificat_pc: CertificateDer<'static>,
+        certificat: CertificateDer<'static>,
+        cle: PrivateKeyDer<'static>,
+    ) -> Result<BufReader<Flux>, String> {
+        let fournisseur = Arc::new(rustls::crypto::ring::default_provider());
+        let epingle = Arc::new(crate::moteur::CertificatEpingle {
+            attendu: certificat_pc,
+            algorithmes: fournisseur.signature_verification_algorithms,
+        });
+        let config = ClientConfig::builder_with_provider(fournisseur)
+            .with_safe_default_protocol_versions()
+            .map_err(|e| format!("TLS : {e}"))?
+            .dangerous()
+            .with_custom_certificate_verifier(epingle)
+            .with_client_auth_cert(vec![certificat], cle)
+            .map_err(|e| format!("identité de l'appareil : {e}"))?;
+        let nom = ServerName::try_from("accio-pc").map_err(|e| e.to_string())?;
+        let conn = ClientConnection::new(Arc::new(config), nom).map_err(|e| e.to_string())?;
+        let sock = TcpStream::connect_timeout(&adresse, Duration::from_secs(5))
+            .map_err(|e| format!("connexion : {e}"))?;
+        sock.set_read_timeout(Some(Duration::from_secs(15)))
+            .map_err(|e| e.to_string())?;
+        let mut flux = StreamOwned::new(conn, sock);
+        // Poignée de main tout de suite : un refus se voit ici
+        while flux.conn.is_handshaking() {
+            flux.conn
+                .complete_io(&mut flux.sock)
+                .map_err(|e| format!("poignée de main : {e}"))?;
+        }
+        Ok(BufReader::new(flux))
+    }
+
+    pub fn envoyer(flux: &mut BufReader<Flux>, octets: &[u8]) -> Result<(), String> {
+        flux.get_mut()
+            .write_all(octets)
+            .and_then(|()| flux.get_mut().flush())
+            .map_err(|e| format!("envoi : {e}"))
+    }
+
+    pub fn ligne(flux: &mut BufReader<Flux>) -> Result<String, String> {
+        super::lire_ligne(flux, super::MESSAGE_MAX)?.ok_or_else(|| "connexion fermée".into())
+    }
+
+    /// `MBCOPY1` : texte du presse-papiers du PC
+    pub fn copier(flux: &mut BufReader<Flux>) -> Result<String, String> {
+        envoyer(flux, b"MBCOPY1\n")?;
+        let entete = ligne(flux)?;
+        let n = entete
+            .strip_prefix("MBTEXT ")
+            .and_then(|n| n.parse::<usize>().ok())
+            .ok_or_else(|| format!("réponse inattendue : {entete}"))?;
+        let mut octets = vec![0u8; n];
+        flux.read_exact(&mut octets)
+            .map_err(|e| format!("lecture : {e}"))?;
+        String::from_utf8(octets).map_err(|_| "texte illisible".into())
+    }
+
+    /// `MBCLIP1` : texte mis dans le presse-papiers du PC ; réponse du PC
+    pub fn coller(flux: &mut BufReader<Flux>, texte: &str) -> Result<String, String> {
+        let mut demande = format!("MBCLIP1 {}\n", texte.len()).into_bytes();
+        demande.extend_from_slice(texte.as_bytes());
+        envoyer(flux, &demande)?;
+        ligne(flux)
+    }
+
+    /// Lit des lignes JSON jusqu'à ce que `garder` en accepte une
+    pub fn attendre_message(
+        flux: &mut BufReader<Flux>,
+        garder: impl Fn(&serde_json::Value) -> bool,
+    ) -> Result<serde_json::Value, String> {
+        loop {
+            let l = ligne(flux)?;
+            let v: serde_json::Value =
+                serde_json::from_str(&l).map_err(|_| format!("message illisible : {l}"))?;
+            if garder(&v) {
+                return Ok(v);
+            }
+        }
+    }
+}
+
+/// Client et serveur d'essai du canal (développement) :
+///
+/// - `accio-pc essai-collage serveur <dossier de config du moteur> <port> [<secondes>]` : le canal
+///   seul (300 s par défaut), sans
+///   service ni droits d'administrateur (moteur d'essai d'`outils/moteur-essai.ps1`), avec le
+///   presse-papiers de la session ; affiche son journal et un code manuel ;
+/// - `accio-pc essai-collage <ip:port> code <code>` : code manuel ; affiche ce que le PC envoie ;
+/// - `accio-pc essai-collage <ip:port> <certificat du PC> <certificat> <clé> <commande>`, fichiers
+///   PEM, commande `copier`, `coller <texte>`, `seq`, `diag <fichier JSON>` ou
+///   `sync <secondes> [<mode>]` (messages versionnés, choix du mode de l'écran).
+pub fn essai(args: &[String]) -> Result<(), String> {
+    use rustls::pki_types::pem::PemObject;
+    use rustls::pki_types::{CertificateDer, PrivateKeyDer};
+
+    let arg = |i: usize| args.get(i).map(String::as_str);
+    #[cfg(windows)]
+    if arg(0) == Some("serveur") {
+        let (Some(dossier), Some(port)) = (arg(1), arg(2).and_then(|p| p.parse::<u16>().ok()))
+        else {
+            return Err("dossier de config du moteur et port attendus".into());
+        };
+        let duree = arg(3).and_then(|s| s.parse().ok()).unwrap_or(300);
+        return essai::serveur(
+            std::path::Path::new(dossier),
+            port,
+            Duration::from_secs(duree),
+        );
+    }
+    let adresse: SocketAddr = args
+        .first()
+        .and_then(|a| a.parse().ok())
+        .ok_or("adresse attendue (ip:port)")?;
+    if arg(1) == Some("code") {
+        let code = arg(2)
+            .and_then(code_manuel::normaliser)
+            .ok_or("code de 12 caractères attendu")?;
+        let s = TcpStream::connect_timeout(&adresse, Duration::from_secs(5))
+            .map_err(|e| format!("connexion : {e}"))?;
+        s.set_read_timeout(Some(DELAI_CODE))
+            .map_err(|e| e.to_string())?;
+        let mut lecture = BufReader::new(s.try_clone().map_err(|e| e.to_string())?);
+        let mut ecriture = s;
+        return match code_manuel::demander(&code, &mut lecture, &mut ecriture)? {
+            Ok(contenu) => {
+                println!("Accepté : {}", String::from_utf8_lossy(&contenu));
+                Ok(())
+            }
+            Err(refus) => Err(format!("Refusé : {refus:?}")),
+        };
+    }
+    let (Some(pc), Some(certificat), Some(cle), Some(commande)) = (arg(1), arg(2), arg(3), arg(4))
+    else {
+        return Err("certificat du PC, certificat, clé et commande attendus".into());
+    };
+    let pc = CertificateDer::from_pem_file(pc).map_err(|e| format!("{pc} : {e}"))?;
+    let certificat =
+        CertificateDer::from_pem_file(certificat).map_err(|e| format!("{certificat} : {e}"))?;
+    let cle = PrivateKeyDer::from_pem_file(cle).map_err(|e| format!("{cle} : {e}"))?;
+    let mut f = client::connecter(adresse, pc, certificat, cle)?;
+    match (commande, arg(5)) {
+        ("copier", _) => {
+            let texte = client::copier(&mut f)?;
+            println!("{} caractères :\n{texte}", texte.chars().count());
+        }
+        ("coller", Some(texte)) => println!("{}", client::coller(&mut f, texte)?),
+        ("seq", _) => {
+            client::envoyer(&mut f, b"MBSEQ1\n")?;
+            println!("{}", client::ligne(&mut f)?);
+        }
+        ("diag", Some(fichier)) => {
+            let rapport = std::fs::read(fichier).map_err(|e| format!("{fichier} : {e}"))?;
+            let mut demande = format!("MBDIAG1 {}\n", rapport.len()).into_bytes();
+            demande.extend_from_slice(&rapport);
+            client::envoyer(&mut f, &demande)?;
+            println!("{}", client::ligne(&mut f)?);
+        }
+        ("sync", secondes) => {
+            let duree = Duration::from_secs(secondes.and_then(|s| s.parse().ok()).unwrap_or(10));
+            let bonjour = json!({"type": "bonjour", "protocole": PROTOCOLE, "appli": "essai"});
+            client::envoyer(&mut f, format!("ACCIO1\n{bonjour}\n").as_bytes())?;
+            if let Some(mode) = arg(6) {
+                let version = std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map_or(0, |d| d.as_millis());
+                let choix =
+                    json!({"type": "ecran.choix", "id": 0, "mode": mode, "version": version});
+                client::envoyer(&mut f, format!("{choix}\n").as_bytes())?;
+            }
+            let fin = Instant::now() + duree;
+            let mut id = 1u64;
+            while Instant::now() < fin {
+                client::envoyer(
+                    &mut f,
+                    format!("{}\n", json!({"type": "ping", "id": id})).as_bytes(),
+                )?;
+                client::attendre_message(&mut f, |m| {
+                    println!("{m}");
+                    m["type"] == "pong" && m["id"] == id
+                })?;
+                id += 1;
+                std::thread::sleep(Duration::from_secs(2));
+            }
+        }
+        _ => return Err("commande inconnue".into()),
+    }
+    Ok(())
+}
+
+/// Serveur d'essai : le canal avec le moteur d'essai, sans service
+#[cfg(windows)]
+mod essai {
+    use super::*;
+    use std::path::{Path, PathBuf};
+
+    struct HoteEssai {
+        dossier: PathBuf,
+        presse_papiers: crate::presse_papiers::Agent,
+        choix: Mutex<HashMap<String, Mode>>,
+        code: Mutex<Option<Arc<CodeManuel>>>,
+    }
+
+    impl Hote for HoteEssai {
+        fn identite(&self) -> Result<Arc<Identite>, String> {
+            crate::identite::charger(&self.dossier).map(Arc::new)
+        }
+        fn appareil(&self, certificat: &[u8]) -> Result<Option<String>, String> {
+            crate::identite::appareil(
+                &self.dossier.join(crate::config_moteur::FICHIER_ETAT),
+                certificat,
+            )
+        }
+        fn presse_papiers(&self) -> &dyn PressePapiers {
+            &self.presse_papiers
+        }
+        fn pc(&self) -> Value {
+            json!({"nom": "essai", "moteur": "pret"})
+        }
+        fn ecran(&self) -> Option<EtatEcran> {
+            Some(EtatEcran {
+                pilote: true,
+                ecrans_pc: 1,
+                largeur: 2560,
+                hauteur: 1440,
+                releve: crate::ecran_session::maintenant(),
+                ..Default::default()
+            })
+        }
+        fn choix(&self, appareil: &str) -> Option<Mode> {
+            self.choix.lock().ok()?.get(appareil).copied()
+        }
+        fn garder_choix(&self, appareil: &str, mode: Mode) -> Result<(), String> {
+            self.choix
+                .lock()
+                .map_err(|_| "verrou")?
+                .insert(appareil.to_owned(), mode);
+            Ok(())
+        }
+        fn actualiser_ecran(&self) {}
+        fn code_manuel(&self) -> Option<Arc<CodeManuel>> {
+            self.code.lock().ok()?.clone()
+        }
+        fn code_annule(&self) {
+            if let Ok(mut c) = self.code.lock() {
+                *c = None;
+            }
+        }
+        fn rapport(&self, appareil: &str, rapport: &[u8]) {
+            self.journal(&format!(
+                "Rapport de {appareil} : {} octets, JSON {}",
+                rapport.len(),
+                if serde_json::from_slice::<Value>(rapport).is_ok() {
+                    "lisible"
+                } else {
+                    "illisible"
+                }
+            ));
+        }
+        fn journal(&self, ligne: &str) {
+            println!("{} {ligne}", crate::ecran_session::maintenant());
+        }
+    }
+
+    pub fn serveur(dossier: &Path, port: u16, duree: Duration) -> Result<(), String> {
+        let code = CodeManuel::nouveau(&json!({"essai": true, "code": "1234"}))?;
+        println!("Code manuel : {}", code.affichage());
+        let hote = Arc::new(HoteEssai {
+            dossier: dossier.to_path_buf(),
+            presse_papiers: crate::presse_papiers::Agent::local(),
+            choix: Mutex::new(HashMap::new()),
+            code: Mutex::new(Some(Arc::new(code))),
+        });
+        // Identité lisible tout de suite, sinon rien ne sert
+        hote.identite()?;
+        let serveur = Serveur::demarrer(
+            hote,
+            Arc::new(Evenements::default()),
+            SocketAddr::from((Ipv4Addr::LOCALHOST, port)),
+        )?;
+        println!("À l'écoute sur {}", serveur.adresse());
+        std::thread::sleep(duree);
+        serveur.arreter();
+        Ok(())
+    }
+}
+
+// --- Service Windows ---
+
+/// Ce que le service donne au canal : le cœur, le presse-papiers de la session, l'identité et
+/// l'état du moteur
+#[cfg(windows)]
+pub struct HoteService {
+    coeur: Arc<crate::coeur::Coeur>,
+    presse_papiers: crate::presse_papiers::Agent,
+    /// Dossier de config du moteur (certificat, clé, état)
+    dossier: std::path::PathBuf,
+    /// Identité lue, avec la taille et la date de ses fichiers
+    identite: Mutex<Option<(Vec<Signature>, Arc<Identite>)>>,
+    ecran: Mutex<Option<(Option<std::time::SystemTime>, EtatEcran)>>,
+}
+
+#[cfg(windows)]
+impl HoteService {
+    pub fn nouveau(
+        coeur: Arc<crate::coeur::Coeur>,
+        presse_papiers: crate::presse_papiers::Agent,
+        dossier: std::path::PathBuf,
+    ) -> Self {
+        Self {
+            coeur,
+            presse_papiers,
+            dossier,
+            identite: Mutex::new(None),
+            ecran: Mutex::new(None),
+        }
+    }
+}
+
+/// Taille et date d'un fichier : changées, il est relu
+#[cfg(windows)]
+type Signature = (u64, Option<std::time::SystemTime>);
+
+#[cfg(windows)]
+fn signature(chemin: &std::path::Path) -> Signature {
+    std::fs::metadata(chemin).map_or((0, None), |m| (m.len(), m.modified().ok()))
+}
+
+#[cfg(windows)]
+impl Hote for HoteService {
+    fn identite(&self) -> Result<Arc<Identite>, String> {
+        use crate::config_moteur::{CERTIFICAT, CLE};
+        // Relue si le moteur l'a recréée (fichiers changés)
+        let cle = vec![
+            signature(&self.dossier.join(CERTIFICAT)),
+            signature(&self.dossier.join(CLE)),
+        ];
+        let mut place = self.identite.lock().map_err(|_| "verrou de l'identité")?;
+        if let Some((c, i)) = place.as_ref()
+            && *c == cle
+        {
+            return Ok(Arc::clone(i));
+        }
+        let i = Arc::new(crate::identite::charger(&self.dossier)?);
+        *place = Some((cle, Arc::clone(&i)));
+        Ok(i)
+    }
+
+    fn appareil(&self, certificat: &[u8]) -> Result<Option<String>, String> {
+        crate::identite::appareil(
+            &self.dossier.join(crate::config_moteur::FICHIER_ETAT),
+            certificat,
+        )
+    }
+
+    fn presse_papiers(&self) -> &dyn PressePapiers {
+        &self.presse_papiers
+    }
+
+    fn pc(&self) -> Value {
+        self.coeur.vue_pc()
+    }
+
+    fn ecran(&self) -> Option<EtatEcran> {
+        let dossier = crate::ecran_session::dossier().ok()?;
+        let fichier = crate::ecran_session::chemin_etat_ecran(&dossier);
+        let date = std::fs::metadata(&fichier).and_then(|m| m.modified()).ok();
+        let mut place = self.ecran.lock().ok()?;
+        if let Some((d, e)) = place.as_ref()
+            && *d == date
+        {
+            return Some(e.clone());
+        }
+        let e = crate::ecran_session::lire_etat_ecran(&dossier);
+        *place = Some((date, e.clone()));
+        Some(e)
+    }
+
+    fn choix(&self, appareil: &str) -> Option<Mode> {
+        let dossier = crate::ecran_session::dossier().ok()?;
+        crate::ecran_session::lire_choix(&dossier)
+            .get(appareil)
+            .copied()
+    }
+
+    fn garder_choix(&self, appareil: &str, mode: Mode) -> Result<(), String> {
+        let dossier = crate::ecran_session::dossier()?;
+        crate::ecran_session::choisir(&dossier, appareil, mode).map(|_| ())
+    }
+
+    fn actualiser_ecran(&self) {
+        self.coeur.actualiser_ecran();
+    }
+
+    fn code_manuel(&self) -> Option<Arc<CodeManuel>> {
+        self.coeur.code_manuel()
+    }
+
+    fn code_annule(&self) {
+        self.coeur.code_annule();
+    }
+
+    fn rapport(&self, appareil: &str, rapport: &[u8]) {
+        self.coeur.rapport_appli(appareil, rapport);
+    }
+
+    fn journal(&self, ligne: &str) {
+        self.coeur.journal(ligne);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use rustls::pki_types::{PrivateKeyDer, PrivatePkcs8KeyDer};
+    use std::io::BufReader;
+
+    /// Ce qui reste à lire est-il vide (connexion fermée par le PC) ?
+    fn ferme(flux: &mut BufReader<client::Flux>) -> bool {
+        matches!(flux.fill_buf().map(<[u8]>::is_empty), Ok(true) | Err(_))
+    }
+
+    struct Certifie {
+        certificat: CertificateDer<'static>,
+        cle: Vec<u8>,
+    }
+
+    impl Certifie {
+        fn nouveau(nom: &str) -> Self {
+            let c = rcgen::generate_simple_self_signed(vec![nom.into()]).expect("certificat");
+            Self {
+                certificat: c.cert.der().clone(),
+                cle: c.signing_key.serialize_der(),
+            }
+        }
+
+        fn cle(&self) -> PrivateKeyDer<'static> {
+            PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(self.cle.clone()))
+        }
+    }
+
+    #[derive(Default)]
+    struct FauxPressePapiers {
+        texte: Mutex<String>,
+        sequence: Mutex<u32>,
+    }
+
+    impl PressePapiers for FauxPressePapiers {
+        fn sequence(&self) -> Result<u32, String> {
+            Ok(*self.sequence.lock().expect("verrou"))
+        }
+        fn lire(&self) -> Result<String, String> {
+            Ok(self.texte.lock().expect("verrou").clone())
+        }
+        fn ecrire(&self, texte: &str) -> Result<(), String> {
+            *self.texte.lock().expect("verrou") = texte.to_owned();
+            *self.sequence.lock().expect("verrou") += 1;
+            Ok(())
+        }
+    }
+
+    struct FauxHote {
+        pc: Certifie,
+        appareils: Mutex<Vec<(Vec<u8>, String)>>,
+        presse: FauxPressePapiers,
+        etat: Mutex<Value>,
+        ecran: Mutex<Option<EtatEcran>>,
+        choix: Mutex<HashMap<String, Mode>>,
+        code: Mutex<Option<Arc<CodeManuel>>>,
+        annule: AtomicBool,
+        rapports: Mutex<Vec<(String, Vec<u8>)>>,
+        journal: Mutex<Vec<String>>,
+    }
+
+    impl Hote for FauxHote {
+        fn identite(&self) -> Result<Arc<Identite>, String> {
+            Ok(Arc::new(Identite {
+                certificat: self.pc.certificat.clone(),
+                cle: self.pc.cle(),
+            }))
+        }
+        fn appareil(&self, certificat: &[u8]) -> Result<Option<String>, String> {
+            Ok(self
+                .appareils
+                .lock()
+                .expect("verrou")
+                .iter()
+                .find(|(c, _)| c == certificat)
+                .map(|(_, n)| n.clone()))
+        }
+        fn presse_papiers(&self) -> &dyn PressePapiers {
+            &self.presse
+        }
+        fn pc(&self) -> Value {
+            self.etat.lock().expect("verrou").clone()
+        }
+        fn ecran(&self) -> Option<EtatEcran> {
+            self.ecran.lock().expect("verrou").clone()
+        }
+        fn choix(&self, appareil: &str) -> Option<Mode> {
+            self.choix.lock().expect("verrou").get(appareil).copied()
+        }
+        fn garder_choix(&self, appareil: &str, mode: Mode) -> Result<(), String> {
+            self.choix
+                .lock()
+                .expect("verrou")
+                .insert(appareil.to_owned(), mode);
+            Ok(())
+        }
+        fn actualiser_ecran(&self) {}
+        fn code_manuel(&self) -> Option<Arc<CodeManuel>> {
+            self.code.lock().expect("verrou").clone()
+        }
+        fn code_annule(&self) {
+            self.annule.store(true, Ordering::Release);
+            *self.code.lock().expect("verrou") = None;
+        }
+        fn rapport(&self, appareil: &str, rapport: &[u8]) {
+            self.rapports
+                .lock()
+                .expect("verrou")
+                .push((appareil.to_owned(), rapport.to_vec()));
+        }
+        fn journal(&self, ligne: &str) {
+            self.journal.lock().expect("verrou").push(ligne.to_owned());
+        }
+    }
+
+    struct Banc {
+        hote: Arc<FauxHote>,
+        evenements: Arc<Evenements>,
+        serveur: Serveur,
+        iphone: Certifie,
+    }
+
+    impl Banc {
+        fn nouveau() -> Self {
+            let iphone = Certifie::nouveau("iphone");
+            let hote = Arc::new(FauxHote {
+                pc: Certifie::nouveau("accio-pc"),
+                appareils: Mutex::new(vec![(iphone.certificat.to_vec(), "iPhone".into())]),
+                presse: FauxPressePapiers::default(),
+                etat: Mutex::new(json!({"nom": "PC", "moteur": "pret"})),
+                ecran: Mutex::new(None),
+                choix: Mutex::new(HashMap::new()),
+                code: Mutex::new(None),
+                annule: AtomicBool::new(false),
+                rapports: Mutex::new(Vec::new()),
+                journal: Mutex::new(Vec::new()),
+            });
+            let evenements = Arc::new(Evenements::default());
+            // 127.0.0.1 seulement : aucune fenêtre du pare-feu pendant les essais
+            let serveur = Serveur::demarrer(
+                Arc::clone(&hote) as Arc<dyn Hote>,
+                Arc::clone(&evenements),
+                SocketAddr::from((Ipv4Addr::LOCALHOST, 0)),
+            )
+            .expect("serveur");
+            Self {
+                hote,
+                evenements,
+                serveur,
+                iphone,
+            }
+        }
+
+        fn client(&self, qui: &Certifie) -> Result<BufReader<client::Flux>, String> {
+            client::connecter(
+                self.serveur.adresse(),
+                self.hote.pc.certificat.clone(),
+                qui.certificat.clone(),
+                qui.cle(),
+            )
+        }
+
+        /// Le client est-il refusé ? (à la poignée de main ou à la première demande)
+        fn refuse(&self, qui: &Certifie) -> bool {
+            match self.client(qui) {
+                Err(_) => true,
+                Ok(mut f) => {
+                    let _ = client::envoyer(&mut f, b"MBSEQ1\n");
+                    client::ligne(&mut f).is_err()
+                }
+            }
+        }
+
+        fn journal(&self) -> String {
+            self.hote.journal.lock().expect("verrou").join("\n")
+        }
+    }
+
+    #[test]
+    fn anciens_messages() {
+        let b = Banc::nouveau();
+        // iPhone → PC : fins de ligne de Windows
+        let mut f = b.client(&b.iphone).expect("connexion");
+        assert_eq!(
+            client::coller(&mut f, "secret\nligne 2").expect("collé"),
+            "OK"
+        );
+        assert_eq!(
+            *b.hote.presse.texte.lock().expect("verrou"),
+            "secret\r\nligne 2"
+        );
+        // Une demande par connexion
+        assert!(ferme(&mut f));
+        // PC → iPhone : fins de ligne de l'iPhone
+        let mut f = b.client(&b.iphone).expect("connexion");
+        assert_eq!(client::copier(&mut f).expect("copié"), "secret\nligne 2");
+        let mut f = b.client(&b.iphone).expect("connexion");
+        client::envoyer(&mut f, b"MBSEQ1\n").expect("envoi");
+        assert_eq!(client::ligne(&mut f).expect("réponse"), "MBSEQ 1");
+        // Presse-papiers vide
+        *b.hote.presse.texte.lock().expect("verrou") = String::new();
+        let mut f = b.client(&b.iphone).expect("connexion");
+        assert_eq!(client::copier(&mut f).expect("copié"), "");
+        // Rapport de l'appli
+        let mut f = b.client(&b.iphone).expect("connexion");
+        let rapport = br#"{"appli":"0.13.0"}"#;
+        let mut demande = format!("MBDIAG1 {}\n", rapport.len()).into_bytes();
+        demande.extend_from_slice(rapport);
+        client::envoyer(&mut f, &demande).expect("envoi");
+        assert_eq!(client::ligne(&mut f).expect("réponse"), "OK");
+        let fin = Instant::now() + Duration::from_secs(5);
+        while b.hote.rapports.lock().expect("verrou").is_empty() && Instant::now() < fin {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert_eq!(
+            b.hote.rapports.lock().expect("verrou")[0],
+            ("iPhone".to_owned(), rapport.to_vec())
+        );
+        // Demande inconnue, taille refusée : connexion fermée sans réponse
+        let mut f = b.client(&b.iphone).expect("connexion");
+        client::envoyer(&mut f, b"MBRIEN1\n").expect("envoi");
+        assert!(client::ligne(&mut f).is_err());
+        let mut f = b.client(&b.iphone).expect("connexion");
+        client::envoyer(&mut f, format!("MBCLIP1 {}\n", TEXTE_MAX + 1).as_bytes()).expect("envoi");
+        assert!(client::ligne(&mut f).is_err());
+        // Jamais de texte collé au journal
+        let journal = b.journal();
+        assert!(journal.contains("texte reçu de iPhone, 15 caractères"));
+        assert!(!journal.contains("secret"));
+    }
+
+    #[test]
+    fn seuls_les_appareils_appaires() {
+        let b = Banc::nouveau();
+        // Certificat inconnu
+        assert!(b.refuse(&Certifie::nouveau("inconnu")));
+        // Retiré du moteur : refusé aussitôt
+        assert!(!b.refuse(&b.iphone));
+        b.hote.appareils.lock().expect("verrou").clear();
+        assert!(b.refuse(&b.iphone));
+        // Faux PC : l'appareil refuse son certificat
+        let faux = client::connecter(
+            b.serveur.adresse(),
+            Certifie::nouveau("faux").certificat,
+            b.iphone.certificat.clone(),
+            b.iphone.cle(),
+        );
+        assert!(faux.is_err());
+        // Sans certificat d'appareil
+        let fournisseur = Arc::new(rustls::crypto::ring::default_provider());
+        let epingle = Arc::new(crate::moteur::CertificatEpingle {
+            attendu: b.hote.pc.certificat.clone(),
+            algorithmes: fournisseur.signature_verification_algorithms,
+        });
+        let config = rustls::ClientConfig::builder_with_provider(fournisseur)
+            .with_safe_default_protocol_versions()
+            .expect("TLS")
+            .dangerous()
+            .with_custom_certificate_verifier(epingle)
+            .with_no_client_auth();
+        let nom = rustls::pki_types::ServerName::try_from("accio-pc").expect("nom");
+        let mut conn = rustls::ClientConnection::new(Arc::new(config), nom).expect("connexion TLS");
+        let mut sock = TcpStream::connect(b.serveur.adresse()).expect("connexion");
+        sock.set_read_timeout(Some(Duration::from_secs(5)))
+            .expect("délai");
+        let mut refuse = false;
+        for _ in 0..10 {
+            if conn.complete_io(&mut sock).is_err() {
+                refuse = true;
+                break;
+            }
+            if !conn.is_handshaking() {
+                let mut f = rustls::Stream::new(&mut conn, &mut sock);
+                let _ = f.write_all(b"MBSEQ1\n");
+                let mut r = [0u8; 8];
+                refuse = !matches!(f.read(&mut r), Ok(n) if n > 0);
+                break;
+            }
+        }
+        assert!(refuse);
+        assert!(b.journal().contains("connexion refusée"));
+    }
+
+    fn ecran_releve_essai() -> EtatEcran {
+        EtatEcran {
+            pilote: true,
+            ecrans_pc: 0,
+            largeur: 0,
+            hauteur: 0,
+            releve: 1,
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn synchronisation() {
+        let b = Banc::nouveau();
+        let mut f = b.client(&b.iphone).expect("connexion");
+        client::envoyer(
+            &mut f,
+            b"ACCIO1\n{\"type\":\"bonjour\",\"protocole\":1,\"appli\":\"0.13.0\"}\n",
+        )
+        .expect("envoi");
+        let bonjour = client::attendre_message(&mut f, |_| true).expect("bonjour");
+        assert_eq!(
+            bonjour,
+            json!({"type": "bonjour", "protocole": 1, "pc": env!("CARGO_PKG_VERSION"),
+                   "appareil": "iPhone"})
+        );
+        let pc = client::attendre_message(&mut f, |m| m["type"] == "pc.etat").expect("pc.etat");
+        assert_eq!(pc["nom"], "PC");
+        let v1 = pc["version"].as_u64().expect("version");
+        // Écran pas encore relevé : aucun mode
+        let modes =
+            client::attendre_message(&mut f, |m| m["type"] == "ecran.modes").expect("modes");
+        assert_eq!(modes["modes"], json!({}));
+        assert_eq!(modes["choix"], Value::Null);
+        assert!(modes["version"].as_u64().expect("version") > v1);
+
+        // Relevé : aucun écran branché au PC
+        *b.hote.ecran.lock().expect("verrou") = Some(ecran_releve_essai());
+        let modes =
+            client::attendre_message(&mut f, |m| m["type"] == "ecran.modes").expect("modes");
+        assert_eq!(
+            modes["modes"],
+            json!({"eteint": "ok", "cote": "aucun_ecran", "meme": "aucun_ecran",
+                   "telquel": "aucun_ecran"})
+        );
+
+        // Choix : gardé, mode appliqué et raison du repli
+        client::envoyer(
+            &mut f,
+            b"{\"type\":\"ecran.choix\",\"id\":1,\"mode\":\"cote\",\"version\":1000}\n",
+        )
+        .expect("envoi");
+        let r = client::attendre_message(&mut f, |m| m["type"] == "ecran.choix").expect("choix");
+        assert_eq!(
+            r,
+            json!({"type": "ecran.choix", "id": 1, "choix": "cote", "mode": "eteint",
+                   "raison": "aucun_ecran", "version": 1000})
+        );
+        assert_eq!(b.hote.choix("iPhone"), Some(Mode::Cote));
+        let modes =
+            client::attendre_message(&mut f, |m| m["type"] == "ecran.modes").expect("modes");
+        assert_eq!(modes["choix"], "cote");
+        // Choix en retard : écarté
+        client::envoyer(
+            &mut f,
+            b"{\"type\":\"ecran.choix\",\"id\":2,\"mode\":\"meme\",\"version\":999}\n",
+        )
+        .expect("envoi");
+        let r = client::attendre_message(&mut f, |m| m["type"] == "ecran.choix").expect("choix");
+        assert_eq!(r["ignore"], true);
+        assert_eq!(r["choix"], "cote");
+        assert_eq!(r["version"], 1000);
+        assert_eq!(b.hote.choix("iPhone"), Some(Mode::Cote));
+
+        // Ping, message inconnu, illisible
+        client::envoyer(&mut f, b"{\"type\":\"ping\",\"id\":3}\n").expect("envoi");
+        let r = client::attendre_message(&mut f, |m| m["type"] == "pong").expect("pong");
+        assert_eq!(r["id"], 3);
+        client::envoyer(&mut f, b"{\"type\":\"autre\",\"id\":4}\npas du JSON\n").expect("envoi");
+        let r = client::attendre_message(&mut f, |m| m["type"] == "erreur").expect("erreur");
+        assert_eq!(r, json!({"type": "erreur", "id": 4, "erreur": "inconnu"}));
+        let r = client::attendre_message(&mut f, |m| m["type"] == "erreur").expect("erreur");
+        assert_eq!(r["erreur"], "illisible");
+
+        // État du PC changé, événement
+        *b.hote.etat.lock().expect("verrou") = json!({"nom": "PC", "moteur": "en_session"});
+        let pc = client::attendre_message(&mut f, |m| m["type"] == "pc.etat").expect("pc.etat");
+        assert_eq!(pc["moteur"], "en_session");
+        assert!(pc["version"].as_u64().expect("version") > v1);
+        b.evenements.signaler("verrouillage");
+        let e =
+            client::attendre_message(&mut f, |m| m["type"] == "pc.evenement").expect("événement");
+        assert_eq!(e["evenement"], "verrouillage");
+
+        // Appareil retiré : connexion fermée
+        b.hote.appareils.lock().expect("verrou").clear();
+        let debut = Instant::now();
+        assert!(client::attendre_message(&mut f, |_| false).is_err());
+        assert!(debut.elapsed() < REVERIFICATION + Duration::from_secs(2));
+    }
+
+    #[test]
+    fn bonjour_et_mise_a_jour() {
+        let b = Banc::nouveau();
+        // Appli trop ancienne
+        let mut f = b.client(&b.iphone).expect("connexion");
+        client::envoyer(&mut f, b"ACCIO1\n{\"type\":\"bonjour\",\"protocole\":0}\n")
+            .expect("envoi");
+        let r = client::attendre_message(&mut f, |_| true).expect("réponse");
+        assert_eq!(r, json!({"type": "mise_a_jour", "qui": "appli"}));
+        assert!(ferme(&mut f));
+        // Appli plus récente : le PC répond avec sa version
+        let mut f = b.client(&b.iphone).expect("connexion");
+        client::envoyer(&mut f, b"ACCIO1\n{\"type\":\"bonjour\",\"protocole\":7}\n")
+            .expect("envoi");
+        let r = client::attendre_message(&mut f, |_| true).expect("réponse");
+        assert_eq!(r["protocole"], PROTOCOLE);
+        // Sans bonjour
+        let mut f = b.client(&b.iphone).expect("connexion");
+        client::envoyer(&mut f, b"ACCIO1\n{\"type\":\"ping\",\"id\":1}\n").expect("envoi");
+        let r = client::attendre_message(&mut f, |_| true).expect("réponse");
+        assert_eq!(r["erreur"], "bonjour_attendu");
+    }
+
+    #[test]
+    fn arret_du_service() {
+        let b = Banc::nouveau();
+        let mut f = b.client(&b.iphone).expect("connexion");
+        client::envoyer(&mut f, b"ACCIO1\n{\"type\":\"bonjour\",\"protocole\":1}\n")
+            .expect("envoi");
+        client::attendre_message(&mut f, |m| m["type"] == "ecran.modes").expect("modes");
+        b.evenements.signaler("arret");
+        let e =
+            client::attendre_message(&mut f, |m| m["type"] == "pc.evenement").expect("événement");
+        assert_eq!(e["evenement"], "arret");
+        b.serveur.arreter();
+        assert!(client::attendre_message(&mut f, |_| false).is_err());
+        assert!(TcpStream::connect(b.serveur.adresse()).is_err());
+    }
+
+    #[test]
+    fn code_manuel_par_le_canal() {
+        let b = Banc::nouveau();
+        let demander = |code: &str| {
+            let s = TcpStream::connect(b.serveur.adresse()).expect("connexion");
+            let mut lecture = BufReader::new(s.try_clone().expect("socket"));
+            let mut ecriture = s;
+            code_manuel::demander(code, &mut lecture, &mut ecriture).expect("échange")
+        };
+        // Aucune association en cours
+        assert_eq!(demander("AAAAAAAAAAAA"), Err(code_manuel::Refus::AucunCode));
+        let code = Arc::new(
+            CodeManuel::nouveau(&json!({"jeton": "JETON", "code": "1234"})).expect("code"),
+        );
+        *b.hote.code.lock().expect("verrou") = Some(Arc::clone(&code));
+        let saisi = code_manuel::normaliser(&code.affichage()).expect("code");
+        let contenu = demander(&saisi).expect("accepté");
+        assert_eq!(
+            serde_json::from_slice::<Value>(&contenu).expect("JSON")["jeton"],
+            "JETON"
+        );
+        // Annulé après 5 échanges sans succès : le service en est prévenu
+        let autre = Arc::new(CodeManuel::nouveau(&json!({})).expect("code"));
+        *b.hote.code.lock().expect("verrou") = Some(Arc::clone(&autre));
+        let faux = if saisi == "AAAAAAAAAAAA" {
+            "BBBBBBBBBBBB"
+        } else {
+            "AAAAAAAAAAAA"
+        };
+        for _ in 1..code_manuel::ESSAIS_MAX {
+            assert!(matches!(
+                demander(faux),
+                Err(code_manuel::Refus::CodeFaux { .. })
+            ));
+        }
+        assert_eq!(demander(faux), Err(code_manuel::Refus::CodeAnnule));
+        let fin = Instant::now() + Duration::from_secs(5);
+        while !b.hote.annule.load(Ordering::Acquire) && Instant::now() < fin {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert!(b.hote.annule.load(Ordering::Acquire));
+        // Ni le code ni le contenu au journal
+        let journal = b.journal();
+        assert!(journal.contains("code manuel prouvé"));
+        assert!(!journal.contains(&saisi));
+        assert!(!journal.contains("JETON"));
+    }
+
+    #[test]
+    fn lignes() {
+        let mut l = BufReader::new(&b"MBSEQ1\r\nabc"[..]);
+        assert_eq!(
+            lire_ligne(&mut l, 32).expect("ligne"),
+            Some("MBSEQ1".into())
+        );
+        assert!(lire_ligne(&mut l, 32).is_err());
+        let mut l = BufReader::new(&b""[..]);
+        assert_eq!(lire_ligne(&mut l, 32).expect("fin"), None);
+        let mut l = BufReader::new(&b"0123456789\n"[..]);
+        assert!(lire_ligne(&mut l, 5).is_err());
+        assert_eq!(vers_crlf("a\nb\r\nc"), "a\r\nb\r\nc");
+    }
+}

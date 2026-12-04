@@ -20,6 +20,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::canal::{self, Gestionnaire, Sortie};
+use crate::code_manuel::CodeManuel;
 use crate::config_moteur::{self, Identifiants};
 use crate::ecran_session::{self, Mode, Possibilite};
 use crate::moteur::Moteur;
@@ -155,6 +156,8 @@ pub struct Coeur {
     generation_moteur: AtomicU64,
     /// Association en cours : drapeau d'annulation
     association: Mutex<Option<Arc<AtomicBool>>>,
+    /// Code manuel de l'association en cours (`code_manuel`, servi par `collage`)
+    code_manuel: Mutex<Option<Arc<CodeManuel>>>,
     releve_en_cours: AtomicBool,
 }
 
@@ -208,6 +211,7 @@ impl Coeur {
             moteur: Mutex::new(None),
             generation_moteur: AtomicU64::new(0),
             association: Mutex::new(None),
+            code_manuel: Mutex::new(None),
             releve_en_cours: AtomicBool::new(false),
         });
         coeur.lire_ecran();
@@ -215,7 +219,7 @@ impl Coeur {
         coeur
     }
 
-    fn journal(&self, ligne: &str) {
+    pub fn journal(&self, ligne: &str) {
         self.service.journal(ligne);
     }
 
@@ -532,6 +536,62 @@ impl Coeur {
         {
             annulee.store(true, Ordering::Release);
         }
+        if let Ok(mut c) = self.code_manuel.lock() {
+            *c = None;
+        }
+    }
+
+    /// Code manuel de l'association en cours, s'il y en a une
+    pub fn code_manuel(&self) -> Option<Arc<CodeManuel>> {
+        self.code_manuel.lock().ok().and_then(|c| c.clone())
+    }
+
+    /// Code manuel annulé après trop d'échanges sans succès : l'association s'arrête
+    pub fn code_annule(&self) {
+        self.annuler_association();
+        self.modifier(|e| {
+            e.association = EtatAssociation {
+                etat: "bloquee",
+                appareil: None,
+            }
+        });
+    }
+
+    /// État du PC pour l'appli Accio PC (`collage`, message `pc.etat`) : ni lien, ni compte, ni
+    /// nom du PC dans le réseau
+    pub fn vue_pc(&self) -> Value {
+        let Ok(e) = self.etat.lock() else {
+            return Value::Null;
+        };
+        json!({
+            "nom": e.pc.nom,
+            "moteur": e.moteur.etat,
+            "session": {
+                "active": e.session.active,
+                "appareil": e.session.appareil,
+                "definition": e.session.definition,
+            },
+            "acces": {"etat": e.acces.etat, "expiration": e.acces.expiration},
+            "appareils": e.appareils.iter().map(|a| json!({
+                "nom": a.nom,
+                "derniere_connexion": a.derniere_connexion,
+            })).collect::<Vec<_>>(),
+        })
+    }
+
+    /// Rapport de diagnostic de l'appli (`collage`, `MBDIAG1`), complété par celui du PC
+    pub fn rapport_appli(&self, appareil: &str, rapport: &[u8]) {
+        let contenu = self.contenu_diagnostic();
+        let lecteur = canal::sid_console();
+        if let Err(e) = crate::diagnostic::creer_appli(
+            &self.config.racine.join("Diagnostics"),
+            appareil,
+            rapport,
+            &contenu,
+            lecteur.as_deref(),
+        ) {
+            self.journal(&format!("Rapport de l'appli non enregistré : {e}"));
+        }
     }
 
     fn demarrer_association(&self) -> Result<Value, String> {
@@ -553,13 +613,39 @@ impl Coeur {
             self.journal(&format!("QR code impossible : {e}"));
             "Association impossible pour le moment.".to_owned()
         })?;
+        // Code manuel : ce que porte le QR code, envoyé à l'appli qui prouve le code
+        let empreinte: String = moteur
+            .empreinte()
+            .iter()
+            .map(|o| format!("{o:02x}"))
+            .collect();
+        let nom = self
+            .etat
+            .lock()
+            .map(|e| e.pc.nom.clone())
+            .unwrap_or_default();
+        let code = CodeManuel::nouveau(&json!({
+            "jeton": a.jeton(),
+            "empreinte": empreinte,
+            "code": a.code(),
+            "port": port,
+            "nom": nom,
+        }))
+        .map_err(|e| {
+            self.journal(&format!("Code manuel impossible : {e}"));
+            "Association impossible pour le moment.".to_owned()
+        })?;
+        let affichage = code.affichage();
         self.annuler_association();
         let annulee = Arc::new(AtomicBool::new(false));
         if let Ok(mut place) = self.association.lock() {
             *place = Some(Arc::clone(&annulee));
         }
+        if let Ok(mut place) = self.code_manuel.lock() {
+            *place = Some(Arc::new(code));
+        }
         let expire_a = ecran_session::maintenant() + DUREE_ASSOCIATION.as_secs() as i64;
-        let mut donnees = json!({"qr_svg": qr, "code": null, "expire_a": expire_a});
+        let mut donnees = json!({"qr_svg": qr, "code": affichage, "expire_a": expire_a});
         if self.config.essai {
             donnees["essai_code"] = json!(a.code());
         }
@@ -670,6 +756,9 @@ impl Coeur {
             && a.as_ref().is_some_and(|x| Arc::ptr_eq(x, la_mienne))
         {
             *a = None;
+            if let Ok(mut c) = self.code_manuel.lock() {
+                *c = None;
+            }
         }
     }
 
