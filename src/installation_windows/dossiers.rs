@@ -21,6 +21,10 @@ fn connu(id: &GUID) -> Result<PathBuf, String> {
     Ok(chemin)
 }
 
+pub fn windows() -> Result<PathBuf, String> {
+    connu(&windows::Win32::UI::Shell::FOLDERID_Windows)
+}
+
 pub struct Emplacements {
     pub programmes: PathBuf,
     pub donnees: PathBuf,

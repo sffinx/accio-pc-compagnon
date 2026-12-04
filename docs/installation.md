@@ -76,3 +76,25 @@ et ne connecte aucun compte. Il vérifie service, moteur prêt, règles, donnée
 retrait puis annulation d'une panne synthétique. Le script contrôle indépendamment les traces.
 Les dossiers retirés figurent dans son rapport. La validation des pilotes, du profil graphique,
 du paquet complet et de la mise à jour automatique reste à terminer.
+
+## Pilotes, validation en attente
+
+L'adaptateur d'écran vérifie le catalogue avec Windows et la liste d'éditeurs configurée avant
+`pnputil /add-driver`. Son reçu distingue un paquet déjà présent du paquet ajouté par nous.
+Le nom publié est retrouvé par le contenu exact de l'INF, sans analyser les sorties localisées.
+Le périphérique est créé désactivé (`CONFIGFLAG_DISABLED`, `DI_INSTALLDISABLED`) ; un écran
+actif sans demande annule l'installation. Le retrait vérifie le paquet de chaque périphérique,
+puis utilise `pnputil /delete-driver` uniquement pour un paquet ajouté par nous, sans forcer.
+Les demandes de redémarrage restent des erreurs explicites, aucun redémarrage n'est déclenché.
+
+L'adaptateur de manette conserve une installation 1.22 déjà présente. Pour une nouvelle pose,
+il vérifie l'empreinte officielle du paquet et Authenticode, puis emploie les arguments silencieux
+sans redémarrage. Le retrait MSI utilise l'identifiant réellement relevé après la pose ; aucun
+identifiant produit fixe. Une autre version ou un état ambigu est conservé avec une erreur.
+
+Ces adaptateurs compilent et leurs contrôles de noms ainsi que la détection réelle du produit
+de manette sont testés. Aucune pose ou suppression réelle de pilote n'a été faite dans cette
+mission : le catalogue d'écran disponible est refusé par WinVerifyTrust (`0x800b0109`, racine
+non approuvée) et le bus de manette présent appartient à une autre installation. Aucun certificat
+n'est ajouté pour contourner ce refus. Il reste à essayer un paquet signé accepté par Windows,
+avec les traces du magasin de pilotes, du registre et les états de redémarrage.

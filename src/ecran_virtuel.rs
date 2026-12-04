@@ -1211,9 +1211,22 @@ fn noeuds() -> Result<Vec<u32>, String> {
     Ok(trouves)
 }
 
+pub fn nombre_peripheriques() -> Result<usize, String> {
+    noeuds().map(|n| n.len())
+}
+
 /// Crée le périphérique racine et y installe le pilote de `inf`. Vrai : redémarrage demandé
 /// par Windows (rare pour un pilote en mode utilisateur).
 pub fn installer(inf: &Path) -> Result<bool, String> {
+    installer_avec_etat(inf, false)
+}
+
+/// Installation du socle : le périphérique reste désactivé jusqu'à une demande de session.
+pub fn installer_desactive(inf: &Path) -> Result<bool, String> {
+    installer_avec_etat(inf, true)
+}
+
+fn installer_avec_etat(inf: &Path, desactive: bool) -> Result<bool, String> {
     let id = multi_sz(ID_MATERIEL);
     // SAFETY: liste de périphériques de la classe Affichage, détruite par `Liste`.
     let liste = Liste(
@@ -1238,32 +1251,103 @@ pub fn installer(inf: &Path) -> Result<bool, String> {
         .map_err(|e| format!("création du périphérique : {e}"))?;
         SetupDiSetDeviceRegistryPropertyW(liste.0, &mut info, SPDRP_HARDWAREID, Some(octets(&id)))
             .map_err(|e| format!("identifiant matériel : {e}"))?;
+        if desactive {
+            use windows::Win32::Devices::DeviceAndDriverInstallation::{
+                CONFIGFLAG_DISABLED, SPDRP_CONFIGFLAGS,
+            };
+            SetupDiSetDeviceRegistryPropertyW(
+                liste.0,
+                &mut info,
+                SPDRP_CONFIGFLAGS,
+                Some(&CONFIGFLAG_DISABLED.0.to_le_bytes()),
+            )
+            .map_err(|e| format!("État initial désactivé : {e}"))?;
+        }
         SetupDiCallClassInstaller(DIF_REGISTERDEVICE, liste.0, Some(&info))
             .map_err(|e| format!("enregistrement du périphérique : {e}"))?;
     }
     let chemin = large(&inf.to_string_lossy());
     let mut redemarrer = BOOL(0);
     // SAFETY: identifiant et chemin terminés par un zéro.
-    let pose = unsafe {
-        UpdateDriverForPlugAndPlayDevicesW(
-            None,
-            PCWSTR(id.as_ptr()),
-            PCWSTR(chemin.as_ptr()),
-            INSTALLFLAG_FORCE,
-            Some(&mut redemarrer),
-        )
+    let pose = if desactive {
+        installer_sans_activation(liste.0, &mut info, inf)
+    } else {
+        unsafe {
+            UpdateDriverForPlugAndPlayDevicesW(
+                None,
+                PCWSTR(id.as_ptr()),
+                PCWSTR(chemin.as_ptr()),
+                INSTALLFLAG_FORCE,
+                Some(&mut redemarrer),
+            )
+        }
+        .map(|()| redemarrer.as_bool())
+        .map_err(|e| format!("Installation du pilote : {e}"))
     };
     if let Err(e) = pose {
         // Pas de périphérique fantôme sans pilote
         // SAFETY: périphérique enregistré ci-dessus.
-        let _ = unsafe { SetupDiCallClassInstaller(DIF_REMOVE, liste.0, Some(&info)) };
-        return Err(format!("installation du pilote : {e}"));
+        unsafe { SetupDiCallClassInstaller(DIF_REMOVE, liste.0, Some(&info)) }
+            .map_err(|retrait| format!("{e} ; retrait du périphérique incomplet : {retrait}"))?;
+        return Err(e);
     }
-    Ok(redemarrer.as_bool())
+    pose
+}
+
+fn installer_sans_activation(
+    liste: HDEVINFO,
+    info: &mut SP_DEVINFO_DATA,
+    inf: &Path,
+) -> Result<bool, String> {
+    use windows::Win32::Devices::DeviceAndDriverInstallation::{
+        DI_ENUMSINGLEINF, DI_INSTALLDISABLED, DI_NEEDREBOOT, DI_NEEDRESTART, DI_QUIETINSTALL,
+        DIF_INSTALLDEVICE, DIF_SELECTBESTCOMPATDRV, SP_DEVINSTALL_PARAMS_W, SPDIT_COMPATDRIVER,
+        SetupDiBuildDriverInfoList, SetupDiDestroyDriverInfoList, SetupDiGetDeviceInstallParamsW,
+        SetupDiSetDeviceInstallParamsW,
+    };
+    let mut parametres = SP_DEVINSTALL_PARAMS_W {
+        cbSize: size_of::<SP_DEVINSTALL_PARAMS_W>() as u32,
+        ..Default::default()
+    };
+    let chemin = large(&inf.to_string_lossy());
+    if chemin.len() > parametres.DriverPath.len() {
+        return Err("Chemin du pilote trop long pour Windows.".into());
+    }
+    // SÛRETÉ : liste et périphérique créés par SetupAPI, structures dimensionnées correctement.
+    unsafe {
+        SetupDiGetDeviceInstallParamsW(liste, Some(info), &mut parametres)
+            .map_err(|e| format!("Paramètres du pilote : {e}"))?;
+        parametres.Flags |= DI_ENUMSINGLEINF | DI_INSTALLDISABLED | DI_QUIETINSTALL;
+        parametres.DriverPath[..chemin.len()].copy_from_slice(&chemin);
+        SetupDiSetDeviceInstallParamsW(liste, Some(info), &parametres)
+            .map_err(|e| format!("Installation désactivée : {e}"))?;
+        SetupDiBuildDriverInfoList(liste, Some(info), SPDIT_COMPATDRIVER)
+            .map_err(|e| format!("Sélection du paquet : {e}"))?;
+    }
+    // SÛRETÉ : même liste de compatibilité, libérée après les appels, y compris en cas d'erreur.
+    let pose = unsafe {
+        SetupDiCallClassInstaller(DIF_SELECTBESTCOMPATDRV, liste, Some(info))
+            .and_then(|()| SetupDiCallClassInstaller(DIF_INSTALLDEVICE, liste, Some(info)))
+            .and_then(|()| SetupDiGetDeviceInstallParamsW(liste, Some(info), &mut parametres))
+    };
+    // SÛRETÉ : liste de pilotes construite ci-dessus, libérée une seule fois.
+    let liberation = unsafe { SetupDiDestroyDriverInfoList(liste, Some(info), SPDIT_COMPATDRIVER) };
+    pose.map_err(|e| format!("Installation du pilote désactivé : {e}"))?;
+    liberation.map_err(|e| format!("Libération de la liste des pilotes : {e}"))?;
+    Ok((parametres.Flags & (DI_NEEDREBOOT | DI_NEEDRESTART)).0 != 0)
 }
 
 /// Supprime chaque périphérique `Root\AccioVDD` et retire son paquet du magasin de pilotes
 pub fn retirer() -> Result<usize, String> {
+    retirer_avec(None, true)
+}
+
+/// Retire les seuls périphériques de ce paquet ; le magasin est géré par l'installateur.
+pub fn retirer_peripheriques_du_paquet(inf: &str) -> Result<usize, String> {
+    retirer_avec(Some(inf), false)
+}
+
+fn retirer_avec(attendu: Option<&str>, retirer_paquet: bool) -> Result<usize, String> {
     // SAFETY: liste des périphériques présents de la classe Affichage.
     let liste = Liste(
         unsafe {
@@ -1277,7 +1361,7 @@ pub fn retirer() -> Result<usize, String> {
         .map_err(|e| e.to_string())?,
     );
     let mut paquets: Vec<String> = Vec::new();
-    let mut retires = 0;
+    let mut peripheriques = Vec::new();
     for i in 0.. {
         let mut info = SP_DEVINFO_DATA {
             cbSize: size_of::<SP_DEVINFO_DATA>() as u32,
@@ -1293,17 +1377,29 @@ pub fn retirer() -> Result<usize, String> {
         {
             continue;
         }
-        if let Some(inf) = inf_publie(liste.0, &info)
+        let inf = inf_publie(liste.0, &info);
+        if let Some(attendu) = attendu
+            && inf
+                .as_deref()
+                .is_none_or(|nom| !nom.eq_ignore_ascii_case(attendu))
+        {
+            return Err(
+                "Un périphérique d'écran appartient à un autre paquet : retrait refusé.".into(),
+            );
+        }
+        if let Some(inf) = inf
             && !paquets.contains(&inf)
         {
             paquets.push(inf);
         }
-        // SAFETY: périphérique de la liste.
-        unsafe { SetupDiCallClassInstaller(DIF_REMOVE, liste.0, Some(&info)) }
-            .map_err(|e| format!("suppression du périphérique : {e}"))?;
-        retires += 1;
+        peripheriques.push(info);
     }
-    for inf in paquets {
+    for info in &peripheriques {
+        // SAFETY: périphérique de la liste.
+        unsafe { SetupDiCallClassInstaller(DIF_REMOVE, liste.0, Some(info)) }
+            .map_err(|e| format!("suppression du périphérique : {e}"))?;
+    }
+    for inf in paquets.into_iter().filter(|_| retirer_paquet) {
         let nom = large(&inf);
         // SAFETY: nom du paquet publié (oemNN.inf), terminé par un zéro.
         if !unsafe { SetupUninstallOEMInfW(PCWSTR(nom.as_ptr()), SUOI_FORCEDELETE, None) }.as_bool()
@@ -1314,7 +1410,7 @@ pub fn retirer() -> Result<usize, String> {
             ));
         }
     }
-    Ok(retires)
+    Ok(peripheriques.len())
 }
 
 /// Écrit les réglages du pilote : un mode unique (celui de l'appareil), `ecrans` écrans.

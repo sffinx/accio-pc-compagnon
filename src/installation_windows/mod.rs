@@ -3,5 +3,7 @@ pub mod dossiers;
 pub mod essai;
 pub mod fichiers;
 pub mod pare_feu;
+pub mod pilote_ecran;
+pub mod pilote_manette;
 pub mod service;
 pub mod signature;
