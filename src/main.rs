@@ -47,6 +47,7 @@ use std::time::{Duration, Instant};
 
 const USAGE: &str = "Usage : accio-pc materiel [--json]
        accio-pc verifier-paquet <dossier>
+       accio-pc application installer|retirer
        accio-pc essai-association [--retirer-ensuite]
        accio-pc essai-service installer|retirer
        accio-pc essai-reseau [--base <port>]
@@ -64,6 +65,13 @@ fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     match args.first().map(String::as_str) {
         Some("materiel") => afficher_materiel(args.iter().any(|a| a == "--json")),
+        #[cfg(windows)]
+        Some("application") => resultat(match &args[1..] {
+            [action] if action == "installer" || action == "retirer" => {
+                accio_pc::installation_windows::appli::executer(action == "installer")
+            }
+            _ => Err("Commande attendue : application installer ou application retirer.".into()),
+        }),
         #[cfg(windows)]
         Some("verifier-paquet") => resultat(match &args[1..] {
             [dossier] => materiel::version_windows().and_then(|windows| {

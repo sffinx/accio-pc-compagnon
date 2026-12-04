@@ -1,4 +1,5 @@
 //! Adaptateurs Windows du moteur d'installation, sans interface ni API de magasin.
+pub mod appli;
 pub mod dossiers;
 pub mod essai;
 pub mod fichiers;

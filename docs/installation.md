@@ -4,6 +4,14 @@ Le moteur d'installation est une bibliothèque Rust, utilisée par la ligne de c
 Le socle et l'application sont des cibles distinctes ; aucune API de boutique n'intervient.
 Le raccordement des composants Windows et de la mise à jour automatique est en cours.
 
+## Application du compte
+
+`accio-pc application installer` installe l'exécutable courant dans le profil du compte
+connecté, avec son reçu SHA-256. Un second passage vérifie la copie. Le retrait se lance avec
+`accio-pc application retirer` depuis une copie extérieure au dossier installé. Il conserve
+les fichiers étrangers ou modifiés et reprend un retrait interrompu. Ces commandes s'exécutent
+sans élévation et sans installer de service ni de pilote.
+
 ## Transactions
 
 `installation::Composant` fournit la détection, l'installation et le retrait d'un composant.
