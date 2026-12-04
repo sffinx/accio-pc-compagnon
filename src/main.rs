@@ -450,6 +450,13 @@ fn essai_canal(args: &[String]) -> Result<(), String> {
         .recevoir(Duration::from_secs(5))?
         .ok_or("aucun bonjour du service en 5 s")?;
     afficher(&bonjour);
+    if args.first().map(String::as_str) != Some("bonjour") {
+        client.negocier(
+            &bonjour,
+            &accio_pc_protocole::Offre::socle(),
+            Duration::from_secs(5),
+        )?;
+    }
     let attendre_reponse = |id: u64| -> Result<Value, String> {
         let fin = Instant::now() + Duration::from_secs(60);
         while Instant::now() < fin {
@@ -463,6 +470,7 @@ fn essai_canal(args: &[String]) -> Result<(), String> {
         Err(format!("aucune réponse à la demande {id} en 60 s"))
     };
     match args.first().map(String::as_str) {
+        Some("versions") => verifier_versions_canal(),
         Some("ecouter") => {
             let secondes = args
                 .get(1)
@@ -869,4 +877,51 @@ fn essai_association(retirer_ensuite: bool) -> Result<(), String> {
         std::thread::sleep(Duration::from_millis(500));
     }
     Err("aucune demande d'appairage en 5 minutes".into())
+}
+
+/// Vérification réelle du contrat, sans publier l'état ou le lien du compte.
+#[cfg(windows)]
+fn verifier_versions_canal() -> Result<(), String> {
+    use accio_pc_protocole::Offre;
+    use serde_json::json;
+    let delai = Duration::from_secs(5);
+    let client = canal::Client::connecter(delai)?;
+    let bonjour = client.recevoir(delai)?.ok_or("Bonjour absent.")?;
+    let offre = Offre {
+        protocole: 7,
+        capacites: Some(vec!["etat".into(), "future".into()]),
+        ..Offre::socle()
+    };
+    let accord = client.negocier(&bonjour, &offre, delai)?;
+    if accord.protocole != 1 || accord.capacites != ["etat"] {
+        return Err("Tube : accord inattendu.".into());
+    }
+    for (demande, cle, attendu) in [
+        ("acces.connexion", "code", "capacite_absente"),
+        ("future", "erreur", "Demande inconnue."),
+    ] {
+        client.envoyer(&json!({"id": 1, "demande": demande}))?;
+        let reponse = client.recevoir(delai)?.ok_or("Réponse absente.")?;
+        if reponse[cle] != attendu {
+            return Err("Tube : refus attendu absent.".into());
+        }
+    }
+    let ancien = canal::Client::connecter(delai)?;
+    ancien.recevoir(delai)?.ok_or("Bonjour absent.")?;
+    ancien.envoyer(&json!({"id": 2, "demande": "etat"}))?;
+    if ancien.recevoir(delai)?.ok_or("Réponse absente.")?["ok"] != true {
+        return Err("Tube : ancien client refusé.".into());
+    }
+    let incompatible = canal::Client::connecter(delai)?;
+    incompatible.recevoir(delai)?.ok_or("Bonjour absent.")?;
+    incompatible.envoyer(&json!({"id": 3, "demande": "bonjour", "parametres": {
+        "protocole": 2, "protocole_min": 2, "capacites": []
+    }}))?;
+    if incompatible.recevoir(delai)?.ok_or("Réponse absente.")?["code"] != "socle_ancien" {
+        return Err("Tube : version incompatible acceptée.".into());
+    }
+    println!(
+        "Tube : ancien client, version commune, capacité absente, message inconnu et version incompatible vérifiés."
+    );
+    Ok(())
 }

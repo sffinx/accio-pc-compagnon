@@ -16,6 +16,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, Weak};
 use std::time::{Duration, Instant};
 
+use accio_pc_protocole::canal::{Commande as Demande, erreur as reponse_erreur, ok as reponse_ok};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
@@ -163,14 +164,6 @@ pub struct Coeur {
 
 /// Durée de validité d'une association (le moteur garde une demande 5 minutes)
 const DUREE_ASSOCIATION: Duration = Duration::from_secs(5 * 60);
-
-fn reponse_ok(id: &Value, donnees: Value) -> Value {
-    json!({"id": id, "ok": true, "donnees": donnees})
-}
-
-fn reponse_erreur(id: &Value, erreur: &str) -> Value {
-    json!({"id": id, "ok": false, "erreur": erreur})
-}
 
 impl Coeur {
     pub fn nouveau(config: Config, service: Box<dyn Service>) -> Arc<Coeur> {
@@ -456,16 +449,19 @@ impl Coeur {
 
     fn traiter_demande(&self, demande: &Value, client: &Arc<Sortie>) -> Value {
         let id = demande.get("id").cloned().unwrap_or(Value::Null);
-        let Some(nom) = demande.get("demande").and_then(Value::as_str) else {
+        let Some(_) = demande.get("demande").and_then(Value::as_str) else {
             return reponse_erreur(&id, "Demande illisible.");
         };
-        let resultat = match nom {
-            "etat" => Ok(self
+        let Some(commande) = Demande::lire(demande) else {
+            return reponse_erreur(&id, "Demande inconnue.");
+        };
+        let resultat = match commande {
+            Demande::Etat => Ok(self
                 .etat
                 .lock()
                 .map(|e| Self::json_etat(&e))
                 .unwrap_or(Value::Null)),
-            "abonner" => {
+            Demande::Abonner => {
                 if let Ok(mut a) = self.abonnes.lock()
                     && !a.iter().any(|s| Arc::ptr_eq(s, client))
                 {
@@ -474,21 +470,21 @@ impl Coeur {
                 self.actualiser_ecran();
                 Ok(json!({}))
             }
-            "acces.connexion" => self.acces(Commande::Connexion),
-            "acces.prolonger" => self.acces(Commande::Prolonger),
-            "acces.pause" => self.acces(Commande::Pause),
-            "acces.reprise" => self.acces(Commande::Reprise),
-            "acces.deconnexion" => self.acces(Commande::Deconnexion).inspect(|_| {
+            Demande::Connexion => self.acces(Commande::Connexion),
+            Demande::Prolonger => self.acces(Commande::Prolonger),
+            Demande::Pause => self.acces(Commande::Pause),
+            Demande::Reprise => self.acces(Commande::Reprise),
+            Demande::Deconnexion => self.acces(Commande::Deconnexion).inspect(|_| {
                 self.modifier(|e| e.acces.appareil_reste_liste = true);
                 self.persister();
             }),
-            "acces.rappel_vu" => {
+            Demande::RappelVu => {
                 self.modifier(|e| e.acces.appareil_reste_liste = false);
                 self.persister();
                 Ok(json!({}))
             }
-            "association.demarrer" => self.demarrer_association(),
-            "association.annuler" => {
+            Demande::Associer => self.demarrer_association(),
+            Demande::AnnulerAssociation => {
                 self.annuler_association();
                 self.modifier(|e| {
                     e.association = EtatAssociation {
@@ -498,13 +494,12 @@ impl Coeur {
                 });
                 Ok(json!({}))
             }
-            "appareils.retirer" => {
+            Demande::RetirerAppareil => {
                 self.retirer_appareil(demande.get("parametres").and_then(|p| p.get("id")))
             }
-            "reglages.ecrire" => self.ecrire_reglage(demande),
-            "diagnostic.creer" => self.creer_diagnostic(),
-            "reparer" => self.reparer(),
-            _ => Err("Demande inconnue.".to_owned()),
+            Demande::Reglage => self.ecrire_reglage(demande),
+            Demande::Diagnostic => self.creer_diagnostic(),
+            Demande::Reparer => self.reparer(),
         };
         match resultat {
             Ok(donnees) => reponse_ok(&id, donnees),
@@ -1033,11 +1028,7 @@ pub struct Canal(pub Arc<Coeur>);
 impl Gestionnaire for Canal {
     fn bonjour(&self) -> Value {
         self.0.actualiser_ecran();
-        json!({
-            "evenement": "bonjour",
-            "protocole": canal::PROTOCOLE,
-            "version": env!("CARGO_PKG_VERSION"),
-        })
+        accio_pc_protocole::canal::bonjour(env!("CARGO_PKG_VERSION"), &self.offre())
     }
 
     fn traiter(&self, demande: &Value, client: &Arc<Sortie>) -> Value {

@@ -8,7 +8,13 @@ description = "Compagnon PC d'Accio PC"
 repository = "https://github.com/sffinx/accio-pc-compagnon"
 publish = false
 
+[workspace]
+members = ["protocole"]
+default-members = [".", "protocole"]
+resolver = "3"
+
 [dependencies]
+accio-pc-protocole = { path = "protocole" }
 base64 = "0.23.1"
 getrandom = "0.4.3"
 qrcode = { version = "0.15.0", default-features = false }

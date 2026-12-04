@@ -210,3 +210,13 @@ restants », « annulé »), jamais le code.
   Le nom inclut le port ; seul le programme concerné est visé, sans retirer les autres règles.
   Vérifié le 3 décembre 2026 : 11 contrôles réussis, zéro échec. La véritable appli iPhone et
   l'avis de veille moderne restent à essayer sur ces appareils.
+
+## Négociation des capacités
+
+Depuis le 4 décembre 2026 : `protocole_min` et `capacites` optionnels dans le bonjour ACCIO1.
+La version commune et l'intersection des capacités sont renvoyées avant tout état ; seuls les
+événements négociés sont envoyés. `ecran.choix` sans `ecran_modes` reçoit `capacite_absente`,
+sans modifier le choix. Un minimum plus récent que le PC reçoit `mise_a_jour` pour `pc` puis la
+connexion se ferme. Ancien bonjour : réponse et comportement v1 inchangés.
+Contrat complet, catalogue, exemples et coexistence avec le tube : `docs/canal.md`.
+Code partagé indépendant : `protocole/`, dépendances Serde et serde_json seulement.

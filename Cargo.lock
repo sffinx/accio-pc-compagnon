@@ -6,6 +6,7 @@ version = 4
 name = "accio-pc"
 version = "0.1.0"
 dependencies = [
+ "accio-pc-protocole",
  "base64",
  "getrandom 0.4.3",
  "qrcode",
@@ -17,6 +18,14 @@ dependencies = [
  "spake2",
  "windows",
  "windows-service",
+]
+
+[[package]]
+name = "accio-pc-protocole"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
 ]
 
 [[package]]

@@ -171,6 +171,14 @@ La conception complète (architecture, association par QR code, synchronisation,
 
 ## Règles
 
+- Contrats du tube et d'ACCIO1 : crate `protocole/`, indépendante de Windows et du compagnon.
+  Conserver v1 sans négociation explicite pour les anciens clients ; nouveau bonjour avant toute
+  commande, intersection des versions et capacités, refus avant mutation si une capacité manque.
+  Ne pas confondre capacité implémentée, disponibilité matérielle et autorisation. Contrat et
+  exemples complets : `docs/canal.md`. Essais : `essai-canal versions` et `essai-collage … versions`.
+  `cargo test` et Clippy à la racine incluent la crate. Pas de dépendance externe ajoutée pour elle.
+
+
 - Essai du collage par le service : `outils/essai-collage.ps1 -Service`, élevé et caché.
   Aucun pilote installé et aucun compte requis. Certificat client synthétique dans le seul
   moteur d'essai ; arrêt si un service d'essai, son dossier ou un pilote d'essai existe déjà.

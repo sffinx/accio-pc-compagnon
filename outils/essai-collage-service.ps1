@@ -5,7 +5,8 @@
 $ErrorActionPreference = 'Stop'
 [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
 $depot = Split-Path $PSScriptRoot -Parent
-$exe = Join-Path $depot 'target\debug\accio-pc.exe'
+$cible = if ($env:CARGO_TARGET_DIR) { $env:CARGO_TARGET_DIR } else { Join-Path $depot 'target' }
+$exe = Join-Path $cible 'debug\accio-pc.exe'
 $racine = Join-Path $env:ProgramData 'AccioPC-essai'
 $config = Join-Path $racine 'Moteur'
 $sortie = Join-Path $env:LOCALAPPDATA 'AccioPC-dev\essais'
@@ -116,6 +117,12 @@ try {
     $messages = @($r.Lignes | ForEach-Object { try { $_ | ConvertFrom-Json } catch { $null } } | Where-Object { $_ })
     Point 'ACCIO1 : bonjour, état, modes et pong par le service' ($r.Code -eq 0 -and
         @('bonjour','pc.etat','ecran.modes','pong' | Where-Object { $_ -notin $messages.type }).Count -eq 0)
+    $r = Invoke-AccioPC $exe @('essai-collage',$adresse,$certificatPc,$certificat,$cleClient,'versions') 20
+    Point 'ACCIO1 : versions communes, capacités absentes et message inconnu' ($r.Code -eq 0)
+    if ($r.Code -ne 0) { Note $r.Sortie }
+    $r = Invoke-AccioPC $exe @('essai-canal','versions') 30
+    Point 'Tube : client ancien, versions communes et incompatibles, capacités et message inconnu' ($r.Code -eq 0)
+    if ($r.Code -ne 0) { Note $r.Sortie }
     $journal = [IO.File]::ReadAllText((Join-Path $racine 'service.log'))
     Point 'Journal sans contenu du presse-papiers' (-not $journal.Contains('Essai synthétique') -and -not $journal.Contains('Copie synthétique'))
 }

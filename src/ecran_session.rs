@@ -19,46 +19,7 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
-/// Mode de l'écran du PC pendant une session
-#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum Mode {
-    /// Écran virtuel seul, à la définition de l'appareil (par défaut)
-    Eteint,
-    /// Écran virtuel principal à la définition de l'appareil, écrans du PC à côté
-    Cote,
-    /// Même image sur l'écran du PC (miroir)
-    Meme,
-    /// Pas d'écran virtuel : l'écran du PC tel quel
-    Telquel,
-}
-
-impl Mode {
-    pub const TOUS: [Mode; 4] = [Mode::Eteint, Mode::Cote, Mode::Meme, Mode::Telquel];
-
-    pub fn texte(self) -> &'static str {
-        match self {
-            Mode::Eteint => "eteint",
-            Mode::Cote => "cote",
-            Mode::Meme => "meme",
-            Mode::Telquel => "telquel",
-        }
-    }
-
-    pub fn depuis(texte: &str) -> Option<Mode> {
-        Mode::TOUS.into_iter().find(|m| m.texte() == texte)
-    }
-}
-
-/// Ce que l'écran du PC permet pour un mode
-#[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum Possibilite {
-    Possible,
-    /// Aucun écran branché au PC
-    AucunEcran,
-    Impossible,
-}
+pub use accio_pc_protocole::ecran::{Mode, Possibilite};
 
 /// Ce que l'écran du PC sait faire, relevé dans la session de la console
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]

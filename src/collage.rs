@@ -24,6 +24,8 @@ use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
+use accio_pc_protocole::accio::avec_version;
+use accio_pc_protocole::{Accord, Offre, accio as messages};
 use rustls::client::danger::HandshakeSignatureValid;
 use rustls::crypto::{WebPkiSupportedAlgorithms, verify_tls12_signature, verify_tls13_signature};
 use rustls::pki_types::{CertificateDer, UnixTime};
@@ -40,15 +42,13 @@ use crate::identite::Identite;
 /// Écart du port du canal depuis la base (`ports`)
 pub const ECART: i32 = -3;
 /// Version des messages `ACCIO1`
-pub const PROTOCOLE: u64 = 1;
-/// Version la plus ancienne que le PC accepte : en dessous, l'appli doit être mise à jour
-pub const PROTOCOLE_MIN: u64 = 1;
+pub const PROTOCOLE: u64 = accio_pc_protocole::PROTOCOLE;
 /// Entête d'une demande (ligne)
 const ENTETE_MAX: usize = 32;
 /// Texte collé ou copié, rapport de l'appli
 const TEXTE_MAX: usize = 4 * 1024 * 1024;
 /// Un message `ACCIO1`
-const MESSAGE_MAX: usize = 64 * 1024;
+const MESSAGE_MAX: usize = accio_pc_protocole::MESSAGE_MAX;
 /// Une demande entière (anciens messages), ou chaque message
 const DELAI_DEMANDE: Duration = Duration::from_secs(10);
 /// Chaque étape du code manuel (le temps de taper n'en fait pas partie)
@@ -73,6 +73,9 @@ pub trait PressePapiers: Send + Sync {
 
 /// Ce que le canal demande au service
 pub trait Hote: Send + Sync + 'static {
+    fn offre(&self) -> Offre {
+        Offre::socle()
+    }
     /// Certificat et clé du moteur
     fn identite(&self) -> Result<Arc<Identite>, String>;
     /// Nom dans le moteur de l'appareil appairé et activé qui présente ce certificat
@@ -702,19 +705,6 @@ fn vue_ecran(hote: &dyn Hote, appareil: &str) -> Value {
     })
 }
 
-/// Ajoute `type` et `version` à une vue
-fn avec_version(type_: &str, version: u64, vue: &Value) -> Value {
-    let mut m = Map::new();
-    m.insert("type".into(), json!(type_));
-    m.insert("version".into(), json!(version));
-    if let Value::Object(o) = vue {
-        for (k, v) in o {
-            m.insert(k.clone(), v.clone());
-        }
-    }
-    Value::Object(m)
-}
-
 fn synchroniser(
     p: &Arc<Partage>,
     lecteur: &mut BufReader<Canal>,
@@ -725,28 +715,12 @@ fn synchroniser(
     lecteur.get_mut().fin = Instant::now() + DELAI_DEMANDE;
     let premier = lire_ligne(lecteur, MESSAGE_MAX)?.ok_or("connexion fermée")?;
     let premier: Value = serde_json::from_str(&premier).unwrap_or(Value::Null);
-    if premier.get("type").and_then(Value::as_str) != Some("bonjour") {
-        return envoyer_json(
-            lecteur,
-            &json!({"type": "erreur", "erreur": "bonjour_attendu"}),
-        );
-    }
-    let protocole = premier
-        .get("protocole")
-        .and_then(Value::as_u64)
-        .unwrap_or(0);
-    if protocole < PROTOCOLE_MIN {
-        return envoyer_json(lecteur, &json!({"type": "mise_a_jour", "qui": "appli"}));
-    }
-    envoyer_json(
-        lecteur,
-        &json!({
-            "type": "bonjour",
-            "protocole": protocole.min(PROTOCOLE),
-            "pc": env!("CARGO_PKG_VERSION"),
-            "appareil": appareil,
-        }),
-    )?;
+    let (bonjour, accord) =
+        match messages::bonjour(&hote.offre(), &premier, env!("CARGO_PKG_VERSION"), appareil) {
+            Ok(resultat) => resultat,
+            Err(refus) => return envoyer_json(lecteur, &refus),
+        };
+    envoyer_json(lecteur, &bonjour)?;
     let version_appli = premier.get("appli").and_then(Value::as_str).unwrap_or("?");
     hote.journal(&format!(
         "Collage : {appareil} synchronisé (appli {version_appli})"
@@ -761,17 +735,19 @@ fn synchroniser(
     loop {
         // Ce qui a changé depuis le dernier envoi
         let pc = hote.pc();
-        if pc != envoye_pc {
+        if accord.permet("etat") && pc != envoye_pc {
             envoyer_json(lecteur, &avec_version("pc.etat", p.version(), &pc))?;
             envoye_pc = pc;
         }
         let ecran = vue_ecran(hote, appareil);
-        if ecran != envoye_ecran {
+        if accord.permet("ecran_modes") && ecran != envoye_ecran {
             envoyer_json(lecteur, &avec_version("ecran.modes", p.version(), &ecran))?;
             envoye_ecran = ecran;
         }
         for e in p.evenements.depuis(&mut evenement_vu) {
-            envoyer_json(lecteur, &json!({"type": "pc.evenement", "evenement": e}))?;
+            if accord.permet("evenements_session") {
+                envoyer_json(lecteur, &messages::evenement(e))?;
+            }
         }
         if p.arret.load(Ordering::Acquire) {
             return Ok(());
@@ -805,35 +781,29 @@ fn synchroniser(
             return Ok(());
         };
         dernier_message = Instant::now();
-        let reponse = traiter(p, appareil, &ligne);
+        let reponse = traiter(p, appareil, &ligne, &accord);
         envoyer_json(lecteur, &reponse)?;
     }
 }
 
 /// Réponse à un message de l'appli
-fn traiter(p: &Partage, appareil: &str, ligne: &str) -> Value {
+fn traiter(p: &Partage, appareil: &str, ligne: &str, accord: &Accord) -> Value {
     let Ok(message) = serde_json::from_str::<Value>(ligne) else {
         return json!({"type": "erreur", "erreur": "illisible"});
     };
     let id = message.get("id").cloned().unwrap_or(Value::Null);
-    match message.get("type").and_then(Value::as_str) {
-        Some("ping") => json!({"type": "pong", "id": id}),
-        Some("ecran.choix") => {
-            let mode = message
-                .get("mode")
-                .and_then(Value::as_str)
-                .and_then(Mode::depuis);
-            let version = message.get("version").and_then(Value::as_u64);
-            let (Some(mode), Some(version)) = (mode, version) else {
-                return json!({"type": "erreur", "id": id, "erreur": "illisible"});
-            };
+    match serde_json::from_value::<messages::Commande>(message) {
+        Ok(messages::Commande::Ping { id }) => messages::pong(&id),
+        Ok(messages::Commande::Choix { id, mode, version }) => {
+            if !accord.permet("ecran_modes") {
+                return messages::erreur(&id, "capacite_absente");
+            }
             choisir(p, appareil, &id, mode, version)
         }
-        Some(_) => json!({"type": "erreur", "id": id, "erreur": "inconnu"}),
-        None => json!({"type": "erreur", "id": id, "erreur": "illisible"}),
+        Ok(messages::Commande::Inconnue) => messages::erreur(&id, "inconnu"),
+        Err(_) => messages::erreur(&id, "illisible"),
     }
 }
-
 /// Garde le choix s'il n'est pas plus ancien que le dernier accepté ; répond avec le mode qui
 /// sera appliqué au début de la prochaine session
 fn choisir(p: &Partage, appareil: &str, id: &Value, mode: Mode, version: u64) -> Value {
@@ -1087,6 +1057,33 @@ pub fn essai(args: &[String]) -> Result<(), String> {
             demande.extend_from_slice(&rapport);
             client::envoyer(&mut f, &demande)?;
             println!("{}", client::ligne(&mut f)?);
+        }
+        ("versions", _) => {
+            let bonjour = json!({"type": "bonjour", "protocole": 7, "protocole_min": 1,
+                "capacites": ["etat", "future"], "appli": "essai"});
+            client::envoyer(&mut f, format!("ACCIO1\n{bonjour}\n").as_bytes())?;
+            let reponse = client::attendre_message(&mut f, |_| true)?;
+            if reponse["protocole"] != 1 || reponse["capacites"] != json!(["etat"]) {
+                return Err("ACCIO1 : accord de versions ou capacités incorrect.".into());
+            }
+            for (demande, code) in [
+                (
+                    json!({"type": "ecran.choix", "id": 1, "mode": "telquel", "version": 1}),
+                    "capacite_absente",
+                ),
+                (json!({"type": "future", "id": 2}), "inconnu"),
+            ] {
+                client::envoyer(&mut f, format!("{demande}\n").as_bytes())?;
+                let reponse = client::attendre_message(&mut f, |m| m["id"] == demande["id"])?;
+                if reponse["erreur"] != code {
+                    return Err("ACCIO1 : refus attendu absent.".into());
+                }
+            }
+            client::envoyer(&mut f, b"{\"type\":\"ping\",\"id\":3}\n")?;
+            client::attendre_message(&mut f, |m| m["type"] == "pong" && m["id"] == 3)?;
+            println!(
+                "ACCIO1 : version commune, capacité absente, message inconnu et ping vérifiés."
+            );
         }
         ("sync", secondes) => {
             let duree = Duration::from_secs(secondes.and_then(|s| s.parse().ok()).unwrap_or(10));
@@ -1725,6 +1722,30 @@ mod tests {
         let debut = Instant::now();
         assert!(client::attendre_message(&mut f, |_| false).is_err());
         assert!(debut.elapsed() < REVERIFICATION + Duration::from_secs(2));
+    }
+
+    #[test]
+    fn capacites_sur_accio1() {
+        let b = Banc::nouveau();
+        let mut f = b.client(&b.iphone).expect("connexion");
+        client::envoyer(&mut f, b"ACCIO1\n{\"type\":\"bonjour\",\"protocole\":7,\"protocole_min\":1,\"capacites\":[\"etat\",\"future\"]}\n").expect("envoi");
+        let bonjour = client::attendre_message(&mut f, |_| true).expect("bonjour");
+        client::envoyer(
+            &mut f,
+            b"{\"type\":\"ecran.choix\",\"id\":1,\"mode\":\"telquel\",\"version\":1}\n",
+        )
+        .expect("choix");
+        let reponse = client::attendre_message(&mut f, |m| m["id"] == 1).expect("refus");
+        assert_eq!(bonjour["capacites"], json!(["etat"]));
+        assert_eq!(reponse["erreur"], "capacite_absente");
+        assert_eq!(b.hote.choix("iPhone"), None);
+        let mut incompatible = b.client(&b.iphone).expect("connexion");
+        client::envoyer(&mut incompatible, b"ACCIO1\n{\"type\":\"bonjour\",\"protocole\":7,\"protocole_min\":2,\"capacites\":[]}\n").expect("envoi");
+        assert_eq!(
+            client::attendre_message(&mut incompatible, |_| true).expect("refus"),
+            json!({"type": "mise_a_jour", "qui": "pc"})
+        );
+        assert!(ferme(&mut incompatible));
     }
 
     #[test]

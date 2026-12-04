@@ -134,3 +134,106 @@ Réessayez. », « Réglage inconnu. », « Valeur invalide. », « Rapport impo
   la session de la console au démarrage, à chaque changement de session, à chaque abonnement et
   après chaque session. Vide avant le premier relevé. `eteint`, `cote` et `meme` demandent
   l'écran virtuel ; `cote`, `meme` et `telquel`, un écran branché au PC.
+
+## Versions et capacités (4 décembre 2026)
+
+Le contrat reste en version 1. `protocole` annonce la version maximale, `protocole_min` la
+minimale (1 si absent). Les deux parties retiennent le maximum de leur intersection ; sans
+intersection, aucune commande métier n'est exécutée. Le numéro de version de l'application
+(`version`, `pc`, `appli`) est informatif et ne décide jamais de la compatibilité.
+
+La crate `protocole/` rassemble les offres, accords, commandes, enveloppes de réponses et valeurs
+d'écran. Elle ne dépend que de Serde et serde_json, déjà utilisées dans le dépôt ; ni Windows,
+ni moteur, ni service. `cargo test` à la racine inclut ses tests. Les objets de données métier
+restent extensibles : ignorer les champs inconnus, refuser une commande inconnue sans déconnexion.
+
+Le service annonce désormais :
+
+```json
+{"evenement":"bonjour","protocole":1,"protocole_min":1,"version":"0.1.0","capacites":["etat","collage","ecran_modes"],"negociation":true}
+```
+
+La liste de cet exemple est abrégée. Le nouveau client répond avant toute autre commande :
+
+```json
+{"id":1,"demande":"bonjour","parametres":{"protocole":7,"protocole_min":1,"capacites":["etat","future"]}}
+{"id":1,"ok":true,"donnees":{"protocole":1,"capacites":["etat"]}}
+```
+
+Les capacités retenues sont l'intersection, triée et dédoublonnée. Une capacité inconnue du socle
+est ignorée. Liste vide : aucune capacité optionnelle. Liste absente : capacités historiques v1,
+pour les anciens clients uniquement. Au plus 64 noms de 1 à 64 octets, lettres minuscules ASCII,
+chiffres, `_` et `.`. Ce sont des identifiants de protocole, pas des textes d'interface.
+
+Un ancien client peut envoyer directement sa première commande : le serveur fixe alors v1 et
+les capacités historiques. Un nouveau client recevant un ancien bonjour sans `negociation:true`
+ne lui envoie pas `bonjour` ; `Client::negocier` calcule le contrat historique localement. Une
+négociation échouée interdit les commandes métier sur cette connexion. Aucun second bonjour
+n'est accepté après le premier, même refusé, ou après une commande : ouvrir un nouveau canal.
+La décision se fait avant le lancement des fils des commandes, donc sans course avec eux.
+
+Les nouveaux refus portent un `code`, sans nouveau texte d'écran :
+
+```json
+{"id":2,"ok":false,"code":"capacite_absente"}
+```
+
+Codes : `negociation_illisible` (offre invalide), `appli_ancienne`, `socle_ancien`,
+`negociation_terminee`, `negociation_refusee`, `capacite_absente`, `indisponible` (état interne
+inutilisable). Les erreurs métier existantes conservent leur champ `erreur`. Une capacité décrit
+un contrat implémenté, pas une autorisation, ni la présence du matériel : consulter également
+`ecran.modes`, `moteur.etat`, `acces.etat` et les états des composants. TLS et les droits du tube
+continuent de décider qui peut se connecter. Une capacité ne contourne jamais ces contrôles.
+
+### Catalogue du tube
+
+Tous les messages ci-dessous existent en v1 ; seule la négociation explicite est nouvelle.
+Les paramètres et données métier sont décrits dans les sections précédentes.
+
+| Message | Sens | Capacité nécessaire |
+|---|---|---|
+| `bonjour`, réponse à `bonjour`, réponse de refus | Les deux | Aucune |
+| `etat`, `abonner`, événement `etat` | Les deux | `etat` |
+| `acces.connexion`, `acces.prolonger`, `acces.pause`, `acces.reprise`, `acces.deconnexion`, `acces.rappel_vu` | Appli vers socle | `pont_reseau` |
+| `association.demarrer`, `association.annuler` | Appli vers socle | `association` |
+| `appareils.retirer` | Appli vers socle | `appareils` |
+| `reglages.ecrire` | Appli vers socle | `reglages` |
+| `diagnostic.creer` | Appli vers socle | `diagnostic` |
+| `reparer` | Appli vers socle | `reparation` |
+
+### Catalogue ACCIO1
+
+Même négociation après TLS mutuel, avec l'en-tête `ACCIO1` puis un JSON par ligne :
+
+```json
+{"type":"bonjour","protocole":7,"protocole_min":1,"capacites":["etat","ecran_modes","evenements_session"],"appli":"essai"}
+{"type":"bonjour","protocole":1,"protocole_min":1,"capacites":["ecran_modes","etat","evenements_session"],"pc":"0.1.0","appareil":"ClientEssai"}
+```
+
+Le serveur n'envoie que les familles d'événements retenues et refuse `ecran.choix` si
+`ecran_modes` manque. `ping` et les refus restent disponibles avec une liste vide. L'ancien
+bonjour sans minimum ni capacités reçoit exactement son ancienne réponse et tous ses événements.
+
+| Message v1 | Sens | Capacité | Exemple de contenu après l'enveloppe |
+|---|---|---|---|
+| `bonjour` | Les deux | Aucune | Offres et accord ci-dessus |
+| `pc.etat` | PC vers appli | `etat` | `{"version":1,"nom":"Bureau","moteur":"pret","session":{"active":false},"acces":{"etat":"pause","expiration":0},"appareils":[]}` |
+| `ecran.modes` | PC vers appli | `ecran_modes` | `{"version":2,"modes":{"telquel":"ok"},"largeur":1920,"hauteur":1080,"choix":"telquel"}` |
+| `ecran.choix` | Appli vers PC | `ecran_modes` | `{"id":3,"mode":"telquel","version":10}` |
+| `ecran.choix` | PC vers appli | `ecran_modes` | `{"id":3,"choix":"telquel","mode":"telquel","raison":null,"version":10}` ; `ignore:true` si trop ancien |
+| `pc.evenement` | PC vers appli | `evenements_session` | `{"evenement":"verrouillage"}` ; autres : `veille`, `deverrouillage`, `arret` |
+| `ping`, `pong` | Appli puis PC | Aucune | `{"id":4}` |
+| `erreur` | PC vers appli | Aucune | `{"id":3,"erreur":"capacite_absente"}` ; autres : `bonjour_attendu`, `illisible`, `inconnu`, `indisponible` |
+| `mise_a_jour` | PC vers appli, puis fermeture | Aucune | `{"qui":"appli"}` si trop ancienne, `{"qui":"pc"}` si le minimum demandé dépasse le socle |
+
+`docs/collage.md` détaille toutes les données d'état, modes et délais. `ecran_virtuel`,
+`ecran_verrouillage`, `uac` et `manettes` annoncent les fonctions du socle associées au flux ;
+ils n'ajoutent pas de commande à ces canaux. Le mode autonome pourra les retirer de son offre.
+`collage` annonce les anciens échanges séparés : `MBCLIP1 <taille>` vers `OK`, `MBCOPY1` vers
+`MBTEXT <taille>` et le texte, `MBSEQ1` vers `MBSEQ <compteur>`, `MBDIAG1 <taille>` vers `OK`.
+Leur format v1 et leur authentification ne changent pas. `ACCIOCODE1` reste l'échange SPAKE2
+séparé d'association, avant possession du certificat, décrit dans `docs/collage.md`.
+
+Vérifications : `accio-pc essai-canal versions`, `accio-pc essai-collage <adresse> <certificat-pc>
+<certificat-client> <clé-client> versions`. Aucun état de compte affiché par ces vérifications.
+`outils/essai-collage.ps1 -Service` les exécute dans le service d'essai, avec les anciens échanges.

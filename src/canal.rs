@@ -24,6 +24,7 @@ use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 use std::time::Duration;
 
+use accio_pc_protocole::{Accord, Offre, canal as messages};
 use serde_json::{Value, json};
 use windows::Win32::Foundation::{
     CloseHandle, ERROR_BROKEN_PIPE, ERROR_IO_PENDING, ERROR_MORE_DATA, ERROR_PIPE_BUSY,
@@ -61,10 +62,8 @@ use windows::core::{PCWSTR, PWSTR};
 
 /// Nom du canal
 pub const NOM: &str = r"\\.\pipe\AccioPC.Interface";
-/// Version du protocole (`docs/canal.md`)
-pub const PROTOCOLE: u32 = 1;
 /// Taille maximale d'un message
-pub const TAILLE_MAX: usize = 64 * 1024;
+pub const TAILLE_MAX: usize = accio_pc_protocole::MESSAGE_MAX;
 /// Messages en attente d'envoi : au-delà, le client ne lit plus et il est déconnecté
 const FILE_MAX: usize = 256;
 /// Demandes en cours pour un même client
@@ -74,6 +73,10 @@ const DELAI_ECRITURE: u32 = 5000;
 
 /// Ce que le service fait des clients du canal
 pub trait Gestionnaire: Send + Sync + 'static {
+    /// Fonctions du socle ; leur disponibilité matérielle reste publiée dans l'état.
+    fn offre(&self) -> Offre {
+        Offre::socle()
+    }
     /// Premier message envoyé à chaque client
     fn bonjour(&self) -> Value;
     /// Traite une demande et rend la réponse (avec son `id`). Appelé sur un fil à part : une
@@ -135,10 +138,11 @@ pub struct Sortie {
     /// Numéro du client (journal)
     pub numero: u64,
     demandes: AtomicUsize,
+    contrat: Mutex<messages::Session>,
 }
 
 impl Sortie {
-    fn nouvelle(session: u32, numero: u64) -> Result<Arc<Sortie>, String> {
+    fn nouvelle(session: u32, numero: u64, offre: Offre) -> Result<Arc<Sortie>, String> {
         Ok(Arc::new(Sortie {
             file: Mutex::new(VecDeque::new()),
             signal: evenement(false)?,
@@ -146,6 +150,7 @@ impl Sortie {
             session,
             numero,
             demandes: AtomicUsize::new(0),
+            contrat: Mutex::new(messages::Session::nouvelle(offre)),
         }))
     }
 
@@ -391,7 +396,7 @@ impl Serveur {
             return;
         }
         let numero = self.numero.fetch_add(1, Ordering::Relaxed) + 1;
-        let sortie = match Sortie::nouvelle(session_client, numero) {
+        let sortie = match Sortie::nouvelle(session_client, numero, self.g.offre()) {
             Ok(s) => s,
             Err(e) => {
                 self.g.journal(&format!("Canal : {e}"));
@@ -660,7 +665,13 @@ fn echanger(
         hEvent: lu.0,
         ..Default::default()
     });
-    sortie.envoyer(&g.bonjour());
+    let offre = g.offre();
+    let mut bonjour = g.bonjour();
+    bonjour["protocole"] = json!(offre.protocole);
+    bonjour["protocole_min"] = json!(offre.protocole_min);
+    bonjour["capacites"] = json!(offre.capacites);
+    bonjour["negociation"] = json!(true);
+    sortie.envoyer(&bonjour);
     let mut lecture_en_cours = false;
     let resultat = loop {
         if !lecture_en_cours {
@@ -758,6 +769,14 @@ fn recevoir(octets: &[u8], sortie: &Arc<Sortie>, g: &Arc<dyn Gestionnaire>) {
             return;
         }
     };
+    let reponse = match sortie.contrat.lock() {
+        Ok(mut contrat) => contrat.recevoir(&demande),
+        Err(_) => Some(messages::refus(&demande["id"], "indisponible")),
+    };
+    if let Some(reponse) = reponse {
+        sortie.envoyer(&reponse);
+        return;
+    }
     if sortie.demandes.fetch_add(1, Ordering::AcqRel) >= DEMANDES_MAX {
         sortie.demandes.fetch_sub(1, Ordering::AcqRel);
         let id = demande.get("id").cloned().unwrap_or(Value::Null);
@@ -783,6 +802,35 @@ pub struct Client {
 }
 
 impl Client {
+    /// À appeler juste après le bonjour, avant toute commande. Un ancien socle sans
+    /// `negociation` garde son contrat v1 : aucune commande inconnue ne lui est envoyée.
+    pub fn negocier(
+        &self,
+        bonjour: &Value,
+        offre: &Offre,
+        delai: Duration,
+    ) -> Result<Accord, String> {
+        let socle = Offre::lire(bonjour).map_err(|_| "Annonce du canal illisible.")?;
+        let attendu = socle
+            .negocier(offre)
+            .map_err(|e| format!("Versions du canal incompatibles : {e:?}."))?;
+        if bonjour.get("negociation").and_then(Value::as_bool) != Some(true) {
+            return Ok(attendu);
+        }
+        self.envoyer(&json!({"id": "negociation", "demande": "bonjour", "parametres": offre}))?;
+        let reponse = self
+            .recevoir(delai)?
+            .ok_or("Négociation du canal sans réponse.")?;
+        if reponse["id"] != "negociation" || reponse["ok"] != true {
+            return Err("Négociation du canal refusée.".into());
+        }
+        let accord: Accord = serde_json::from_value(reponse["donnees"].clone())
+            .map_err(|_| "Accord du canal illisible.")?;
+        if accord != attendu {
+            return Err("Accord du canal différent des capacités annoncées.".into());
+        }
+        Ok(accord)
+    }
     /// Se connecte au service (attend une instance libre au plus `delai`), vérifie qu'il est en
     /// session 0, comme un service
     pub fn connecter(delai: Duration) -> Result<Client, String> {
@@ -909,7 +957,7 @@ impl Client {
 /// Sortie sans client, pour les essais du cœur
 #[cfg(test)]
 pub fn tests_sortie() -> Arc<Sortie> {
-    Sortie::nouvelle(0, 0).expect("sortie d'essai")
+    Sortie::nouvelle(0, 0, Offre::socle()).expect("sortie d'essai")
 }
 
 /// Messages en file d'une sortie d'essai
@@ -926,6 +974,7 @@ pub fn tests_messages(s: &Sortie) -> Vec<Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use accio_pc_protocole::PROTOCOLE;
     use std::time::Instant;
 
     struct Echo {
@@ -1008,6 +1057,39 @@ mod tests {
             }
         }
         panic!("message {cle} = {valeur} non reçu");
+    }
+
+    #[test]
+    fn versions_et_capacites_sur_le_tube() {
+        let nom = nom_essai("versions");
+        let (_g, arret, fil) = serveur(&nom);
+        let client = Client::connecter_a(&nom, Duration::from_secs(5), false).expect("client");
+        let bonjour = attendre(&client, "evenement", &json!("bonjour"));
+        client
+            .envoyer(&json!({"id": 1, "demande": "bonjour", "parametres": {
+                "protocole": 7, "protocole_min": 1, "capacites": ["etat", "future"]
+            }}))
+            .expect("négociation");
+        let accord = attendre(&client, "id", &json!(1));
+        client
+            .envoyer(&json!({"id": 2, "demande": "acces.connexion"}))
+            .expect("capacité absente");
+        let refuse = attendre(&client, "id", &json!(2));
+        client
+            .envoyer(&json!({"id": 3, "demande": "inconnue"}))
+            .expect("inconnue");
+        let inconnu = attendre(&client, "id", &json!(3));
+        drop(client);
+        // SÛRETÉ : événement possédé, serveur rejoint avant sa fermeture.
+        unsafe { SetEvent(arret.0) }.expect("arrêt");
+        fil.join().expect("serveur");
+        assert_eq!(bonjour["negociation"], true);
+        assert_eq!(
+            accord["donnees"],
+            json!({"protocole": 1, "capacites": ["etat"]})
+        );
+        assert_eq!(refuse["code"], "capacite_absente");
+        assert_eq!(inconnu["erreur"], "Demande inconnue.");
     }
 
     #[test]
