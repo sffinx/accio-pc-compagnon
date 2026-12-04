@@ -79,6 +79,14 @@ fn verifier_avec_cle(
     let mut taille = 0u64;
     for f in &m.fichiers {
         chemin_relatif(&f.chemin)?;
+        if ["manifeste.json", "manifeste.sig"]
+            .iter()
+            .any(|nom| f.chemin.eq_ignore_ascii_case(nom))
+        {
+            return Err(
+                "Le manifeste et sa signature ne peuvent pas figurer dans le contenu signé.".into(),
+            );
+        }
         if !noms.insert(f.chemin.to_ascii_lowercase()) {
             return Err("Deux fichiers du paquet désignent le même chemin.".into());
         }
@@ -95,9 +103,66 @@ fn verifier_avec_cle(
             return Err("Paquet trop volumineux.".into());
         }
     }
+    for nom in &noms {
+        for (i, _) in nom.match_indices('/') {
+            if noms.contains(&nom[..i]) {
+                return Err(
+                    "Un chemin désigne à la fois un fichier et un dossier du paquet.".into(),
+                );
+            }
+        }
+    }
     if !noms.contains("accio-pc.exe") {
         return Err("Exécutable du socle absent du manifeste.".into());
     }
+    Ok(m)
+}
+
+/// Contrat du paquet complet installé sur le PC, indépendant du protocole de diffusion.
+fn verifier_contenu_socle(m: &Manifeste) -> Result<(), String> {
+    for requis in [
+        "accio-pc.exe",
+        "accio-pc-reseau.exe",
+        "engine/accio-pc-moteur.exe",
+        "pilotes/ecran/AccioVDD.inf",
+        "pilotes/ecran/AccioVDD.cat",
+        "pilotes/ecran/AccioVDD.dll",
+        "pilotes/manette/ViGEmBus.exe",
+    ] {
+        if !m
+            .fichiers
+            .iter()
+            .any(|f| f.chemin.eq_ignore_ascii_case(requis))
+        {
+            return Err(format!(
+                "Composant manquant dans le manifeste du socle : {requis}."
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// Vérifie le manifeste et les fichiers avant la première mutation système.
+pub fn verifier_paquet(
+    dossier: &Path,
+    sequence: u64,
+    version: Version,
+    windows: u32,
+) -> Result<Manifeste, String> {
+    ordinaire(dossier)?;
+    let manifeste = dossier.join("manifeste.json");
+    let signature = dossier.join("manifeste.sig");
+    ordinaire(&manifeste)?;
+    ordinaire(&signature)?;
+    let m = verifier(
+        &lire_borne(&manifeste, MANIFESTE_MAX as u64)?,
+        &lire_borne(&signature, 64)?,
+        sequence,
+        version,
+        windows,
+    )?;
+    verifier_contenu_socle(&m)?;
+    verifier_fichiers(&m, dossier)?;
     Ok(m)
 }
 
@@ -282,6 +347,18 @@ mod tests {
             |m: &mut Manifeste| m.fichiers[0].taille = FICHIER_MAX + 1,
             |m: &mut Manifeste| m.fichiers[0].sha256 = "g".repeat(64),
             |m: &mut Manifeste| {
+                m.fichiers.push(Fichier {
+                    chemin: "ACCIO-PC.EXE/fils".into(),
+                    ..m.fichiers[0].clone()
+                })
+            },
+            |m: &mut Manifeste| {
+                m.fichiers.push(Fichier {
+                    chemin: "MANIFESTE.sig".into(),
+                    ..m.fichiers[0].clone()
+                })
+            },
+            |m: &mut Manifeste| {
                 let mut f = m.fichiers[0].clone();
                 f.chemin = f.chemin.to_uppercase();
                 m.fichiers.push(f);
@@ -322,6 +399,32 @@ mod tests {
         assert!(lire_borne(&dossier.join("accio-pc.exe"), 2).is_err());
         std::fs::remove_file(dossier.join("accio-pc.exe")).expect("retrait du fichier");
         std::fs::remove_dir(&dossier).expect("retrait du dossier");
+    }
+
+    #[test]
+    fn le_socle_exige_tous_ses_composants_avant_installation() {
+        let mut m = manifeste();
+        assert!(verifier_contenu_socle(&m).is_err());
+        let exemple = m.fichiers[0].clone();
+        for chemin in [
+            "accio-pc-reseau.exe",
+            "engine/accio-pc-moteur.exe",
+            "pilotes/ecran/AccioVDD.inf",
+            "pilotes/ecran/AccioVDD.cat",
+            "pilotes/ecran/AccioVDD.dll",
+            "pilotes/manette/ViGEmBus.exe",
+        ] {
+            m.fichiers.push(Fichier {
+                chemin: chemin.into(),
+                ..exemple.clone()
+            });
+        }
+        assert!(verifier_contenu_socle(&m).is_ok());
+        for i in 0..m.fichiers.len() {
+            let mut incomplet = m.clone();
+            incomplet.fichiers.remove(i);
+            assert!(verifier_contenu_socle(&incomplet).is_err());
+        }
     }
 
     #[test]

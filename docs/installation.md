@@ -41,6 +41,29 @@ ou une version inférieure est refusée. Le paquet doit contenir `accio-pc.exe`.
 avant toute exécution. La bascule du service devra aussi vérifier l'absence de diffusion et
 revenir à la version précédente si le nouveau service ne démarre pas.
 
+### Préparation du paquet
+
+Lancer `outils/preparer-paquet.ps1` avec les chemins du compagnon, du pont, du dossier du moteur compilé,
+du dossier du pilote, de l'installateur de manette et d'une destination neuve. Fournir aussi
+`-Version 0.1.0 -Sequence 1` pour une première version. Le script assemble les exécutables, les
+ressources de diffusion, les fichiers de licence et les deux pilotes, puis écrit `manifeste.json`.
+La compilation du moteur fournit `fichiers-moteur.json` avec les chemins relatifs à distribuer.
+Pour un artefact plus ancien, fournir cette liste explicitement avec `-InventaireMoteur`.
+L'assemblage conserve les sous-dossiers et copie uniquement les entrées déclarées.
+`-LicencesMoteur` désigne le dossier de mentions associé à ce moteur. Le point d'entrée de
+distribution est `engine/accio-pc-moteur.exe`. Une migration vers Punktfunk devra aussi adapter
+les arguments, le protocole de session et la capture d'écran, et les éprouver avec le client.
+
+Pour une distribution signée, utiliser les binaires définitifs et le catalogue du pilote signé
+avant de préparer le paquet. Signer ensuite les octets exacts de `manifeste.json` avec la clé de
+publication Ed25519 et déposer la signature brute de 64 octets dans `manifeste.sig`. Toute
+modification ultérieure d'un binaire exige de régénérer le manifeste et sa signature.
+
+`accio-pc verifier-paquet <dossier>` contrôle le manifeste, la compatibilité Windows et le contenu
+du paquet sans installation. La vérification Authenticode du pilote intervient à sa propre étape.
+Le contrôle du manifeste exige le compagnon, le pont, l'exécutable du moteur, l'INF, la DLL et le
+catalogue de l'écran ainsi que le programme d'installation de la manette.
+
 ## Commandes système
 
 `processus::executer` transmet les arguments séparément, sans interpréteur de commandes,

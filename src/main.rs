@@ -46,6 +46,7 @@ use std::process::ExitCode;
 use std::time::{Duration, Instant};
 
 const USAGE: &str = "Usage : accio-pc materiel [--json]
+       accio-pc verifier-paquet <dossier>
        accio-pc essai-association [--retirer-ensuite]
        accio-pc essai-service installer|retirer
        accio-pc essai-reseau [--base <port>]
@@ -63,6 +64,23 @@ fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     match args.first().map(String::as_str) {
         Some("materiel") => afficher_materiel(args.iter().any(|a| a == "--json")),
+        #[cfg(windows)]
+        Some("verifier-paquet") => resultat(match &args[1..] {
+            [dossier] => materiel::version_windows().and_then(|windows| {
+                let m = accio_pc::mises_a_jour::verifier_paquet(
+                    Path::new(dossier),
+                    0,
+                    Default::default(),
+                    windows.build,
+                )?;
+                println!(
+                    "Manifeste et contenu vérifiés : {} fichiers.",
+                    m.fichiers.len()
+                );
+                Ok(())
+            }),
+            _ => Err("Un dossier de paquet est attendu.".into()),
+        }),
         #[cfg(windows)]
         Some("verifier-signature") => resultat(match args.get(1) {
             Some(fichier) => accio_pc::installation_windows::signature::verifier_native(

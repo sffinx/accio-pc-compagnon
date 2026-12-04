@@ -1,0 +1,91 @@
+﻿#Requires -Version 7.6
+[CmdletBinding()]
+param(
+    [Parameter(Mandatory)][string]$Compagnon,
+    [Parameter(Mandatory)][string]$Pont,
+    [Parameter(Mandatory)][string]$Moteur,
+    [string]$InventaireMoteur = (Join-Path $Moteur 'fichiers-moteur.json'),
+    [string]$LicencesMoteur = (Join-Path $PSScriptRoot '../licences/moteur'),
+    [Parameter(Mandatory)][string]$Pilote,
+    [Parameter(Mandatory)][string]$Manette,
+    [Parameter(Mandatory)][string]$Destination,
+    [Parameter(Mandatory)][ValidatePattern('^\d+\.\d+\.\d+$')][string]$Version,
+    [Parameter(Mandatory)][ValidateRange(1, [long]::MaxValue)][long]$Sequence
+)
+$ErrorActionPreference = 'Stop'
+$versionPaquet = [uint32[]]($Version.Split('.'))
+$fichiers = [ordered]@{
+    'accio-pc.exe' = $Compagnon
+    'accio-pc-reseau.exe' = $Pont
+    'pilotes/manette/ViGEmBus.exe' = $Manette
+    'pilotes/ecran/AccioVDD.inf' = Join-Path $Pilote 'AccioVDD.inf'
+    'pilotes/ecran/AccioVDD.cat' = Join-Path $Pilote 'AccioVDD.cat'
+    'pilotes/ecran/AccioVDD.dll' = Join-Path $Pilote 'AccioVDD.dll'
+    'licences/ecran/LICENSE-amont' = Join-Path $PSScriptRoot '../pilote/ecran-virtuel/LICENSE-amont'
+}
+$liste = Get-Item -LiteralPath $InventaireMoteur
+if ($liste.Length -gt 1MB) { throw 'Inventaire du moteur trop grand.' }
+$relatifs = Get-Content -LiteralPath $liste.FullName -Raw | ConvertFrom-Json -NoEnumerate
+if ($relatifs -isnot [array] -or $relatifs.Count -gt 1024 -or $relatifs -notcontains 'accio-pc-moteur.exe') {
+    throw 'Inventaire du moteur incomplet ou invalide.'
+}
+foreach ($relatif in $relatifs) {
+    if ($relatif -isnot [string] -or $relatif.Length -gt 230) { throw 'Chemin de moteur invalide.' }
+    $source = (Get-Item -LiteralPath $Moteur).FullName
+    foreach ($segment in $relatif.Split('/')) {
+        if ($segment -cnotmatch '^[A-Za-z0-9_.-]{1,100}$' -or $segment.EndsWith('.') -or
+            $segment -match '^(CON|PRN|AUX|NUL|COM[0-9]|LPT[0-9])(\.|$)') { throw 'Chemin de moteur invalide.' }
+        $source = Join-Path $source $segment
+        if ((Get-Item -LiteralPath $source).Attributes -band [IO.FileAttributes]::ReparsePoint) {
+            throw 'Lien refusé dans le contenu du moteur.'
+        }
+    }
+    $fichiers.Add("engine/$relatif", $source)
+}
+$mentions = @(Get-ChildItem -LiteralPath $LicencesMoteur -File -Recurse)
+if (!$mentions.Count) { throw 'Dossier des licences du moteur vide.' }
+$racineLicences = (Get-Item -LiteralPath $LicencesMoteur).FullName
+foreach ($mention in $mentions) {
+    $relatif = [IO.Path]::GetRelativePath($racineLicences, $mention.FullName).Replace('\', '/')
+    $fichiers.Add("licences/moteur/$relatif", $mention.FullName)
+}
+$destinationFinale = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($Destination)
+if (Test-Path -LiteralPath $destinationFinale) { throw 'Le dossier de destination existe déjà.' }
+$parent = (Get-Item -LiteralPath ([IO.Path]::GetDirectoryName($destinationFinale))).FullName
+$temporaire = Join-Path $parent ('.accio-paquet-' + [guid]::NewGuid().ToString('N'))
+New-Item -ItemType Directory -Path $temporaire | Out-Null
+try {
+    $inventaire = foreach ($nom in ($fichiers.Keys | Sort-Object -CaseSensitive -Culture en-US)) {
+        $source = Get-Item -LiteralPath $fichiers[$nom]
+        if ($source.PSIsContainer -or ($source.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+            throw "Fichier ordinaire attendu pour $nom."
+        }
+        $cible = Join-Path $temporaire $nom
+        [IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($cible)) | Out-Null
+        [IO.File]::Copy($source.FullName, $cible, $false)
+        [ordered]@{
+            chemin = $nom
+            taille = (Get-Item -LiteralPath $cible).Length
+            sha256 = (Get-FileHash -LiteralPath $cible -Algorithm SHA256).Hash.ToLowerInvariant()
+        }
+    }
+    $manifeste = [ordered]@{
+        schema = 1
+        sequence = $Sequence
+        version = $versionPaquet
+        plateforme = 'x86_64-pc-windows-msvc'
+        windows_minimum = 22000
+        fichiers = @($inventaire)
+    }
+    $json = ConvertTo-Json $manifeste -Depth 5 -Compress
+    [IO.File]::WriteAllText((Join-Path $temporaire 'manifeste.json'), $json, [Text.UTF8Encoding]::new($false))
+    [IO.Directory]::Move($temporaire, $destinationFinale)
+    Write-Output "Paquet préparé : $($inventaire.Count) fichiers. Manifeste en attente de signature."
+} finally {
+    if (Test-Path -LiteralPath $temporaire) {
+        $reste = Get-Item -LiteralPath $temporaire
+        if ($reste.Parent.FullName -ne $parent -or $reste.Name -notmatch '^\.accio-paquet-[a-f0-9]{32}$' -or
+            ($reste.Attributes -band [IO.FileAttributes]::ReparsePoint)) { throw 'Dossier temporaire inattendu.' }
+        Remove-Item -LiteralPath $reste.FullName -Recurse -Force
+    }
+}

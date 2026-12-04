@@ -159,6 +159,12 @@ New-Item -ItemType Directory -Force (Split-Path $Sortie -Parent) | Out-Null
 Move-Item $engine $Sortie
 
 $fichiers = @(Get-ChildItem $Sortie -Recurse -File)
+$racineSortie = (Get-Item -LiteralPath $Sortie).FullName
+$relatifs = @($fichiers | ForEach-Object {
+    [IO.Path]::GetRelativePath($racineSortie, $_.FullName).Replace('\', '/')
+} | Sort-Object -CaseSensitive -Culture en-US)
+ConvertTo-Json -InputObject $relatifs -Compress |
+    Set-Content -LiteralPath (Join-Path $Sortie 'fichiers-moteur.json') -Encoding utf8 -NoNewline
 $empreinte = (Get-FileHash (Join-Path $Sortie 'accio-pc-moteur.exe') -Algorithm SHA256).Hash
 $rapport = @(
     "Moteur Accio PC : Sunshine v$version (commit $commit), noms remplacés"
