@@ -36,32 +36,11 @@
 //!
 //! Le reste suit les étapes du document de conception (voir `AGENTS.md`).
 
-mod association;
+use accio_pc::{
+    association, collage, config_moteur, ecran_session, materiel, moteur, ports, reseau,
+};
 #[cfg(windows)]
-mod canal;
-mod code_manuel;
-#[cfg(windows)]
-mod coeur;
-mod collage;
-mod config_moteur;
-mod diagnostic;
-#[cfg(windows)]
-mod dossiers;
-mod ecran_session;
-#[cfg(windows)]
-mod ecran_virtuel;
-mod identite;
-mod materiel;
-mod moteur;
-#[cfg(windows)]
-mod pare_feu;
-mod ports;
-#[cfg(windows)]
-mod presse_papiers;
-mod reseau;
-#[cfg(windows)]
-mod service;
-
+use accio_pc::{canal, dossiers, ecran_virtuel, pare_feu, presse_papiers, service};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::time::{Duration, Instant};

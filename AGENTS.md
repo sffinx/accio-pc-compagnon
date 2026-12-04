@@ -12,6 +12,12 @@ La conception complète (architecture, association par QR code, synchronisation,
 
 ## État
 
+- Bibliothèque `src/lib.rs` : modules existants réutilisés par la CLI ; `installation` gère les
+  reçus, la progression et l'annulation ; `mises_a_jour` vérifie Ed25519, chemins, versions,
+  tailles et SHA-256 ; `processus` borne les commandes Windows sans fenêtre. Contrat et limites :
+  `docs/installation.md`. Raccordement aux composants système encore en cours sur la branche
+  de l'installateur ; aucune installation ni mise à jour automatique prête à ce stade.
+
 - `accio-pc materiel [--json]` : cartes graphiques et encodeur attendu, écrans (définition, fréquence, échelle), version de Windows.
   - Les adaptateurs DXGI en double (même modèle PCI, autre LUID, sans écran) sont regroupés : les pilotes d'écran virtuel (IddCx) en créent un par écran virtuel installé.
 - `reseau/` (Go) : mesure du coût CPU du relais UDP par Tailscale intégré (`go test -run TestCoutRelaisUDP -v`), lancée par la compilation GitHub. Résultat dans l'artefact `mesure-reseau`.

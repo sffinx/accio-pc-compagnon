@@ -1,0 +1,352 @@
+//! Paquets du socle : manifeste signé, fichiers bornés et refus d'un retour arrière.
+
+use serde::{Deserialize, Serialize};
+use std::io::Read;
+use std::path::Path;
+
+pub const MANIFESTE_MAX: usize = 1024 * 1024;
+pub const FICHIER_MAX: u64 = 512 * 1024 * 1024;
+const PAQUET_MAX: u64 = 1024 * 1024 * 1024;
+
+/// Clé de publication. Sa partie privée reste hors du dépôt et des journaux.
+pub const CLE_PUBLIQUE: [u8; 32] = [
+    0xb8, 0xc3, 0x62, 0x7c, 0xfd, 0x50, 0x67, 0xdf, 0x22, 0x43, 0xac, 0x74, 0x7a, 0xa9, 0x61, 0xab,
+    0x61, 0xaf, 0x60, 0x95, 0x64, 0xed, 0xef, 0x27, 0x10, 0x27, 0xeb, 0x38, 0x7f, 0x4c, 0x40, 0xc8,
+];
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+pub struct Version(pub u32, pub u32, pub u32);
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Fichier {
+    pub chemin: String,
+    pub taille: u64,
+    pub sha256: String,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Manifeste {
+    pub schema: u32,
+    pub sequence: u64,
+    pub version: Version,
+    pub plateforme: String,
+    pub windows_minimum: u32,
+    pub fichiers: Vec<Fichier>,
+}
+
+pub fn verifier(
+    octets: &[u8],
+    signature: &[u8],
+    sequence: u64,
+    version: Version,
+    windows: u32,
+) -> Result<Manifeste, String> {
+    verifier_avec_cle(octets, signature, &CLE_PUBLIQUE, sequence, version, windows)
+}
+
+fn verifier_avec_cle(
+    octets: &[u8],
+    signature: &[u8],
+    cle: &[u8],
+    sequence: u64,
+    version: Version,
+    windows: u32,
+) -> Result<Manifeste, String> {
+    if octets.len() > MANIFESTE_MAX || signature.len() != 64 {
+        return Err("Taille du manifeste ou de sa signature refusée.".into());
+    }
+    ring::signature::UnparsedPublicKey::new(&ring::signature::ED25519, cle)
+        .verify(octets, signature)
+        .map_err(|_| "Signature du manifeste refusée.")?;
+    let m: Manifeste =
+        serde_json::from_slice(octets).map_err(|e| format!("Manifeste illisible : {e}"))?;
+    if m.schema != 1
+        || m.plateforme != "x86_64-pc-windows-msvc"
+        || windows < m.windows_minimum
+        || m.windows_minimum < 22000
+    {
+        return Err("Paquet incompatible avec ce socle ou cette version de Windows.".into());
+    }
+    if m.sequence <= sequence || m.version < version {
+        return Err("Version ancienne ou déjà traitée : mise à jour refusée.".into());
+    }
+    if m.fichiers.is_empty() || m.fichiers.len() > 1024 {
+        return Err("Nombre de fichiers du paquet refusé.".into());
+    }
+    let mut noms = std::collections::BTreeSet::new();
+    let mut taille = 0u64;
+    for f in &m.fichiers {
+        chemin_relatif(&f.chemin)?;
+        if !noms.insert(f.chemin.to_ascii_lowercase()) {
+            return Err("Deux fichiers du paquet désignent le même chemin.".into());
+        }
+        if f.taille > FICHIER_MAX
+            || f.sha256.len() != 64
+            || !f.sha256.bytes().all(|b| b.is_ascii_hexdigit())
+        {
+            return Err("Taille ou empreinte de fichier invalide.".into());
+        }
+        taille = taille
+            .checked_add(f.taille)
+            .ok_or("Paquet trop volumineux.")?;
+        if taille > PAQUET_MAX {
+            return Err("Paquet trop volumineux.".into());
+        }
+    }
+    if !noms.contains("accio-pc.exe") {
+        return Err("Exécutable du socle absent du manifeste.".into());
+    }
+    Ok(m)
+}
+
+/// Chemins relatifs portables, sans périphérique DOS, flux alternatif ni remontée.
+pub fn chemin_relatif(chemin: &str) -> Result<(), String> {
+    if chemin.len() > 240 || chemin.is_empty() {
+        return Err("Chemin de paquet invalide.".into());
+    }
+    for partie in chemin.split('/') {
+        let base = partie
+            .split('.')
+            .next()
+            .unwrap_or_default()
+            .to_ascii_uppercase();
+        let reserve = matches!(base.as_str(), "CON" | "PRN" | "AUX" | "NUL")
+            || (base.len() == 4
+                && (base.starts_with("COM") || base.starts_with("LPT"))
+                && base.as_bytes()[3].is_ascii_digit());
+        if partie.is_empty()
+            || partie.len() > 100
+            || partie.ends_with('.')
+            || reserve
+            || !partie
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b))
+        {
+            return Err("Chemin de paquet invalide.".into());
+        }
+    }
+    Ok(())
+}
+
+pub fn lire_borne(chemin: &Path, maximum: u64) -> Result<Vec<u8>, String> {
+    let fichier = std::fs::File::open(chemin).map_err(|e| format!("Lecture du fichier : {e}"))?;
+    let limite = maximum
+        .checked_add(1)
+        .ok_or("Limite de lecture invalide.")?;
+    let mut octets = Vec::new();
+    fichier
+        .take(limite)
+        .read_to_end(&mut octets)
+        .map_err(|e| format!("Lecture du fichier : {e}"))?;
+    if octets.len() as u64 > maximum {
+        return Err("Fichier trop volumineux.".into());
+    }
+    Ok(octets)
+}
+
+fn ordinaire(chemin: &Path) -> Result<(), String> {
+    let meta = std::fs::symlink_metadata(chemin)
+        .map_err(|e| format!("Fichier du paquet inaccessible : {e}"))?;
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        if meta.file_attributes() & 0x400 != 0 {
+            return Err("Lien de fichier ou de dossier refusé dans le paquet.".into());
+        }
+    }
+    if meta.file_type().is_symlink() {
+        return Err("Lien refusé dans le paquet.".into());
+    }
+    Ok(())
+}
+
+/// À appeler sur la copie protégée, juste avant d'en exécuter le moindre fichier.
+pub fn verifier_fichiers(m: &Manifeste, dossier: &Path) -> Result<(), String> {
+    ordinaire(dossier)?;
+    for f in &m.fichiers {
+        chemin_relatif(&f.chemin)?;
+        let mut chemin = dossier.to_path_buf();
+        for partie in f.chemin.split('/') {
+            chemin.push(partie);
+            ordinaire(&chemin)?;
+        }
+        let mut fichier =
+            std::fs::File::open(chemin).map_err(|e| format!("Ouverture du fichier signé : {e}"))?;
+        if fichier.metadata().map_err(|e| e.to_string())?.len() != f.taille
+            || f.taille > FICHIER_MAX
+        {
+            return Err("Taille différente du manifeste signé.".into());
+        }
+        let mut h = ring::digest::Context::new(&ring::digest::SHA256);
+        let mut lus = 0u64;
+        let mut tampon = [0u8; 16384];
+        loop {
+            let n = fichier
+                .read(&mut tampon)
+                .map_err(|e| format!("Lecture du fichier signé : {e}"))?;
+            if n == 0 {
+                break;
+            }
+            lus += n as u64;
+            if lus > f.taille {
+                return Err("Taille différente du manifeste signé.".into());
+            }
+            h.update(&tampon[..n]);
+        }
+        let empreinte: String = h
+            .finish()
+            .as_ref()
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect();
+        if lus != f.taille || !empreinte.eq_ignore_ascii_case(&f.sha256) {
+            return Err("Empreinte différente du manifeste signé.".into());
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ring::signature::{Ed25519KeyPair, KeyPair};
+
+    fn cle() -> Ed25519KeyPair {
+        let pkcs8 = Ed25519KeyPair::generate_pkcs8(&ring::rand::SystemRandom::new())
+            .expect("clé temporaire");
+        Ed25519KeyPair::from_pkcs8(pkcs8.as_ref()).expect("clé")
+    }
+    fn manifeste() -> Manifeste {
+        Manifeste {
+            schema: 1,
+            sequence: 2,
+            version: Version(0, 2, 0),
+            plateforme: "x86_64-pc-windows-msvc".into(),
+            windows_minimum: 22000,
+            fichiers: vec![Fichier {
+                chemin: "accio-pc.exe".into(),
+                taille: 3,
+                sha256: "00".repeat(32),
+            }],
+        }
+    }
+    fn verifier_test(m: &Manifeste, cle: &Ed25519KeyPair) -> Result<Manifeste, String> {
+        let octets = serde_json::to_vec(m).expect("JSON");
+        verifier_avec_cle(
+            &octets,
+            cle.sign(&octets).as_ref(),
+            cle.public_key().as_ref(),
+            1,
+            Version(0, 1, 0),
+            26100,
+        )
+    }
+
+    #[test]
+    fn manifeste_signe_refuse_les_chemins_dangereux_et_le_retour_arriere() {
+        let c = cle();
+        assert!(verifier_test(&manifeste(), &c).is_ok());
+        for chemin in [
+            "../autre.exe",
+            "C:/autre.exe",
+            "/autre.exe",
+            "a\\b.exe",
+            "a:flux",
+            "CON.exe",
+            "a/../b",
+            "a.",
+            "a ",
+            "a//b",
+        ] {
+            let mut m = manifeste();
+            m.fichiers[0].chemin = chemin.into();
+            assert!(verifier_test(&m, &c).is_err(), "chemin accepté : {chemin}");
+        }
+        let mut m = manifeste();
+        m.sequence = 1;
+        assert!(verifier_test(&m, &c).is_err());
+        m.sequence = 3;
+        m.version = Version(0, 0, 9);
+        assert!(verifier_test(&m, &c).is_err());
+    }
+
+    #[test]
+    fn compatibilite_doublons_et_tailles_refuses() {
+        let c = cle();
+        for changer in [
+            |m: &mut Manifeste| m.schema = 2,
+            |m: &mut Manifeste| m.plateforme = "autre".into(),
+            |m: &mut Manifeste| m.windows_minimum = 99999,
+            |m: &mut Manifeste| m.fichiers[0].taille = FICHIER_MAX + 1,
+            |m: &mut Manifeste| m.fichiers[0].sha256 = "g".repeat(64),
+            |m: &mut Manifeste| {
+                let mut f = m.fichiers[0].clone();
+                f.chemin = f.chemin.to_uppercase();
+                m.fichiers.push(f);
+            },
+        ] {
+            let mut m = manifeste();
+            changer(&mut m);
+            assert!(verifier_test(&m, &c).is_err());
+        }
+        assert!(
+            verifier(
+                &vec![0; MANIFESTE_MAX + 1],
+                &[0; 64],
+                0,
+                Version::default(),
+                26100
+            )
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn empreinte_et_taille_de_chaque_fichier_verifiees() {
+        let dossier = std::env::temp_dir().join(format!("accio-paquet-{}", std::process::id()));
+        std::fs::create_dir(&dossier).expect("dossier");
+        let mut m = manifeste();
+        m.fichiers[0].sha256 = ring::digest::digest(&ring::digest::SHA256, b"abc")
+            .as_ref()
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect();
+        std::fs::write(dossier.join("accio-pc.exe"), b"abc").expect("fichier");
+        assert!(verifier_fichiers(&m, &dossier).is_ok());
+        for faux in [b"abd".as_slice(), b"ab", b"abcd"] {
+            std::fs::write(dossier.join("accio-pc.exe"), faux).expect("fichier");
+            assert!(verifier_fichiers(&m, &dossier).is_err());
+        }
+        assert!(lire_borne(&dossier.join("accio-pc.exe"), 2).is_err());
+        std::fs::remove_file(dossier.join("accio-pc.exe")).expect("retrait du fichier");
+        std::fs::remove_dir(&dossier).expect("retrait du dossier");
+    }
+
+    #[test]
+    fn signature_verifiee_avant_de_lire_le_json() {
+        let c = cle();
+        let erreur = verifier_avec_cle(
+            b"pas du JSON",
+            &[0; 64],
+            c.public_key().as_ref(),
+            0,
+            Version::default(),
+            26100,
+        )
+        .expect_err("refus");
+        assert_eq!(erreur, "Signature du manifeste refusée.");
+        let octets = serde_json::to_vec(&manifeste()).expect("JSON");
+        assert!(
+            verifier(
+                &octets,
+                c.sign(&octets).as_ref(),
+                0,
+                Version::default(),
+                26100
+            )
+            .is_err()
+        );
+    }
+}
