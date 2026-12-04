@@ -34,9 +34,14 @@ $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
 $depot = Split-Path $PSScriptRoot -Parent
 
-$version = '2026.914.233613'
-$depotSource = 'https://github.com/LizardByte/Sunshine.git'
-$commit = '63d35f702ee9e362e43263742981836ec0710384'
+$amont = Get-Content -Raw -LiteralPath (Join-Path $depot 'moteur/amont.json') | ConvertFrom-Json
+$version = $amont.version
+$commit = $amont.commit
+if ($amont.depot -notmatch '^[A-Za-z0-9_-]+/[A-Za-z0-9_.-]+$' -or
+    $version -notmatch '^[0-9]+\.[0-9]+\.[0-9]+$' -or $commit -cnotmatch '^[0-9a-f]{40}$') {
+    throw 'Référence du moteur amont invalide.'
+}
+$depotSource = "https://github.com/$($amont.depot).git"
 $icone = Join-Path $depot 'ressources\accio-pc.ico'
 $correctifs = @(Get-ChildItem (Join-Path $depot 'moteur\correctifs') -Filter '*.patch' | Sort-Object Name)
 $ressources = [ordered]@{

@@ -64,6 +64,15 @@ du paquet sans installation. La vérification Authenticode du pilote intervient 
 Le contrôle du manifeste exige le compagnon, le pont, l'exécutable du moteur, l'INF, la DLL et le
 catalogue de l'écran ainsi que le programme d'installation de la manette.
 
+### Veille du socle
+
+La tâche `veille.yml` prévoit un audit hebdomadaire et un lancement manuel. Chaque module Go et
+le verrou Rust sont audités indépendamment. Dependabot propose les versions des bibliothèques
+sur des branches soumises à la CI. `outils/veille-amont.ps1` consulte les publications et les avis
+du moteur, du client mobile et du réseau. Le moteur compilé est épinglé par version et commit
+dans `moteur/amont.json`. En présence d'une nouvelle version, la tâche prépare une branche et
+demande sa compilation. Toute fusion demande une décision distincte.
+
 ## Commandes système
 
 `processus::executer` transmet les arguments séparément, sans interpréteur de commandes,
