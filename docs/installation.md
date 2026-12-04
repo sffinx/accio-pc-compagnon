@@ -47,3 +47,32 @@ revenir à la version précédente si le nouveau service ne démarre pas.
 lance sans fenêtre et limite chacune des deux sorties à 256 Kio. Le délai est obligatoire.
 Un objet tâche Windows arrête aussi les descendants au dépassement du délai. Les sorties
 restent des octets : leur encodage dépend du programme appelé et n'est pas deviné.
+
+## Adaptateurs Windows
+
+`installation_windows` réutilise les modules du service, des droits et du pare-feu. Les chemins
+système viennent de Windows, pas des variables d'environnement du lanceur. La configuration
+SCM précise le binaire installé et le démarrage automatique ; sa relecture vérifie les arguments,
+le compte système et le type de démarrage avant un retrait. Un service absent est déjà retiré ;
+un service qui ne s'arrête pas en 30 secondes n'est pas supprimé.
+
+Les règles persistantes ont des noms propres au socle ou à l'essai. Leur programme, protocole,
+ports, adresses, profils, direction, état et interfaces doivent correspondre avant retrait.
+Une règle modifiée ou remplacée produit une erreur. La règle du collage suit séparément la durée
+de son écoute. Aucun retrait global du groupe n'intervient dans ces adaptateurs.
+
+`fichiers::copier` ne copie que les chemins déclarés, sans écrasement, avec contrôle du contenu
+après copie. L'appelant doit avoir protégé la destination. Le retrait d'un arbre valide d'abord
+sa racine et toutes ses entrées ; aucun lien ni chemin remontant n'est accepté.
+
+`signature::verifier` lance un auxiliaire limité à 60 secondes : WinVerifyTrust vérifie la
+signature et les révocations sans fenêtre, puis SHA-256 du certificat signataire doit appartenir
+à la liste configurée. Aucun certificat ni éditeur n'est ajouté aux magasins de Windows.
+La commande auxiliaire est `verifier-signature <fichier> <empreinte SHA-256 du certificat>…`.
+
+Essai élevé : `outils/essai-installation-composants.ps1 -Executable <accio-pc.exe> -Moteur <engine>
+-Rapport <rapport.txt>`. Il refuse un service ou pilote Accio déjà présent, n'installe aucun pilote
+et ne connecte aucun compte. Il vérifie service, moteur prêt, règles, données, relance idempotente,
+retrait puis annulation d'une panne synthétique. Le script contrôle indépendamment les traces.
+Les dossiers retirés figurent dans son rapport. La validation des pilotes, du profil graphique,
+du paquet complet et de la mise à jour automatique reste à terminer.

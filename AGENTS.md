@@ -16,7 +16,11 @@ La conception complète (architecture, association par QR code, synchronisation,
   reçus, la progression et l'annulation ; `mises_a_jour` vérifie Ed25519, chemins, versions,
   tailles et SHA-256 ; `processus` borne les commandes Windows sans fenêtre. Contrat et limites :
   `docs/installation.md`. Raccordement aux composants système encore en cours sur la branche
-  de l'installateur ; aucune installation ni mise à jour automatique prête à ce stade.
+  de l'installateur ; aucune installation complète ni mise à jour automatique prête à ce stade.
+  Adaptateurs Windows : dossiers, service SCM et règles précises du pare-feu essayés par
+  `outils/essai-installation-composants.ps1` (installation, moteur prêt, relance, retrait et
+  annulation). Authenticode vérifié sans fenêtre avec liste configurable de certificats
+  d'éditeur, sans modifier la confiance Windows. Pilotes et bascule automatique encore en cours.
 
 - `accio-pc materiel [--json]` : cartes graphiques et encodeur attendu, écrans (définition, fréquence, échelle), version de Windows.
   - Les adaptateurs DXGI en double (même modèle PCI, autre LUID, sans écran) sont regroupés : les pilotes d'écran virtuel (IddCx) en créent un par écran virtuel installé.

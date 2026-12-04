@@ -63,6 +63,19 @@ fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     match args.first().map(String::as_str) {
         Some("materiel") => afficher_materiel(args.iter().any(|a| a == "--json")),
+        #[cfg(windows)]
+        Some("verifier-signature") => resultat(match args.get(1) {
+            Some(fichier) => accio_pc::installation_windows::signature::verifier_native(
+                Path::new(fichier),
+                &args[2..],
+            ),
+            None => Err("Fichier et certificats d'éditeur attendus.".into()),
+        }),
+        #[cfg(windows)]
+        Some("essai-installation-composants") => resultat(match args.get(1) {
+            Some(moteur) => accio_pc::installation_windows::essai::executer(Path::new(moteur)),
+            None => Err("Dossier du moteur d'essai attendu.".into()),
+        }),
         Some("essai-association") => {
             match essai_association(args.iter().any(|a| a == "--retirer-ensuite")) {
                 Ok(()) => ExitCode::SUCCESS,
