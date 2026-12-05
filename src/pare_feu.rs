@@ -200,6 +200,55 @@ pub fn presentes_precises(cibles: &[Regle]) -> Result<bool, String> {
     }
 }
 
+/// Réoriente uniquement les chemins. Une interruption peut laisser un mélange des deux versions.
+pub(crate) fn basculer_programmes(anciennes: &[Regle], cibles: &[Regle]) -> Result<(), String> {
+    if anciennes.len() != cibles.len()
+        || cibles.is_empty()
+        || anciennes.iter().zip(cibles).any(|(a, b)| {
+            a.nom != b.nom || a.protocole != b.protocole || a.ports != b.ports || a.local != b.local
+        })
+    {
+        return Err("Politiques de pare-feu incompatibles pour la bascule.".into());
+    }
+    let _com = Com::initialiser()?;
+    // SÛRETÉ : COM initialisé sur ce fil.
+    let regles =
+        unsafe { politique()?.Rules() }.map_err(|e| format!("Règles de la bascule : {e}"))?;
+    let mut vus = std::collections::BTreeSet::new();
+    let mut changements = Vec::new();
+    for regle in toutes(&regles)? {
+        // SÛRETÉ : interface valide pendant cette énumération.
+        let nom = String::from_utf16_lossy(
+            &unsafe { regle.Name() }.map_err(|e| format!("Nom de règle : {e}"))?,
+        );
+        if let Some(i) = cibles.iter().position(|c| c.nom == nom) {
+            if !vus.insert(i) {
+                return Err("Nom de règle en double pendant la bascule.".into());
+            }
+            if !correspond_precisement(&regle, &cibles[i])? {
+                if !correspond_precisement(&regle, &anciennes[i])? {
+                    return Err("Règle de pare-feu modifiée en dehors du socle.".into());
+                }
+                changements.push((regle, &cibles[i]));
+            }
+        }
+    }
+    if vus.len() != cibles.len() {
+        return Err("Règle de pare-feu de la bascule absente.".into());
+    }
+    for (regle, cible) in changements {
+        // SÛRETÉ : interface de la règle contrôlée et chaîne possédée pendant l'appel.
+        unsafe {
+            regle.SetApplicationName(&BSTR::from(cible.programme.to_string_lossy().as_ref()))
+        }
+        .map_err(|e| format!("Changement du programme autorisé : {e}"))?;
+    }
+    if !presentes_precises(cibles)? {
+        return Err("Vérification des règles après bascule impossible.".into());
+    }
+    Ok(())
+}
+
 pub fn installer_precises(cibles: &[Regle]) -> Result<(), String> {
     if presentes_precises(cibles)? {
         return Ok(());

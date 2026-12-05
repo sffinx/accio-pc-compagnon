@@ -80,6 +80,9 @@ pub fn executer(moteur: &Path) -> Result<(), String> {
             },
         ),
     };
+    svc.configuration
+        .launch_arguments
+        .push("--coordination-diffusion-v1".into());
     let programmes = crate::pare_feu::Programmes {
         moteur: moteur.join(crate::config_moteur::EXECUTABLE),
         compagnon: exe,
@@ -114,6 +117,34 @@ pub fn executer(moteur: &Path) -> Result<(), String> {
             return Err("Inventaire changé à la relance.".into());
         }
         println!("Installation, moteur prêt et relance idempotente : réussis.");
+        let manquant = lieux.donnees.join("Candidat-absent");
+        if manquant.try_exists().map_err(|e| e.to_string())? {
+            return Err("Dossier de panne synthétique occupé.".into());
+        }
+        let mut candidate = svc.configuration.clone();
+        candidate.executable_path = manquant.join("accio-pc.exe");
+        let cible = crate::pare_feu::Programmes {
+            moteur: manquant.join(crate::config_moteur::EXECUTABLE),
+            compagnon: candidate.executable_path.clone(),
+            pont: manquant.join("accio-pc-reseau.exe"),
+            base,
+        };
+        let cible = crate::pare_feu::regles_installation(&cible, true)?;
+        let bascule = svc.basculer(
+            &candidate,
+            &feu.regles,
+            &cible,
+            &lieux.donnees.join("Moteur"),
+        );
+        if !bascule.is_err_and(|e| e.contains("version précédente redémarrée"))
+            || !svc.present()?
+            || !feu.present()?
+        {
+            return Err("Le service ou le pare-feu précédent n'a pas été rétabli.".into());
+        }
+        moteur_pret()?;
+        println!("Échec de démarrage du candidat, anciennes règles et moteur rétablis.");
+        let mut plan: [&mut dyn Composant; 3] = [&mut donnees, &mut feu, &mut svc];
         crate::installation::retirer(&mut plan, &mut recus, true, &mut garder, &mut suivre)?;
         for c in &plan {
             if c.present()? {

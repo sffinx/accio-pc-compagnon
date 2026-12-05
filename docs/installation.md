@@ -160,6 +160,11 @@ retrait puis annulation d'une panne synthétique. Le script contrôle indépenda
 Les dossiers retirés figurent dans son rapport. La validation des pilotes, du profil graphique,
 du paquet complet et de la mise à jour automatique reste à terminer.
 
+L’adaptateur SCM réserve la diffusion avant de changer de version. Il vérifie la configuration
+du service et les règles existantes, change les chemins des programmes autorisés, puis essaie le
+démarrage. Si Windows refuse ce démarrage, il rétablit les règles et le service précédents.
+L’essai isolé exige que le moteur précédent réponde à nouveau après cette panne.
+
 ## Télécharger une version
 
 Sur un socle installé, `accio-pc socle telecharger <adresse-https>` lit `manifeste.json` et
