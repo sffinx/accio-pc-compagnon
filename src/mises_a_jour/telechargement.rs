@@ -35,6 +35,59 @@ fn adresse_base(adresse: &str) -> Result<&str, String> {
     Ok(base)
 }
 
+// Le verrou du socle couvre le contrôle, le remplacement du reçu et la réception du contenu.
+fn memoriser(
+    cache: &Path,
+    paquet: &super::PaquetVerifie,
+    cle: &[u8],
+    windows: u32,
+) -> Result<(), String> {
+    let fichier = cache.join("dernier-manifeste");
+    match std::fs::symlink_metadata(&fichier) {
+        Ok(_) => {
+            crate::installation_windows::fichiers::ordinaire(&fichier, false)?;
+            let recu = super::lire_borne(&fichier, MANIFESTE_MAX as u64 + 64)?;
+            let (signature, json) = recu
+                .split_at_checked(64)
+                .ok_or("Reçu de mise à jour incomplet.")?;
+            let precedent = lire_manifeste_signe(
+                json.to_vec(),
+                signature.to_vec(),
+                cle,
+                0,
+                Version::default(),
+                windows,
+            )?;
+            if precedent.json == paquet.json {
+                return Ok(());
+            }
+            if paquet.manifeste.sequence <= precedent.manifeste.sequence
+                || paquet.manifeste.version < precedent.manifeste.version
+            {
+                return Err(
+                    "Paquet antérieur ou séquence déjà attribuée : téléchargement refusé.".into(),
+                );
+            }
+            // Seules la copie privée obsolète et sa préparation interrompue sont récupérables.
+            let ancienne = precedent.manifeste.sequence;
+            for nom in [ancienne.to_string(), format!("preparation-{ancienne}")] {
+                let cible = cache.join(nom);
+                if cible
+                    .try_exists()
+                    .map_err(|e| format!("État du cache de mise à jour : {e}"))?
+                {
+                    precedent.verifier_entrees(&cible)?;
+                    crate::installation_windows::fichiers::retirer_arbre(cache, &cible)?;
+                }
+            }
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => return Err(format!("Lecture du reçu de mise à jour : {e}")),
+    }
+    let recu = [paquet.signature.as_slice(), paquet.json.as_slice()].concat();
+    crate::config_moteur::ecrire_atomique(&fichier, &recu)
+}
+
 fn recevoir(
     versions: &Path,
     cle: &[u8],
@@ -47,6 +100,7 @@ fn recevoir(
     obtenir("manifeste.json", MANIFESTE_MAX as u64, &mut json)?;
     obtenir("manifeste.sig", 64, &mut signature)?;
     let paquet = lire_manifeste_signe(json, signature, cle, minimum.0, minimum.1, windows)?;
+    memoriser(versions, &paquet, cle, windows)?;
     paquet.preparer_depuis(versions, |destination| {
         for f in &paquet.manifeste().fichiers {
             let cible = destination.join(&f.chemin);
@@ -195,9 +249,12 @@ mod tests {
         let m = crate::mises_a_jour::tests::paquet_test(&source, b"compagnon");
         let pkcs8 = Ed25519KeyPair::generate_pkcs8(&ring::rand::SystemRandom::new()).unwrap();
         let cle = Ed25519KeyPair::from_pkcs8(pkcs8.as_ref()).unwrap();
-        let json = serde_json::to_vec(&m).unwrap();
-        std::fs::write(source.join("manifeste.sig"), cle.sign(&json)).unwrap();
-        std::fs::write(source.join("manifeste.json"), json).unwrap();
+        let publier = |m: &super::super::Manifeste| {
+            let json = serde_json::to_vec(m).unwrap();
+            std::fs::write(source.join("manifeste.sig"), cle.sign(&json)).unwrap();
+            std::fs::write(source.join("manifeste.json"), json).unwrap();
+        };
+        publier(&m);
         let essai = |minimum, corrompre: &str| {
             let mut noms = Vec::new();
             let resultat = recevoir(
@@ -226,10 +283,37 @@ mod tests {
             let (r, n) = essai(minimum, nom);
             assert!(r.is_err());
             assert_eq!(n, requetes);
-            assert_eq!(versions.read_dir().unwrap().count(), 0);
+            assert!(!versions.join(m.sequence.to_string()).exists());
+            assert!(
+                !versions
+                    .join(format!("preparation-{}", m.sequence))
+                    .exists()
+            );
         }
         assert!(essai(0, "").0.is_ok());
         assert_eq!(essai(0, "").1, 2);
+        let mut autre = m.clone();
+        autre.sequence += 2;
+        publier(&autre);
+        assert!(essai(0, "").0.is_ok());
+        autre.sequence -= 1;
+        publier(&autre);
+        let (r, n) = essai(0, "");
+        assert!(r.is_err() && n == 2, "séquence intermédiaire acceptée");
+        autre.sequence += 1;
+        autre.profil_nvidia = !autre.profil_nvidia;
+        publier(&autre);
+        let (r, n) = essai(0, "");
+        assert!(r.is_err() && n == 2, "manifeste de remplacement accepté");
+        autre.sequence += 1;
+        autre.version = Version::default();
+        publier(&autre);
+        let (r, n) = essai(0, "");
+        assert!(r.is_err() && n == 2, "version antérieure acceptée");
+        std::fs::write(versions.join("dernier-manifeste"), b"incomplet").unwrap();
+        publier(&m);
+        let (r, n) = essai(0, "");
+        assert!(r.is_err() && n == 2, "reçu illisible ignoré");
         std::fs::remove_dir_all(racine).unwrap();
     }
 }

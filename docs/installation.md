@@ -167,7 +167,10 @@ Sur un socle installé, `accio-pc socle telecharger <adresse-https>` lit `manife
 limites signées. Le socle vérifie la signature, la séquence et la version avant de demander les
 fichiers. Il vérifie leurs tailles et empreintes avant de renommer le dossier de préparation.
 La commande renvoie le chemin du paquet dans le cache privé. Un second appel vérifie la copie
-existante. Le reçu d'installation permet de retirer ce cache à la désinstallation.
+existante. Le cache conserve aussi le dernier manifeste authentifié avant le transfert des fichiers.
+Une reprise accepte le même manifeste ou une séquence supérieure avec une version au moins égale.
+Une autre signature valide pour un contenu différent de même séquence est refusée.
+Le reçu d'installation permet de retirer ce cache à la désinstallation.
 Cette étape peut se dérouler pendant la diffusion. L'activation est une opération distincte.
 
 ## Pilotes, validation en attente
