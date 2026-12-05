@@ -14,7 +14,8 @@ La conception complète (architecture, association par QR code, synchronisation,
 
 - Bibliothèque `src/lib.rs` : modules existants réutilisés par la CLI ; `installation` gère les
   reçus, la progression et l'annulation ; `mises_a_jour` vérifie Ed25519, chemins, versions,
-  tailles et SHA-256 ; `processus` borne les commandes Windows sans fenêtre. Contrat et limites :
+  tailles et SHA-256. La commande `socle telecharger` prépare un paquet HTTPS dans le cache privé.
+  `processus` borne les commandes Windows sans fenêtre. Contrat et limites :
   `docs/installation.md`. Raccordement aux composants système encore en cours sur la branche
   de l'installateur ; aucune installation complète ni mise à jour automatique prête à ce stade.
   Adaptateurs Windows : dossiers, service SCM et règles précises du pare-feu essayés par

@@ -22,6 +22,8 @@ struct Etat {
     version_creee: bool,
     espace_cree: bool,
     retrait_version: bool,
+    #[serde(default)]
+    cache_cree: bool,
     composants: Vec<Recu>,
 }
 
@@ -42,6 +44,7 @@ impl Etat {
             version_creee: false,
             espace_cree: false,
             retrait_version: false,
+            cache_cree: false,
             composants: Vec::new(),
         }
     }
@@ -60,6 +63,43 @@ impl Etat {
         }
         Ok(etat)
     }
+}
+
+pub(crate) fn version_installee(versions: &Path, windows: u32) -> Result<(u64, Version), String> {
+    let etat = Etat::lire(&versions.join("installation.json"))?;
+    if etat.retrait_version
+        || etat.composants.iter().any(|r| !r.termine)
+        || !etat.composants.iter().any(|r| r.composant == "service")
+    {
+        return Err("Installation incomplète ou retrait en cours.".into());
+    }
+    let dossier = versions.join(etat.sequence.to_string());
+    let paquet = PaquetVerifie::ouvrir(&dossier, 0, Version::default(), windows)?;
+    paquet.verifier_version(&dossier)?;
+    if paquet.manifeste().sequence != etat.sequence {
+        return Err("Séquence du manifeste installé différente de l'inventaire.".into());
+    }
+    Ok((etat.sequence, paquet.manifeste().version))
+}
+
+// Le verrou du socle protège le reçu et la création du cache entre deux processus.
+pub(crate) fn cache_telechargement(versions: &Path) -> Result<PathBuf, String> {
+    let fichier = versions.join("installation.json");
+    let mut etat = Etat::lire(&fichier)?;
+    let cache = versions.join("Telechargements");
+    if !etat.cache_cree {
+        if existe(&cache)? {
+            return Err("Dossier de téléchargement étranger : utilisation refusée.".into());
+        }
+        etat.cache_cree = true;
+        etat.garder(&fichier)?;
+    }
+    if !existe(&cache)? {
+        std::fs::create_dir(&cache)
+            .map_err(|e| format!("Création du cache de téléchargement : {e}"))?;
+    }
+    fichiers::ordinaire(&cache, true)?;
+    Ok(cache)
 }
 
 fn existe(chemin: &Path) -> Result<bool, String> {
@@ -332,6 +372,9 @@ fn finir(
             retirer_si_vide(&lieux.donnees)?;
         }
     }
+    if etat.cache_cree {
+        fichiers::retirer_arbre(&versions, &versions.join("Telechargements"))?;
+    }
     std::fs::remove_file(inventaire).map_err(|e| format!("Retrait de l'inventaire : {e}"))?;
     if etat.versions_creees {
         retirer_si_vide(&versions)?;
@@ -464,11 +507,21 @@ mod tests {
         etat.version_creee = true;
         etat.garder(&versions.join("installation.json"))
             .expect("reçu");
+        let cache = versions.join("Telechargements");
+        std::fs::create_dir(&cache).unwrap();
+        assert!(cache_telechargement(&versions).is_err());
+        assert!(cache.is_dir());
+        std::fs::remove_dir(&cache).unwrap();
+        assert_eq!(cache_telechargement(&versions).unwrap(), cache);
+        etat = Etat::lire(&versions.join("installation.json")).unwrap();
+        assert!(etat.cache_cree);
+        std::fs::write(cache.join("brouillon"), b"partiel").unwrap();
         assert!(finir(&lieux, &mut etat, false, None).is_err());
         assert!(retrait.exists());
         etat.retrait_version = true;
         finir(&lieux, &mut etat, false, None).expect("reprise");
         assert!(!retrait.exists());
+        assert!(!cache.exists());
         assert!(!versions.join("installation.json").exists());
         assert!(autre.exists());
         std::fs::remove_dir_all(racine).expect("nettoyage");

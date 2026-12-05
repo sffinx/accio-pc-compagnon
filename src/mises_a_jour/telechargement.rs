@@ -1,0 +1,235 @@
+//! Réception HTTPS dans le dossier privé des versions, sans activer le paquet.
+use super::{CLE_PUBLIQUE, MANIFESTE_MAX, Version, lire_manifeste_signe};
+use crate::installation_windows::{dossiers, socle};
+use std::io::{Read, Write};
+use std::os::windows::process::CommandExt;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::time::{Duration, Instant};
+
+fn adresse_base(adresse: &str) -> Result<&str, String> {
+    let base = adresse.trim_end_matches('/');
+    let suite = base
+        .strip_prefix("https://")
+        .ok_or("Une adresse HTTPS est requise.")?;
+    let (autorite, chemin) = suite.split_once('/').unwrap_or((suite, ""));
+    let hote = match autorite.split_once(':') {
+        Some((hote, port)) if port.parse::<u16>().is_ok_and(|p| p > 0) => hote,
+        None => autorite,
+        _ => return Err("Port HTTPS invalide.".into()),
+    };
+    if adresse.len() > 2048
+        || hote.is_empty()
+        || hote.split('.').any(|s| {
+            s.is_empty()
+                || s.starts_with('-')
+                || s.ends_with('-')
+                || !s.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+        })
+    {
+        return Err("Nom de serveur HTTPS invalide.".into());
+    }
+    if !chemin.is_empty() {
+        super::chemin_relatif(chemin)?;
+    }
+    Ok(base)
+}
+
+fn recevoir(
+    versions: &Path,
+    cle: &[u8],
+    minimum: (u64, Version),
+    windows: u32,
+    mut obtenir: impl FnMut(&str, u64, &mut dyn Write) -> Result<(), String>,
+) -> Result<PathBuf, String> {
+    let mut json = Vec::new();
+    let mut signature = Vec::new();
+    obtenir("manifeste.json", MANIFESTE_MAX as u64, &mut json)?;
+    obtenir("manifeste.sig", 64, &mut signature)?;
+    let paquet = lire_manifeste_signe(json, signature, cle, minimum.0, minimum.1, windows)?;
+    paquet.preparer_depuis(versions, |destination| {
+        for f in &paquet.manifeste().fichiers {
+            let cible = destination.join(&f.chemin);
+            // Destination neuve, protégée et réservée par le verrou de préparation.
+            std::fs::create_dir_all(cible.parent().ok_or("Parent de fichier absent.")?)
+                .map_err(|e| format!("Création du dossier du paquet : {e}"))?;
+            let mut fichier = std::fs::File::create_new(&cible)
+                .map_err(|e| format!("Création du fichier du paquet : {e}"))?;
+            obtenir(&f.chemin, f.taille, &mut fichier)?;
+            fichier
+                .sync_all()
+                .map_err(|e| format!("Enregistrement du fichier du paquet : {e}"))?;
+        }
+        Ok(())
+    })
+}
+
+fn transferer(
+    systeme: &Path,
+    url: &str,
+    limite: u64,
+    secondes: u64,
+    cible: &mut dyn Write,
+) -> Result<(), String> {
+    let system32 = systeme.join("System32");
+    let mut enfant = Command::new(system32.join("curl.exe"))
+        .current_dir(&system32)
+        .env_clear()
+        .env("SystemRoot", systeme)
+        .args([
+            "--disable",
+            "--silent",
+            "--globoff",
+            "--proto",
+            "=https",
+            "--fail",
+            "--connect-timeout",
+            "10",
+            "--max-time",
+            &secondes.to_string(),
+            "--max-filesize",
+            &limite.max(1).to_string(),
+            "--write-out",
+            "%{stderr}%{response_code}",
+            "--url",
+            url,
+        ])
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .creation_flags(0x08000000) // CREATE_NO_WINDOW
+        .spawn()
+        .map_err(|e| format!("Démarrage du client HTTPS de Windows : {e}"))?;
+    // Invariant de Command : Stdio::piped a fourni ce handle lors du spawn réussi.
+    let sortie = enfant.stdout.take().expect("sortie redirigée");
+    let copie = std::io::copy(&mut sortie.take(limite + 1), cible);
+    if !matches!(copie, Ok(n) if n <= limite) {
+        let _ = enfant.kill();
+        let _ = enfant.wait();
+        return match copie {
+            Err(e) => Err(format!("Écriture du téléchargement : {e}")),
+            _ => Err("Réponse HTTPS trop volumineuse.".into()),
+        };
+    }
+    let resultat = enfant
+        .wait_with_output()
+        .map_err(|e| format!("Fin du transfert HTTPS : {e}"))?;
+    let statut = String::from_utf8_lossy(&resultat.stderr);
+    if !resultat.status.success() || statut != "200" {
+        return Err(format!(
+            "Échec du téléchargement HTTPS (HTTP {statut}, client {}).",
+            resultat.status
+        ));
+    }
+    Ok(())
+}
+
+pub fn preparer(adresse: &str) -> Result<PathBuf, String> {
+    let base = adresse_base(adresse)?;
+    let systeme = dossiers::windows()?;
+    let windows = crate::materiel::version_windows()?.build;
+    let lieux = dossiers::Emplacements::systeme(false)?;
+    let _verrou = socle::verrou(&lieux)?;
+    let versions = lieux.programmes.join("Versions");
+    let minimum = socle::version_installee(&versions, windows)?;
+    let cache = socle::cache_telechargement(&versions)?;
+    let fin = Instant::now() + Duration::from_secs(900);
+    recevoir(
+        &cache,
+        &CLE_PUBLIQUE,
+        minimum,
+        windows,
+        |nom, taille, sortie| {
+            let secondes = fin.saturating_duration_since(Instant::now()).as_secs();
+            if secondes == 0 {
+                return Err("Délai de téléchargement du paquet dépassé.".into());
+            }
+            transferer(&systeme, &format!("{base}/{nom}"), taille, secondes, sortie)
+        },
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ring::signature::{Ed25519KeyPair, KeyPair};
+
+    #[test]
+    #[ignore = "connexion HTTPS réelle au serveur du projet curl"]
+    fn transfert_https_windows() {
+        let systeme = dossiers::windows().unwrap();
+        let mut corps = Vec::new();
+        let url = "https://curl.se/robots.txt";
+        transferer(&systeme, url, 65536, 20, &mut corps).unwrap();
+        assert!(!corps.is_empty());
+        assert!(transferer(&systeme, url, 1, 20, &mut Vec::new()).is_err());
+    }
+
+    #[test]
+    fn adresse_https_sans_identifiants_ni_options() {
+        assert_eq!(
+            adresse_base("https://exemple.fr:8042/versions/").unwrap(),
+            "https://exemple.fr:8042/versions"
+        );
+        for valeur in [
+            "http://exemple.fr",
+            "file:///test",
+            "https://",
+            "https://a@b",
+            "https://a:0",
+            "https://a/../secret",
+            "https://a/b?jeton=x",
+            "https://a/%2e",
+        ] {
+            assert!(adresse_base(valeur).is_err(), "{valeur}");
+        }
+    }
+
+    #[test]
+    fn reception_verifie_la_signature_avant_le_contenu_et_publie_apres_le_dernier_controle() {
+        let racine = std::env::temp_dir().join(format!("accio-reception-{}", std::process::id()));
+        std::fs::create_dir(&racine).unwrap();
+        let source = racine.join("source");
+        let versions = racine.join("versions");
+        std::fs::create_dir(&versions).unwrap();
+        let m = crate::mises_a_jour::tests::paquet_test(&source, b"compagnon");
+        let pkcs8 = Ed25519KeyPair::generate_pkcs8(&ring::rand::SystemRandom::new()).unwrap();
+        let cle = Ed25519KeyPair::from_pkcs8(pkcs8.as_ref()).unwrap();
+        let json = serde_json::to_vec(&m).unwrap();
+        std::fs::write(source.join("manifeste.sig"), cle.sign(&json)).unwrap();
+        std::fs::write(source.join("manifeste.json"), json).unwrap();
+        let essai = |minimum, corrompre: &str| {
+            let mut noms = Vec::new();
+            let resultat = recevoir(
+                &versions,
+                cle.public_key().as_ref(),
+                (minimum, Version::default()),
+                22000,
+                |nom, limite, cible| {
+                    let mut contenu = std::fs::read(source.join(nom)).unwrap();
+                    if nom == corrompre {
+                        contenu[0] ^= 1;
+                    }
+                    assert!(contenu.len() as u64 <= limite);
+                    cible.write_all(&contenu).unwrap();
+                    noms.push(nom.to_string());
+                    Ok(())
+                },
+            );
+            (resultat, noms.len())
+        };
+        for (minimum, nom, requetes) in [
+            (0, "manifeste.sig", 2),
+            (m.sequence, "", 2),
+            (0, "accio-pc.exe", m.fichiers.len() + 2),
+        ] {
+            let (r, n) = essai(minimum, nom);
+            assert!(r.is_err());
+            assert_eq!(n, requetes);
+            assert_eq!(versions.read_dir().unwrap().count(), 0);
+        }
+        assert!(essai(0, "").0.is_ok());
+        assert_eq!(essai(0, "").1, 2);
+        std::fs::remove_dir_all(racine).unwrap();
+    }
+}

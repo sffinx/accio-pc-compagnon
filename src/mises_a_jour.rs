@@ -156,6 +156,8 @@ fn verifier_contenu_socle(m: &Manifeste) -> Result<(), String> {
 }
 
 #[cfg(windows)]
+pub mod telechargement;
+#[cfg(windows)]
 mod version_windows;
 
 #[derive(Debug)]
@@ -204,6 +206,19 @@ fn verifier_paquet_avec_cle(
     ordinaire(&signature).map_err(|e| format!("Signature du manifeste (manifeste.sig) : {e}"))?;
     let json = lire_borne(&manifeste, MANIFESTE_MAX as u64)?;
     let signature = lire_borne(&signature, 64)?;
+    let paquet = lire_manifeste_signe(json, signature, cle, sequence, version, windows)?;
+    verifier_fichiers(&paquet.manifeste, dossier)?;
+    Ok(paquet)
+}
+
+fn lire_manifeste_signe(
+    json: Vec<u8>,
+    signature: Vec<u8>,
+    cle: &[u8],
+    sequence: u64,
+    version: Version,
+    windows: u32,
+) -> Result<PaquetVerifie, String> {
     let m = verifier_avec_cle(&json, &signature, cle, sequence, version, windows)?;
     let editeurs = m
         .editeurs
@@ -220,7 +235,6 @@ fn verifier_paquet_avec_cle(
         }
     }
     verifier_contenu_socle(&m)?;
-    verifier_fichiers(&m, dossier)?;
     Ok(PaquetVerifie {
         manifeste: m,
         json,
@@ -492,7 +506,7 @@ mod tests {
         }
     }
 
-    fn paquet_test(racine: &Path, compagnon: &[u8]) -> Manifeste {
+    pub(super) fn paquet_test(racine: &Path, compagnon: &[u8]) -> Manifeste {
         let mut m = manifeste();
         m.editeurs = Some(EditeursPilotes {
             ecran: vec!["ab".repeat(32), "cd".repeat(32)],

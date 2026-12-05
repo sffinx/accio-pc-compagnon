@@ -65,6 +65,16 @@ impl PaquetVerifie {
         source: &Path,
         versions: &Path,
     ) -> Result<PathBuf, String> {
+        self.preparer_depuis(versions, |destination| {
+            copier(&self.manifeste, source, destination)
+        })
+    }
+
+    pub(super) fn preparer_depuis(
+        &self,
+        versions: &Path,
+        remplir: impl FnOnce(&Path) -> Result<(), String>,
+    ) -> Result<PathBuf, String> {
         ordinaire(versions, true)?;
         let _verrou = std::fs::OpenOptions::new()
             .create_new(true)
@@ -93,7 +103,7 @@ impl PaquetVerifie {
         std::fs::create_dir(&provisoire)
             .map_err(|e| format!("Création du dossier de version : {e}"))?;
         let resultat = (|| {
-            copier(&self.manifeste, source, &provisoire)?;
+            remplir(&provisoire)?;
             for (nom, contenu) in [
                 ("manifeste.json", &self.json),
                 ("manifeste.sig", &self.signature),

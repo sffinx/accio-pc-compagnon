@@ -48,6 +48,7 @@ use std::time::{Duration, Instant};
 const USAGE: &str = "Usage : accio-pc materiel [--json]
        accio-pc verifier-paquet <dossier>
        accio-pc socle preparer|installer <dossier>
+       accio-pc socle telecharger <adresse-https>
        accio-pc socle retirer [--donnees]
        accio-pc application installer|retirer
        accio-pc essai-association [--retirer-ensuite]
@@ -76,6 +77,11 @@ fn main() -> ExitCode {
                     },
                 )
             }
+            [action, adresse] if action == "telecharger" => {
+                accio_pc::mises_a_jour::telechargement::preparer(adresse).map(|dossier| {
+                    println!("Version téléchargée et vérifiée : {}", dossier.display());
+                })
+            }
             [action, dossier] if action == "installer" => {
                 accio_pc::installation_windows::socle::installer(Path::new(dossier), &mut progression_installation)
             }
@@ -85,7 +91,7 @@ fn main() -> ExitCode {
             [action, choix] if action == "retirer" && choix == "--donnees" => {
                 accio_pc::installation_windows::socle::retirer(true, &mut progression_installation)
             }
-            _ => Err("Commande attendue : socle preparer|installer <dossier> ou socle retirer [--donnees].".into()),
+            _ => Err("Commande attendue : socle preparer|installer <dossier>, socle telecharger <adresse-https> ou socle retirer [--donnees].".into()),
         }),
         #[cfg(windows)]
         Some("application") => resultat(match &args[1..] {

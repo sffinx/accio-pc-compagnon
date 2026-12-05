@@ -160,6 +160,16 @@ retrait puis annulation d'une panne synthétique. Le script contrôle indépenda
 Les dossiers retirés figurent dans son rapport. La validation des pilotes, du profil graphique,
 du paquet complet et de la mise à jour automatique reste à terminer.
 
+## Télécharger une version
+
+Sur un socle installé, `accio-pc socle telecharger <adresse-https>` lit `manifeste.json` et
+`manifeste.sig` à cette adresse. Le client HTTPS de Windows exige une réponse 200 et applique les
+limites signées. Le socle vérifie la signature, la séquence et la version avant de demander les
+fichiers. Il vérifie leurs tailles et empreintes avant de renommer le dossier de préparation.
+La commande renvoie le chemin du paquet dans le cache privé. Un second appel vérifie la copie
+existante. Le reçu d'installation permet de retirer ce cache à la désinstallation.
+Cette étape peut se dérouler pendant la diffusion. L'activation est une opération distincte.
+
 ## Pilotes, validation en attente
 
 L'adaptateur d'écran vérifie le catalogue avec Windows et la liste d'éditeurs configurée avant
