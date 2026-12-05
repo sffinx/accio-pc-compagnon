@@ -101,10 +101,20 @@ fn recevoir(
     obtenir("manifeste.sig", 64, &mut signature)?;
     let paquet = lire_manifeste_signe(json, signature, cle, minimum.0, minimum.1, windows)?;
     memoriser(versions, &paquet, cle, windows)?;
-    paquet.preparer_depuis(versions, |destination| {
+    paquet.preparer_depuis(versions, true, |destination| {
         for f in &paquet.manifeste().fichiers {
             let cible = destination.join(&f.chemin);
-            // Destination neuve, protégée et réservée par le verrou de préparation.
+            // Les entrées de cette préparation privée ont été contrôlées sous le verrou.
+            if cible
+                .try_exists()
+                .map_err(|e| format!("État du fichier téléchargé : {e}"))?
+            {
+                if super::verifier_fichier(f, destination).is_ok() {
+                    continue;
+                }
+                std::fs::remove_file(&cible)
+                    .map_err(|e| format!("Retrait du fichier incomplet : {e}"))?;
+            }
             std::fs::create_dir_all(cible.parent().ok_or("Parent de fichier absent.")?)
                 .map_err(|e| format!("Création du dossier du paquet : {e}"))?;
             let mut fichier = std::fs::File::create_new(&cible)
@@ -113,6 +123,12 @@ fn recevoir(
             fichier
                 .sync_all()
                 .map_err(|e| format!("Enregistrement du fichier du paquet : {e}"))?;
+            drop(fichier);
+            if let Err(erreur) = super::verifier_fichier(f, destination) {
+                std::fs::remove_file(&cible)
+                    .map_err(|e| format!("{erreur} Retrait du fichier invalide : {e}"))?;
+                return Err(erreur);
+            }
         }
         Ok(())
     })
@@ -278,19 +294,51 @@ mod tests {
         for (minimum, nom, requetes) in [
             (0, "manifeste.sig", 2),
             (m.sequence, "", 2),
-            (0, "accio-pc.exe", m.fichiers.len() + 2),
+            (0, "accio-pc.exe", 3),
         ] {
             let (r, n) = essai(minimum, nom);
             assert!(r.is_err());
             assert_eq!(n, requetes);
             assert!(!versions.join(m.sequence.to_string()).exists());
-            assert!(
-                !versions
-                    .join(format!("preparation-{}", m.sequence))
-                    .exists()
-            );
+            let preparation = versions.join(format!("preparation-{}", m.sequence));
+            assert!(!preparation.join("accio-pc.exe").exists());
+            assert!(!preparation.join("manifeste.sig").exists());
         }
-        assert!(essai(0, "").0.is_ok());
+        let mut demandes = Vec::new();
+        let coupure = recevoir(
+            &versions,
+            cle.public_key().as_ref(),
+            (0, Version::default()),
+            22000,
+            |nom, _, cible| {
+                demandes.push(nom.to_string());
+                if nom == m.fichiers[1].chemin {
+                    cible.write_all(b"a").unwrap();
+                    return Err("Connexion interrompue.".into());
+                }
+                cible
+                    .write_all(&std::fs::read(source.join(nom)).unwrap())
+                    .unwrap();
+                Ok(())
+            },
+        );
+        assert!(coupure.is_err());
+        assert_eq!(demandes.len(), 4);
+        let preparation = versions.join(format!("preparation-{}", m.sequence));
+        std::fs::write(preparation.join("manifeste.json"), b"{").unwrap();
+        let intrus = preparation.join("inconnue.dll");
+        std::fs::write(&intrus, b"etranger").unwrap();
+        let (r, n) = essai(0, "");
+        assert!(r.is_err() && n == 2);
+        assert!(intrus.exists());
+        std::fs::remove_file(intrus).unwrap();
+        let (r, n) = essai(0, "");
+        assert!(r.is_ok());
+        assert_eq!(
+            n,
+            m.fichiers.len() + 1,
+            "premier fichier redemandé après coupure"
+        );
         assert_eq!(essai(0, "").1, 2);
         let mut autre = m.clone();
         autre.sequence += 2;

@@ -170,7 +170,9 @@ La commande renvoie le chemin du paquet dans le cache privé. Un second appel v�
 existante. Le cache conserve aussi le dernier manifeste authentifié avant le transfert des fichiers.
 Une reprise accepte le même manifeste ou une séquence supérieure avec une version au moins égale.
 Une autre signature valide pour un contenu différent de même séquence est refusée.
-Le reçu d'installation permet de retirer ce cache à la désinstallation.
+Après une coupure, les fichiers déjà complets sont relus et vérifiés avant réutilisation.
+Le transfert recommence au début du premier fichier incomplet. Une entrée étrangère bloque
+la reprise et reste sur place. Le reçu d'installation permet de retirer ce cache à la désinstallation.
 Cette étape peut se dérouler pendant la diffusion. L'activation est une opération distincte.
 
 ## Pilotes, validation en attente

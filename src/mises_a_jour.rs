@@ -307,44 +307,47 @@ fn ordinaire(chemin: &Path) -> Result<(), String> {
 pub fn verifier_fichiers(m: &Manifeste, dossier: &Path) -> Result<(), String> {
     ordinaire(dossier)?;
     for f in &m.fichiers {
-        chemin_relatif(&f.chemin)?;
-        let mut chemin = dossier.to_path_buf();
-        for partie in f.chemin.split('/') {
-            chemin.push(partie);
-            ordinaire(&chemin)?;
+        verifier_fichier(f, dossier)?;
+    }
+    Ok(())
+}
+
+fn verifier_fichier(f: &Fichier, dossier: &Path) -> Result<(), String> {
+    chemin_relatif(&f.chemin)?;
+    let mut chemin = dossier.to_path_buf();
+    for partie in f.chemin.split('/') {
+        chemin.push(partie);
+        ordinaire(&chemin)?;
+    }
+    let mut fichier =
+        std::fs::File::open(chemin).map_err(|e| format!("Ouverture du fichier signé : {e}"))?;
+    if fichier.metadata().map_err(|e| e.to_string())?.len() != f.taille || f.taille > FICHIER_MAX {
+        return Err("Taille différente du manifeste signé.".into());
+    }
+    let mut h = ring::digest::Context::new(&ring::digest::SHA256);
+    let mut lus = 0u64;
+    let mut tampon = [0u8; 16384];
+    loop {
+        let n = fichier
+            .read(&mut tampon)
+            .map_err(|e| format!("Lecture du fichier signé : {e}"))?;
+        if n == 0 {
+            break;
         }
-        let mut fichier =
-            std::fs::File::open(chemin).map_err(|e| format!("Ouverture du fichier signé : {e}"))?;
-        if fichier.metadata().map_err(|e| e.to_string())?.len() != f.taille
-            || f.taille > FICHIER_MAX
-        {
+        lus += n as u64;
+        if lus > f.taille {
             return Err("Taille différente du manifeste signé.".into());
         }
-        let mut h = ring::digest::Context::new(&ring::digest::SHA256);
-        let mut lus = 0u64;
-        let mut tampon = [0u8; 16384];
-        loop {
-            let n = fichier
-                .read(&mut tampon)
-                .map_err(|e| format!("Lecture du fichier signé : {e}"))?;
-            if n == 0 {
-                break;
-            }
-            lus += n as u64;
-            if lus > f.taille {
-                return Err("Taille différente du manifeste signé.".into());
-            }
-            h.update(&tampon[..n]);
-        }
-        let empreinte: String = h
-            .finish()
-            .as_ref()
-            .iter()
-            .map(|b| format!("{b:02x}"))
-            .collect();
-        if lus != f.taille || !empreinte.eq_ignore_ascii_case(&f.sha256) {
-            return Err("Empreinte différente du manifeste signé.".into());
-        }
+        h.update(&tampon[..n]);
+    }
+    let empreinte: String = h
+        .finish()
+        .as_ref()
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect();
+    if lus != f.taille || !empreinte.eq_ignore_ascii_case(&f.sha256) {
+        return Err("Empreinte différente du manifeste signé.".into());
     }
     Ok(())
 }

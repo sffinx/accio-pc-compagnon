@@ -65,7 +65,7 @@ impl PaquetVerifie {
         source: &Path,
         versions: &Path,
     ) -> Result<PathBuf, String> {
-        self.preparer_depuis(versions, |destination| {
+        self.preparer_depuis(versions, false, |destination| {
             copier(&self.manifeste, source, destination)
         })
     }
@@ -73,6 +73,7 @@ impl PaquetVerifie {
     pub(super) fn preparer_depuis(
         &self,
         versions: &Path,
+        reprendre: bool,
         remplir: impl FnOnce(&Path) -> Result<(), String>,
     ) -> Result<PathBuf, String> {
         ordinaire(versions, true)?;
@@ -98,17 +99,33 @@ impl PaquetVerifie {
             .map_err(|e| format!("État de la préparation : {e}"))?
         {
             self.verifier_entrees(&provisoire)?;
-            retirer_arbre(versions, &provisoire)?;
+            if !reprendre {
+                retirer_arbre(versions, &provisoire)?;
+            }
         }
-        std::fs::create_dir(&provisoire)
-            .map_err(|e| format!("Création du dossier de version : {e}"))?;
+        if !provisoire
+            .try_exists()
+            .map_err(|e| format!("État de la préparation : {e}"))?
+        {
+            std::fs::create_dir(&provisoire)
+                .map_err(|e| format!("Création du dossier de version : {e}"))?;
+        }
         let resultat = (|| {
             remplir(&provisoire)?;
             for (nom, contenu) in [
                 ("manifeste.json", &self.json),
                 ("manifeste.sig", &self.signature),
             ] {
-                let mut fichier = std::fs::File::create_new(provisoire.join(nom))
+                let chemin = provisoire.join(nom);
+                if reprendre
+                    && chemin
+                        .try_exists()
+                        .map_err(|e| format!("État de {nom} : {e}"))?
+                {
+                    std::fs::remove_file(&chemin)
+                        .map_err(|e| format!("Remplacement de {nom} : {e}"))?;
+                }
+                let mut fichier = std::fs::File::create_new(chemin)
                     .map_err(|e| format!("Création de {nom} : {e}"))?;
                 fichier
                     .write_all(contenu)
@@ -120,8 +137,10 @@ impl PaquetVerifie {
                 .map_err(|e| format!("Validation du dossier de version : {e}"))
         })();
         if let Err(erreur) = resultat {
-            retirer_arbre(versions, &provisoire)
-                .map_err(|e| format!("{erreur} Nettoyage de la préparation : {e}"))?;
+            if !reprendre {
+                retirer_arbre(versions, &provisoire)
+                    .map_err(|e| format!("{erreur} Nettoyage de la préparation : {e}"))?;
+            }
             return Err(erreur);
         }
         Ok(cible)
