@@ -77,6 +77,13 @@ du paquet sans installation. La vérification Authenticode du pilote intervient 
 Le contrôle du manifeste exige le compagnon, le pont, l'exécutable du moteur, l'INF, la DLL et le
 catalogue de l'écran ainsi que le programme d'installation de la manette.
 
+Avec les droits administrateur, `accio-pc socle preparer <dossier>` prépare une version
+sous `Program Files/Accio PC/Versions/<séquence>`. Le répertoire de versions est réservé
+au système et aux administrateurs. Les octets du manifeste et de sa signature vérifiés en mémoire
+accompagnent la copie. Le nom définitif apparaît après vérification de toute la version.
+Une relance contrôle la version existante. Une préparation interrompue peut reprendre si elle
+contient uniquement des entrées prévues. Cette étape laisse la version active en service.
+
 ### Veille du socle
 
 La tâche `veille.yml` prévoit un audit hebdomadaire et un lancement manuel. Chaque module Go et

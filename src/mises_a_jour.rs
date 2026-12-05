@@ -151,6 +151,31 @@ fn verifier_contenu_socle(m: &Manifeste) -> Result<(), String> {
     Ok(())
 }
 
+#[cfg(windows)]
+mod version_windows;
+
+#[derive(Debug)]
+pub struct PaquetVerifie {
+    manifeste: Manifeste,
+    json: Vec<u8>,
+    signature: Vec<u8>,
+}
+
+impl PaquetVerifie {
+    pub fn manifeste(&self) -> &Manifeste {
+        &self.manifeste
+    }
+
+    pub fn ouvrir(
+        dossier: &Path,
+        sequence: u64,
+        version: Version,
+        windows: u32,
+    ) -> Result<Self, String> {
+        verifier_paquet_avec_cle(dossier, &CLE_PUBLIQUE, sequence, version, windows)
+    }
+}
+
 /// Vérifie le manifeste et les fichiers avant la première mutation système.
 pub fn verifier_paquet(
     dossier: &Path,
@@ -158,7 +183,7 @@ pub fn verifier_paquet(
     version: Version,
     windows: u32,
 ) -> Result<Manifeste, String> {
-    verifier_paquet_avec_cle(dossier, &CLE_PUBLIQUE, sequence, version, windows)
+    Ok(PaquetVerifie::ouvrir(dossier, sequence, version, windows)?.manifeste)
 }
 
 fn verifier_paquet_avec_cle(
@@ -167,20 +192,15 @@ fn verifier_paquet_avec_cle(
     sequence: u64,
     version: Version,
     windows: u32,
-) -> Result<Manifeste, String> {
+) -> Result<PaquetVerifie, String> {
     ordinaire(dossier)?;
     let manifeste = dossier.join("manifeste.json");
     let signature = dossier.join("manifeste.sig");
-    ordinaire(&manifeste)?;
-    ordinaire(&signature)?;
-    let m = verifier_avec_cle(
-        &lire_borne(&manifeste, MANIFESTE_MAX as u64)?,
-        &lire_borne(&signature, 64)?,
-        cle,
-        sequence,
-        version,
-        windows,
-    )?;
+    ordinaire(&manifeste).map_err(|e| format!("Manifeste du paquet : {e}"))?;
+    ordinaire(&signature).map_err(|e| format!("Signature du manifeste (manifeste.sig) : {e}"))?;
+    let json = lire_borne(&manifeste, MANIFESTE_MAX as u64)?;
+    let signature = lire_borne(&signature, 64)?;
+    let m = verifier_avec_cle(&json, &signature, cle, sequence, version, windows)?;
     let editeurs = m
         .editeurs
         .as_ref()
@@ -197,7 +217,11 @@ fn verifier_paquet_avec_cle(
     }
     verifier_contenu_socle(&m)?;
     verifier_fichiers(&m, dossier)?;
-    Ok(m)
+    Ok(PaquetVerifie {
+        manifeste: m,
+        json,
+        signature,
+    })
 }
 
 /// Chemins relatifs portables, sans périphérique DOS, flux alternatif ni remontée.
@@ -514,7 +538,42 @@ mod tests {
             )
         };
         signer(&m);
-        assert!(verifier().is_ok());
+        let paquet = verifier().expect("paquet complet");
+        #[cfg(windows)]
+        {
+            let versions = racine.join("versions");
+            std::fs::create_dir(&versions).expect("dossier de versions");
+            let interrompue = versions.join(format!("preparation-{}", m.sequence));
+            std::fs::create_dir(&interrompue).expect("préparation interrompue");
+            std::fs::write(interrompue.join("accio-pc.exe"), b"a").expect("copie partielle");
+            std::fs::write(interrompue.join("externe.txt"), b"x").expect("fichier étranger");
+            assert!(paquet.preparer_version(&racine, &versions).is_err());
+            assert!(interrompue.join("externe.txt").exists());
+            std::fs::remove_file(interrompue.join("externe.txt")).expect("nettoyage du test");
+            let octets = std::fs::read(racine.join("manifeste.json")).expect("manifeste");
+            std::fs::write(racine.join("manifeste.json"), b"modifie")
+                .expect("altération de la source");
+            let version = paquet
+                .preparer_version(&racine, &versions)
+                .expect("copie de la version");
+            assert_eq!(
+                std::fs::read(version.join("manifeste.json")).expect("copie"),
+                octets
+            );
+            assert_eq!(
+                paquet
+                    .preparer_version(&racine, &versions)
+                    .expect("relance"),
+                version
+            );
+            std::fs::write(version.join("autre.dll"), contenu).expect("fichier étranger");
+            assert!(paquet.preparer_version(&racine, &versions).is_err());
+            assert!(version.join("autre.dll").exists());
+            std::fs::remove_file(version.join("autre.dll")).expect("retrait du fichier de test");
+            std::fs::write(version.join("accio-pc.exe"), b"abd").expect("version altérée");
+            assert!(paquet.preparer_version(&racine, &versions).is_err());
+            signer(&m);
+        }
         assert!(verifier_paquet(&racine, 0, Version::default(), 26100).is_err());
         let moteur = racine.join("engine/accio-pc-moteur.exe");
         std::fs::write(&moteur, b"abd").expect("altération");
