@@ -42,6 +42,8 @@ pub struct Manifeste {
     pub windows_minimum: u32,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub editeurs: Option<EditeursPilotes>,
+    #[serde(default)]
+    pub profil_nvidia: bool,
     pub fichiers: Vec<Fichier>,
 }
 
@@ -349,6 +351,7 @@ mod tests {
             plateforme: "x86_64-pc-windows-msvc".into(),
             windows_minimum: 22000,
             editeurs: None,
+            profil_nvidia: false,
             fichiers: vec![Fichier {
                 chemin: "accio-pc.exe".into(),
                 taille: 3,

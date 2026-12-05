@@ -183,7 +183,16 @@ fn appliquer(
         regles: crate::pare_feu::regles_installation(&programmes, lieux.essai)?,
     };
     let mut donnees = dossiers::Donnees { racine: &espace };
+    let mut profil = super::profil::Profil {
+        actif: paquet.manifeste().profil_nvidia,
+        moteur: moteur.join(crate::config_moteur::EXECUTABLE),
+        donnees: espace.join("Moteur"),
+    };
     if installer {
+        if !etat.composants.iter().any(|r| r.composant == profil.nom()) && profil.recu()?.is_some()
+        {
+            return Err("Reçu du profil graphique sans opération correspondante.".into());
+        }
         for (nom, fichier) in [(ecran.nom(), &ecran.recu), (manette.nom(), &manette.recu)] {
             if !etat.composants.iter().any(|r| r.composant == nom) && existe(fichier)? {
                 return Err(format!(
@@ -205,11 +214,12 @@ fn appliquer(
         && !etat.espace_cree
         && !etat.composants.iter().any(|r| r.composant == nom_donnees)
         && donnees.present()?;
-    let mut plan: [&mut dyn Composant; 5] = [
+    let mut plan: [&mut dyn Composant; 6] = [
         &mut donnees,
         &mut ecran,
         &mut manette,
         &mut feu,
+        &mut profil,
         &mut service,
     ];
     let mut recus = etat.composants.clone();

@@ -23,7 +23,16 @@ service empêche l'installation. La progression est également disponible via la
 `accio-pc socle retirer` conserve les données. Ajouter `--donnees` pour retirer celles
 du socle. Le retrait agit sur les composants enregistrés et conserve les versions
 préparées indépendamment. Une désinstallation se lance depuis une copie extérieure à la
-version retirée. Le retrait du profil graphique et la mise à jour automatique restent à valider.
+version retirée. Le paquet déclare le suivi du profil NVIDIA avec `profil_nvidia`.
+La compilation du moteur actuel produit `installation-moteur.json` avec cette capacité
+activée. Pour un moteur qui ne gère pas ce profil, déclarer `{"profil_nvidia":false}`.
+Le script accepte aussi un chemin explicite via `-ConfigurationMoteur`.
+
+Le compagnon vérifie si le profil existe avant de démarrer le service. Un profil existant
+reste en place. Pour un profil absent, le moteur confirme dans son dossier de configuration
+la création effective par le pilote. Le retrait du socle arrête le service puis supprime
+le profil uniquement sur présentation de ce reçu. Une erreur de retrait conserve le reçu.
+Sur le PC de développement, seul le cas du profil préexistant a été essayé sur le pilote réel.
 
 ## Transactions
 

@@ -151,6 +151,7 @@ mod tests {
             plateforme: "x86_64-pc-windows-msvc".into(),
             windows_minimum: 22000,
             editeurs: None,
+            profil_nvidia: false,
             fichiers: vec![Fichier {
                 chemin: "accio-pc.exe".into(),
                 taille: 7,

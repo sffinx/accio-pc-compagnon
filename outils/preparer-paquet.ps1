@@ -5,6 +5,7 @@ param(
     [Parameter(Mandatory)][string]$Pont,
     [Parameter(Mandatory)][string]$Moteur,
     [string]$InventaireMoteur = (Join-Path $Moteur 'fichiers-moteur.json'),
+    [string]$ConfigurationMoteur = (Join-Path $Moteur 'installation-moteur.json'),
     [string]$LicencesMoteur = (Join-Path $PSScriptRoot '../licences/moteur'),
     [Parameter(Mandatory)][string]$Pilote,
     [Parameter(Mandatory)][string]$Manette,
@@ -25,6 +26,18 @@ if ($avecEditeurs) {
             if ($empreinte -cnotmatch '\A[0-9a-fA-F]{64}\z') { throw "Empreinte de certificat invalide pour $nom." }
         }
     }
+}
+$profilNvidia = $false
+if ($PSBoundParameters.ContainsKey('ConfigurationMoteur') -or (Test-Path -LiteralPath $ConfigurationMoteur)) {
+    $configuration = Get-Item -LiteralPath $ConfigurationMoteur
+    if ($configuration.Length -gt 4096) { throw 'Configuration du moteur trop grande.' }
+    $options = Get-Content -LiteralPath $configuration.FullName -Raw | ConvertFrom-Json -AsHashtable
+    if ($options -isnot [System.Collections.IDictionary] -or $options.Count -ne 1 -or $options.profil_nvidia -isnot [bool]) {
+        throw 'Configuration du profil graphique du moteur invalide.'
+    }
+    $profilNvidia = $options.profil_nvidia
+} elseif ($avecEditeurs) {
+    throw 'La configuration du moteur est nécessaire pour préparer une distribution.'
 }
 $fichiers = [ordered]@{
     'accio-pc.exe' = $Compagnon
@@ -87,6 +100,7 @@ try {
         version = $versionPaquet
         plateforme = 'x86_64-pc-windows-msvc'
         windows_minimum = 22000
+        profil_nvidia = $profilNvidia
         fichiers = @($inventaire)
     }
     if ($avecEditeurs) {

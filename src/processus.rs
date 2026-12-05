@@ -67,6 +67,7 @@ pub fn executer(exe: &Path, arguments: &[&OsStr], delai: Duration) -> Result<Sor
     }
     .map_err(|e| format!("Limites de la tâche : {e}"))?;
     let mut enfant = Command::new(exe)
+        .current_dir(exe.parent().ok_or("Dossier de la commande absent.")?)
         .args(arguments)
         .creation_flags(0x0800_0000)
         .stdin(Stdio::null())

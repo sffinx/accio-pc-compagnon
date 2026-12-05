@@ -6,6 +6,7 @@ pub mod fichiers;
 pub mod pare_feu;
 pub mod pilote_ecran;
 pub mod pilote_manette;
+pub mod profil;
 pub mod service;
 pub mod signature;
 pub mod socle;
