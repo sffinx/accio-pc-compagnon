@@ -85,6 +85,11 @@ impl crate::installation::Composant for Donnees<'_> {
     }
     fn retirer(&mut self, supprimer: bool) -> Result<(), String> {
         if supprimer {
+            match std::fs::symlink_metadata(self.racine) {
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+                Err(e) => return Err(format!("État de la racine des données : {e}")),
+                Ok(_) => {}
+            }
             for nom in ["Moteur", "Reseau"] {
                 super::fichiers::retirer_arbre(self.racine, &self.racine.join(nom))?;
             }

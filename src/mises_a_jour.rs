@@ -486,23 +486,12 @@ mod tests {
         }
     }
 
-    #[test]
-    fn paquet_complet_signe_et_certificats_des_deux_pilotes() {
-        let c = cle();
-        let racine =
-            std::env::temp_dir().join(format!("accio-verif-complete-{}", std::process::id()));
-        std::fs::create_dir(&racine).expect("dossier");
+    fn paquet_test(racine: &Path, compagnon: &[u8]) -> Manifeste {
         let mut m = manifeste();
         m.editeurs = Some(EditeursPilotes {
             ecran: vec!["ab".repeat(32), "cd".repeat(32)],
             manette: vec!["de".repeat(32)],
         });
-        let contenu = b"abc";
-        let empreinte: String = ring::digest::digest(&ring::digest::SHA256, contenu)
-            .as_ref()
-            .iter()
-            .map(|b| format!("{b:02x}"))
-            .collect();
         m.fichiers.clear();
         for nom in [
             "accio-pc.exe",
@@ -515,13 +504,98 @@ mod tests {
         ] {
             let fichier = racine.join(nom);
             std::fs::create_dir_all(fichier.parent().expect("parent")).expect("dossier");
+            let contenu = if nom == "accio-pc.exe" {
+                compagnon
+            } else {
+                b"abc"
+            };
             std::fs::write(fichier, contenu).expect("fichier");
             m.fichiers.push(Fichier {
                 chemin: nom.into(),
-                taille: 3,
-                sha256: empreinte.clone(),
+                taille: contenu.len() as u64,
+                sha256: ring::digest::digest(&ring::digest::SHA256, contenu)
+                    .as_ref()
+                    .iter()
+                    .map(|b| format!("{b:02x}"))
+                    .collect(),
             });
         }
+        m
+    }
+
+    #[cfg(windows)]
+    #[test]
+    #[ignore = "essai réel avec droits administrateur et dossiers système dédiés"]
+    fn installation_reelle_annulee_avant_le_pilote() {
+        use crate::installation_windows::{dossiers::Emplacements, socle};
+        let lieux = Emplacements::systeme(true).expect("dossiers de l'essai");
+        assert!(
+            !lieux.programmes.try_exists().expect("programmes")
+                && !lieux.donnees.try_exists().expect("données"),
+            "dossiers d'essai occupés"
+        );
+        assert_eq!(
+            crate::ecran_virtuel::nombre_peripheriques().expect("pilote"),
+            0,
+            "pilote déjà installé"
+        );
+        let test = std::env::current_exe().expect("exécutable du test");
+        let cli = test
+            .parent()
+            .and_then(Path::parent)
+            .expect("dossier de compilation")
+            .join("accio-pc.exe");
+        let exe = lire_borne(&cli, FICHIER_MAX).expect("compiler la CLI dans le même profil");
+        let source =
+            std::env::temp_dir().join(format!("accio-refus-pilote-{}", std::process::id()));
+        std::fs::create_dir(&source).expect("source");
+        let m = paquet_test(&source, &exe);
+        let c = cle();
+        let json = serde_json::to_vec(&m).expect("JSON");
+        std::fs::write(source.join("manifeste.sig"), c.sign(&json).as_ref()).expect("signature");
+        std::fs::write(source.join("manifeste.json"), json).expect("manifeste");
+        let paquet = verifier_paquet_avec_cle(
+            &source,
+            c.public_key().as_ref(),
+            0,
+            Version::default(),
+            crate::materiel::version_windows().expect("Windows").build,
+        )
+        .expect("paquet d'essai signé");
+        let mut progression = Vec::new();
+        let resultat =
+            socle::installer_verifie(&source, &paquet, &lieux, &mut |p| progression.push(p));
+        std::fs::remove_dir_all(&source).expect("retrait du paquet de test");
+        let erreur = resultat.expect_err("catalogue synthétique refusé");
+        println!("{erreur}");
+        for p in &progression {
+            println!("{} : {}", p.etape, p.etat);
+        }
+        assert!(
+            erreur.contains("Vérification de confiance Windows"),
+            "{erreur}"
+        );
+        assert!(
+            progression
+                .iter()
+                .any(|p| p.etape == "données" && p.etat == "retiré")
+        );
+        assert!(!lieux.programmes.try_exists().expect("programmes"));
+        assert!(!lieux.donnees.try_exists().expect("données"));
+        assert_eq!(
+            crate::ecran_virtuel::nombre_peripheriques().expect("pilote"),
+            0
+        );
+    }
+
+    #[test]
+    fn paquet_complet_signe_et_certificats_des_deux_pilotes() {
+        let c = cle();
+        let racine =
+            std::env::temp_dir().join(format!("accio-verif-complete-{}", std::process::id()));
+        std::fs::create_dir(&racine).expect("dossier");
+        let contenu = b"abc";
+        let mut m = paquet_test(&racine, contenu);
         let signer = |m: &Manifeste| {
             let donnees = serde_json::to_vec(m).expect("JSON");
             std::fs::write(racine.join("manifeste.sig"), c.sign(&donnees).as_ref())

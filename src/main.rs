@@ -47,7 +47,8 @@ use std::time::{Duration, Instant};
 
 const USAGE: &str = "Usage : accio-pc materiel [--json]
        accio-pc verifier-paquet <dossier>
-       accio-pc socle preparer <dossier>
+       accio-pc socle preparer|installer <dossier>
+       accio-pc socle retirer [--donnees]
        accio-pc application installer|retirer
        accio-pc essai-association [--retirer-ensuite]
        accio-pc essai-service installer|retirer
@@ -75,7 +76,16 @@ fn main() -> ExitCode {
                     },
                 )
             }
-            _ => Err("Commande attendue : socle preparer <dossier>.".into()),
+            [action, dossier] if action == "installer" => {
+                accio_pc::installation_windows::socle::installer(Path::new(dossier), &mut progression_installation)
+            }
+            [action] if action == "retirer" => {
+                accio_pc::installation_windows::socle::retirer(false, &mut progression_installation)
+            }
+            [action, choix] if action == "retirer" && choix == "--donnees" => {
+                accio_pc::installation_windows::socle::retirer(true, &mut progression_installation)
+            }
+            _ => Err("Commande attendue : socle preparer|installer <dossier> ou socle retirer [--donnees].".into()),
         }),
         #[cfg(windows)]
         Some("application") => resultat(match &args[1..] {
@@ -106,7 +116,7 @@ fn main() -> ExitCode {
             Some(fichier) => accio_pc::installation_windows::signature::verifier_native(
                 Path::new(fichier),
                 &args[2..],
-            ),
+            ).map(|()| println!("OK")),
             None => Err("Fichier et certificats d'éditeur attendus.".into()),
         }),
         #[cfg(windows)]
@@ -219,6 +229,11 @@ fn main() -> ExitCode {
             ExitCode::from(2)
         }
     }
+}
+
+#[cfg(windows)]
+fn progression_installation(p: accio_pc::installation::Progression) {
+    println!("{} : {} ({} %)", p.etape, p.etat, p.pourcentage);
 }
 
 fn resultat(r: Result<(), String>) -> ExitCode {

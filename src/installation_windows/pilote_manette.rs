@@ -170,6 +170,7 @@ fn verifier_recu(recu: Option<&Produit>, installe: &Produit) -> Result<(), Strin
 
 pub struct PiloteManette {
     pub installateur: PathBuf,
+    pub verificateur: PathBuf,
     pub editeurs: Vec<String>,
     pub recu: PathBuf,
 }
@@ -211,7 +212,7 @@ impl Composant for PiloteManette {
         if empreinte != EMPREINTE_122 {
             return Err("Paquet du bus de manette 1.22 non reconnu.".into());
         }
-        super::signature::verifier(&self.installateur, &self.editeurs)?;
+        super::signature::verifier(&self.verificateur, &self.installateur, &self.editeurs)?;
         self.garder(None)?;
         let resultat = crate::processus::executer(
             &self.installateur,
@@ -309,6 +310,7 @@ mod tests {
             assert!(code_produit_valide(&p.code));
             let composant = PiloteManette {
                 installateur: PathBuf::from("paquet-absent.exe"),
+                verificateur: PathBuf::from("accio-pc.exe"),
                 editeurs: vec![],
                 recu: PathBuf::from("recu-absent.json"),
             };

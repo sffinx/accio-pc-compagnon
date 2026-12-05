@@ -49,7 +49,7 @@ impl PaquetVerifie {
         Ok(())
     }
 
-    fn verifier_version(&self, cible: &Path) -> Result<(), String> {
+    pub(crate) fn verifier_version(&self, cible: &Path) -> Result<(), String> {
         self.verifier_entrees(cible)?;
         if lire_borne(&cible.join("manifeste.json"), MANIFESTE_MAX as u64)? != self.json
             || lire_borne(&cible.join("manifeste.sig"), 64)? != self.signature
@@ -122,6 +122,7 @@ impl PaquetVerifie {
         let windows = crate::materiel::version_windows()?.build;
         let paquet = Self::ouvrir(source, 0, Default::default(), windows)?;
         let lieux = crate::installation_windows::dossiers::Emplacements::systeme(false)?;
+        let _verrou = crate::installation_windows::socle::verrou(&lieux)?;
         let versions = lieux.programmes.join("Versions");
         crate::dossiers::proteger(
             &lieux.programmes,

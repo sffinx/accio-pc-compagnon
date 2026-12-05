@@ -182,7 +182,7 @@ La conception complète (architecture, association par QR code, synchronisation,
   - Premier lancement : le pare-feu de Windows pose une question, « Annuler » suffit (essais en boucle locale).
   - Client d'essai : une copie de Moonlight portable sans identité dans `%LOCALAPPDATA%\AccioPC-dev\moonlight`. Lancer `Moonlight.exe` depuis son dossier (sinon il crée une autre identité) ; en mode `pair`, sa fenêtre reste ouverte, la fermer à la fin.
 
-Le paquet du socle se prépare avec `outils/preparer-paquet.ps1`. Les certificats autorisés pour chaque pilote se configurent dans le manifeste signé. Le contrat et la commande de vérification figurent dans `docs/installation.md`.
+Le paquet du socle se prépare avec `outils/preparer-paquet.ps1`. Les certificats autorisés pour chaque pilote se configurent dans le manifeste signé. `socle installer` et `socle retirer` utilisent les reçus de la version protégée. Le contrat et les commandes figurent dans `docs/installation.md`.
 
 ## Règles
 

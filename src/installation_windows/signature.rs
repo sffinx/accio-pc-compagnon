@@ -19,16 +19,18 @@ fn editeur_admis(empreinte: &str, admis: &[String]) -> Result<(), String> {
 }
 
 /// Isole la recherche des révocations de Windows dans un processus limité à 60 secondes.
-pub fn verifier(fichier: &Path, admis: &[String]) -> Result<(), String> {
-    let exe = std::env::current_exe().map_err(|e| format!("Exécutable de vérification : {e}"))?;
+pub fn verifier(exe: &Path, fichier: &Path, admis: &[String]) -> Result<(), String> {
     let mut args = vec![OsStr::new("verifier-signature"), fichier.as_os_str()];
     args.extend(admis.iter().map(OsStr::new));
-    let sortie = crate::processus::executer(&exe, &args, Duration::from_secs(60))?;
+    let sortie = crate::processus::executer(exe, &args, Duration::from_secs(60))?;
     if sortie.code != 0 {
         return Err(format!(
             "Signature Windows refusée : {}",
             String::from_utf8_lossy(&sortie.stderr).trim()
         ));
+    }
+    if sortie.stdout.trim_ascii() != b"OK" {
+        return Err("Confirmation de la vérification Authenticode absente.".into());
     }
     Ok(())
 }

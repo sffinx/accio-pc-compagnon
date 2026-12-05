@@ -57,6 +57,7 @@ struct RecuPilote {
 pub struct PiloteEcran {
     /// INF et catalogue dans la copie protégée et vérifiée du paquet.
     pub inf: PathBuf,
+    pub verificateur: PathBuf,
     pub catalogue: PathBuf,
     pub editeurs: Vec<String>,
     /// Fichier dans le dossier d'inventaire protégé de l'installation.
@@ -94,7 +95,7 @@ impl Composant for PiloteEcran {
         if self.present()? {
             return Err("Un pilote d'écran est apparu pendant l'installation.".into());
         }
-        super::signature::verifier(&self.catalogue, &self.editeurs)?;
+        super::signature::verifier(&self.verificateur, &self.catalogue, &self.editeurs)?;
         let mut recu = RecuPilote {
             empreinte_inf: empreinte(&self.inf)?,
             paquet_avant: paquet_publie(&self.inf)?,

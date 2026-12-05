@@ -2,7 +2,7 @@
 
 Le moteur d'installation est une bibliothèque Rust, utilisée par la ligne de commande.
 Le socle et l'application sont des cibles distinctes ; aucune API de boutique n'intervient.
-Le raccordement des composants Windows et de la mise à jour automatique est en cours.
+La CLI installe les composants Windows. La mise à jour automatique est en cours de réalisation.
 
 ## Application du compte
 
@@ -11,6 +11,19 @@ connecté, avec son reçu SHA-256. Un second passage vérifie la copie. Le retra
 `accio-pc application retirer` depuis une copie extérieure au dossier installé. Il conserve
 les fichiers étrangers ou modifiés et reprend un retrait interrompu. Ces commandes s'exécutent
 sans élévation et sans installer de service ni de pilote.
+
+## Installation du socle sur Windows
+
+`accio-pc socle installer <dossier>` vérifie le paquet et installe sa version protégée.
+Le plan conserve la base des ports et les reçus de chaque étape. Les données du service
+sont dans `ProgramData/Accio PC/Socle`. Le pilote d'écran et le bus de manette sont
+contrôlés avant la création des règles réseau et du service. Une instance étrangère du
+service empêche l'installation. La progression est également disponible via la bibliothèque.
+
+`accio-pc socle retirer` conserve les données. Ajouter `--donnees` pour retirer celles
+du socle. Le retrait agit sur les composants enregistrés et conserve les versions
+préparées indépendamment. Une désinstallation se lance depuis une copie extérieure à la
+version retirée. Le retrait du profil graphique et la mise à jour automatique restent à valider.
 
 ## Transactions
 
