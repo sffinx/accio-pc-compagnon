@@ -9,6 +9,15 @@ use std::path::{Path, PathBuf};
 pub fn copier(m: &Manifeste, source: &Path, destination: &Path) -> Result<(), String> {
     crate::mises_a_jour::verifier_fichiers(m, source)?;
     ordinaire(destination, true)?;
+    if std::fs::read_dir(destination)
+        .map_err(|e| format!("Lecture du dossier de version : {e}"))?
+        .next()
+        .transpose()
+        .map_err(|e| format!("Inventaire du dossier de version : {e}"))?
+        .is_some()
+    {
+        return Err("Le dossier de version doit être vide avant la copie.".into());
+    }
     for f in &m.fichiers {
         crate::mises_a_jour::chemin_relatif(&f.chemin)?;
         let cible = destination.join(&f.chemin);
@@ -141,12 +150,19 @@ mod tests {
             version: Version(0, 1, 0),
             plateforme: "x86_64-pc-windows-msvc".into(),
             windows_minimum: 22000,
+            editeurs: None,
             fichiers: vec![Fichier {
                 chemin: "accio-pc.exe".into(),
                 taille: 7,
                 sha256: empreinte,
             }],
         };
+        let inconnue = cible.join("inconnue.dll");
+        std::fs::write(&inconnue, b"externe").expect("DLL étrangère");
+        let refus = copier(&m, &source, &cible);
+        let intact = !cible.join("accio-pc.exe").exists();
+        std::fs::remove_file(inconnue).expect("retrait de la DLL de test");
+        assert!(refus.is_err() && intact, "copie dans un dossier non vide");
         let resultat = copier(&m, &source, &cible);
         let present = cible.join("accio-pc.exe").exists();
         let etranger = cible.join("indesirable.exe").exists();

@@ -8,12 +8,24 @@ param(
     [string]$LicencesMoteur = (Join-Path $PSScriptRoot '../licences/moteur'),
     [Parameter(Mandatory)][string]$Pilote,
     [Parameter(Mandatory)][string]$Manette,
+    [string[]]$EditeursEcran,
+    [string[]]$EditeursManette,
     [Parameter(Mandatory)][string]$Destination,
     [Parameter(Mandatory)][ValidatePattern('^\d+\.\d+\.\d+$')][string]$Version,
     [Parameter(Mandatory)][ValidateRange(1, [long]::MaxValue)][long]$Sequence
 )
 $ErrorActionPreference = 'Stop'
 $versionPaquet = [uint32[]]($Version.Split('.'))
+$avecEditeurs = $PSBoundParameters.ContainsKey('EditeursEcran') -or $PSBoundParameters.ContainsKey('EditeursManette')
+if ($avecEditeurs) {
+    foreach ($nom in 'EditeursEcran', 'EditeursManette') {
+        $listeEditeurs = $PSBoundParameters[$nom]
+        if (!$listeEditeurs -or $listeEditeurs.Count -gt 16) { throw "Liste de certificats invalide pour $nom." }
+        foreach ($empreinte in $listeEditeurs) {
+            if ($empreinte -cnotmatch '\A[0-9a-fA-F]{64}\z') { throw "Empreinte de certificat invalide pour $nom." }
+        }
+    }
+}
 $fichiers = [ordered]@{
     'accio-pc.exe' = $Compagnon
     'accio-pc-reseau.exe' = $Pont
@@ -76,6 +88,9 @@ try {
         plateforme = 'x86_64-pc-windows-msvc'
         windows_minimum = 22000
         fichiers = @($inventaire)
+    }
+    if ($avecEditeurs) {
+        $manifeste.editeurs = [ordered]@{ ecran = $EditeursEcran; manette = $EditeursManette }
     }
     $json = ConvertTo-Json $manifeste -Depth 5 -Compress
     [IO.File]::WriteAllText((Join-Path $temporaire 'manifeste.json'), $json, [Text.UTF8Encoding]::new($false))

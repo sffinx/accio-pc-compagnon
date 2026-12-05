@@ -27,12 +27,21 @@ pub struct Fichier {
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
+pub struct EditeursPilotes {
+    pub ecran: Vec<String>,
+    pub manette: Vec<String>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Manifeste {
     pub schema: u32,
     pub sequence: u64,
     pub version: Version,
     pub plateforme: String,
     pub windows_minimum: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub editeurs: Option<EditeursPilotes>,
     pub fichiers: Vec<Fichier>,
 }
 
@@ -149,18 +158,43 @@ pub fn verifier_paquet(
     version: Version,
     windows: u32,
 ) -> Result<Manifeste, String> {
+    verifier_paquet_avec_cle(dossier, &CLE_PUBLIQUE, sequence, version, windows)
+}
+
+fn verifier_paquet_avec_cle(
+    dossier: &Path,
+    cle: &[u8],
+    sequence: u64,
+    version: Version,
+    windows: u32,
+) -> Result<Manifeste, String> {
     ordinaire(dossier)?;
     let manifeste = dossier.join("manifeste.json");
     let signature = dossier.join("manifeste.sig");
     ordinaire(&manifeste)?;
     ordinaire(&signature)?;
-    let m = verifier(
+    let m = verifier_avec_cle(
         &lire_borne(&manifeste, MANIFESTE_MAX as u64)?,
         &lire_borne(&signature, 64)?,
+        cle,
         sequence,
         version,
         windows,
     )?;
+    let editeurs = m
+        .editeurs
+        .as_ref()
+        .ok_or("Certificats des pilotes absents du manifeste.")?;
+    for liste in [&editeurs.ecran, &editeurs.manette] {
+        if liste.is_empty()
+            || liste.len() > 16
+            || !liste
+                .iter()
+                .all(|s| s.len() == 64 && s.bytes().all(|b| b.is_ascii_hexdigit()))
+        {
+            return Err("Liste de certificats de pilote invalide.".into());
+        }
+    }
     verifier_contenu_socle(&m)?;
     verifier_fichiers(&m, dossier)?;
     Ok(m)
@@ -290,6 +324,7 @@ mod tests {
             version: Version(0, 2, 0),
             plateforme: "x86_64-pc-windows-msvc".into(),
             windows_minimum: 22000,
+            editeurs: None,
             fichiers: vec![Fichier {
                 chemin: "accio-pc.exe".into(),
                 taille: 3,
@@ -425,6 +460,85 @@ mod tests {
             incomplet.fichiers.remove(i);
             assert!(verifier_contenu_socle(&incomplet).is_err());
         }
+    }
+
+    #[test]
+    fn paquet_complet_signe_et_certificats_des_deux_pilotes() {
+        let c = cle();
+        let racine =
+            std::env::temp_dir().join(format!("accio-verif-complete-{}", std::process::id()));
+        std::fs::create_dir(&racine).expect("dossier");
+        let mut m = manifeste();
+        m.editeurs = Some(EditeursPilotes {
+            ecran: vec!["ab".repeat(32), "cd".repeat(32)],
+            manette: vec!["de".repeat(32)],
+        });
+        let contenu = b"abc";
+        let empreinte: String = ring::digest::digest(&ring::digest::SHA256, contenu)
+            .as_ref()
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect();
+        m.fichiers.clear();
+        for nom in [
+            "accio-pc.exe",
+            "accio-pc-reseau.exe",
+            "engine/accio-pc-moteur.exe",
+            "pilotes/ecran/AccioVDD.inf",
+            "pilotes/ecran/AccioVDD.cat",
+            "pilotes/ecran/AccioVDD.dll",
+            "pilotes/manette/ViGEmBus.exe",
+        ] {
+            let fichier = racine.join(nom);
+            std::fs::create_dir_all(fichier.parent().expect("parent")).expect("dossier");
+            std::fs::write(fichier, contenu).expect("fichier");
+            m.fichiers.push(Fichier {
+                chemin: nom.into(),
+                taille: 3,
+                sha256: empreinte.clone(),
+            });
+        }
+        let signer = |m: &Manifeste| {
+            let donnees = serde_json::to_vec(m).expect("JSON");
+            std::fs::write(racine.join("manifeste.sig"), c.sign(&donnees).as_ref())
+                .expect("signature");
+            std::fs::write(racine.join("manifeste.json"), donnees).expect("manifeste");
+        };
+        let verifier = || {
+            verifier_paquet_avec_cle(
+                &racine,
+                c.public_key().as_ref(),
+                0,
+                Version::default(),
+                26100,
+            )
+        };
+        signer(&m);
+        assert!(verifier().is_ok());
+        assert!(verifier_paquet(&racine, 0, Version::default(), 26100).is_err());
+        let moteur = racine.join("engine/accio-pc-moteur.exe");
+        std::fs::write(&moteur, b"abd").expect("altération");
+        assert!(
+            verifier()
+                .expect_err("contenu altéré")
+                .contains("Empreinte")
+        );
+        std::fs::write(moteur, contenu).expect("restauration");
+        m.editeurs.as_mut().expect("éditeurs").ecran.clear();
+        signer(&m);
+        assert!(verifier().is_err());
+        m.editeurs
+            .as_mut()
+            .expect("éditeurs")
+            .ecran
+            .push("ab".repeat(32));
+        m.editeurs.as_mut().expect("éditeurs").manette = vec!["invalide".into()];
+        signer(&m);
+        assert!(verifier().is_err());
+        m.editeurs = None;
+        signer(&m);
+        assert!(verifier().is_err());
+        std::fs::remove_dir_all(racine).expect("nettoyage");
     }
 
     #[test]

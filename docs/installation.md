@@ -63,7 +63,12 @@ distribution est `engine/accio-pc-moteur.exe`. Une migration vers Punktfunk devr
 les arguments, le protocole de session et la capture d'écran, et les éprouver avec le client.
 
 Pour une distribution signée, utiliser les binaires définitifs et le catalogue du pilote signé
-avant de préparer le paquet. Signer ensuite les octets exacts de `manifeste.json` avec la clé de
+avant de préparer le paquet. Passer `-EditeursEcran` et `-EditeursManette` au script,
+chacun avec une à seize empreintes SHA-256 du certificat signataire autorisé pour ce pilote.
+Les deux listes font partie du manifeste signé. Leur absence convient à un assemblage de
+développement. La vérification d'un paquet installable exige les deux listes. La copie
+des exécutables exige un dossier de version vide.
+Signer ensuite les octets exacts de `manifeste.json` avec la clé de
 publication Ed25519 et déposer la signature brute de 64 octets dans `manifeste.sig`. Toute
 modification ultérieure d'un binaire exige de régénérer le manifeste et sa signature.
 
