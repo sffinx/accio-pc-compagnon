@@ -44,6 +44,8 @@ pub struct Manifeste {
     pub editeurs: Option<EditeursPilotes>,
     #[serde(default)]
     pub profil_nvidia: bool,
+    #[serde(default)]
+    pub coordination_diffusion: bool,
     pub fichiers: Vec<Fichier>,
 }
 
@@ -352,6 +354,7 @@ mod tests {
             windows_minimum: 22000,
             editeurs: None,
             profil_nvidia: false,
+            coordination_diffusion: false,
             fichiers: vec![Fichier {
                 chemin: "accio-pc.exe".into(),
                 taille: 3,

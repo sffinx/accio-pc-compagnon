@@ -106,6 +106,15 @@ accompagnent la copie. Le nom définitif apparaît après vérification de toute
 Une relance contrôle la version existante. Une préparation interrompue peut reprendre si elle
 contient uniquement des entrées prévues. Cette étape laisse la version active en service.
 
+### Coordination de la diffusion
+
+Le manifeste signé peut déclarer `coordination_diffusion`. Le service lance alors le moteur
+avec `--coordination-diffusion-v1`. Une demande de lancement ou de reprise garde un accès
+partagé au fichier `diffusion.lock` du dossier de configuration jusqu'à l'expiration de la
+négociation ou à la libération de la session. La maintenance exige un accès exclusif.
+Une nouvelle demande pendant cette réservation reçoit le statut 503. Le moteur précédent
+et les paquets sans cette déclaration continuent avec leurs arguments d'origine.
+
 ### Veille du socle
 
 La tâche `veille.yml` prévoit un audit hebdomadaire et un lancement manuel. Chaque module Go et

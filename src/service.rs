@@ -95,6 +95,7 @@ struct Reglages {
     journal: PathBuf,
     reseau: Option<ReseauService>,
     canal: CanalService,
+    coordination_diffusion: bool,
 }
 
 static REGLAGES: OnceLock<Reglages> = OnceLock::new();
@@ -127,6 +128,7 @@ pub fn executer(
     journal: &Path,
     reseau: Option<ReseauService>,
     canal: CanalService,
+    coordination_diffusion: bool,
 ) -> Result<(), String> {
     REGLAGES
         .set(Reglages {
@@ -135,6 +137,7 @@ pub fn executer(
             journal: journal.into(),
             reseau,
             canal,
+            coordination_diffusion,
         })
         .map_err(|_| "service déjà lancé")?;
     service_dispatcher::start(nom, entree_service)
@@ -955,8 +958,13 @@ fn creer_processus(
     let chemin = r.moteur.join(crate::config_moteur::EXECUTABLE);
     let exe = large(&chemin.to_string_lossy());
     let dossier = large(&r.moteur.to_string_lossy());
+    let coordination = if r.coordination_diffusion {
+        " --coordination-diffusion-v1"
+    } else {
+        ""
+    };
     let mut ligne = large(&format!(
-        "\"{}\" \"{}\"",
+        "\"{}\" \"{}\"{coordination}",
         chemin.display(),
         config.display()
     ));

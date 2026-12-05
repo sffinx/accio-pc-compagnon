@@ -171,6 +171,7 @@ fn main() -> ExitCode {
                         &journal,
                         reseau,
                         canal,
+                        args.iter().any(|a| a == "--coordination-diffusion-v1"),
                     ))
                 }
                 (_, _, _, _, Err(e)) => resultat(Err(e)),

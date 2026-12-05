@@ -152,6 +152,7 @@ mod tests {
             windows_minimum: 22000,
             editeurs: None,
             profil_nvidia: false,
+            coordination_diffusion: false,
             fichiers: vec![Fichier {
                 chemin: "accio-pc.exe".into(),
                 taille: 7,

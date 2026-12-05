@@ -170,7 +170,7 @@ $relatifs = @($fichiers | ForEach-Object {
 } | Sort-Object -CaseSensitive -Culture en-US)
 ConvertTo-Json -InputObject $relatifs -Compress |
     Set-Content -LiteralPath (Join-Path $Sortie 'fichiers-moteur.json') -Encoding utf8 -NoNewline
-'{"profil_nvidia":true}' | Set-Content -LiteralPath (Join-Path $Sortie 'installation-moteur.json') -Encoding utf8 -NoNewline
+'{"profil_nvidia":true,"coordination_diffusion":true}' | Set-Content -LiteralPath (Join-Path $Sortie 'installation-moteur.json') -Encoding utf8 -NoNewline
 $empreinte = (Get-FileHash (Join-Path $Sortie 'accio-pc-moteur.exe') -Algorithm SHA256).Hash
 $rapport = @(
     "Moteur Accio PC : Sunshine v$version (commit $commit), noms remplacés"

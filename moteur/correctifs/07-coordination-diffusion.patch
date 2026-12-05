@@ -1,0 +1,130 @@
+--- a/src/main.cpp
++++ b/src/main.cpp
+@@ -186,6 +186,10 @@
+  */
+ int main(int argc, char *argv[]) {
+ #ifdef _WIN32
++  if (argc == 3 && argv[2] == "--coordination-diffusion-v1"sv) {
++    rtsp_stream::coordinate_updates = true;
++    argv[--argc] = nullptr;
++  }
+   // Installer queries run without starting a session or opening the user's configuration.
+   if (argc == 2 && argv[1] == "--query-nvprefs-profile"sv) {
+     return args::query_nvprefs_profile();
+--- a/src/rtsp.h
++++ b/src/rtsp.h
+@@ -12,12 +12,15 @@
+ #include "thread_safe.h"
+
+ namespace rtsp_stream {
++  // Set once at startup, before starting the HTTP and RTSP threads.
++  inline bool coordinate_updates = false;
+   constexpr auto RTSP_SETUP_PORT = 21;  ///< GameStream base-port offset used for the RTSP setup listener.
+
+   /**
+    * @brief RTSP launch session state shared with stream setup.
+    */
+   struct launch_session_t {
++    std::shared_ptr<void> update_lock;  ///< Held from launch or resume through the last stream reference.
+     uint32_t id;  ///< RTSP launch-session identifier assigned before stream startup.
+
+     crypto::aes_t gcm_key;  ///< AES-GCM key negotiated for encrypted RTSP messages.
+--- a/src/stream.cpp
++++ b/src/stream.cpp
+@@ -550,6 +550,7 @@
+       safe::mail_raw_t::event_t<video::hdr_info_t> hdr_queue;  ///< Queue of HDR metadata awaiting control-channel delivery.
+     } control;  ///< Runtime state for the encrypted GameStream control channel.
+
++    std::shared_ptr<void> update_lock;  ///< Also held by the pending RTSP launch session.
+     std::uint32_t launch_session_id;  ///< RTSP launch-session ID associated with this stream.
+     std::string client_cert;  ///< PEM certificate for the paired client owning the stream.
+     std::string input_session_id;  ///< Stable client identity used to retain input devices across resume.
+@@ -2313,6 +2314,7 @@
+       auto mail = std::make_shared<safe::mail_raw_t>();
+
+       session->shutdown_event = mail->event<bool>(mail::shutdown);
++      session->update_lock = launch_session.update_lock;
+       session->launch_session_id = launch_session.id;
+       session->client_cert = launch_session.client_cert;
+       session->input_session_id = launch_session.client_cert.empty() ? launch_session.unique_id : launch_session.client_cert;
+--- a/src/nvhttp.cpp
++++ b/src/nvhttp.cpp
+@@ -38,6 +38,9 @@
+ #include "utility.h"
+ #include "uuid.h"
+ #include "video.h"
++#ifdef _WIN32
++  #include <windows.h>
++#endif
+
+ using namespace std::literals;
+
+@@ -47,6 +50,30 @@
+
+   namespace fs = std::filesystem;
+   namespace pt = boost::property_tree;
++
++  bool reserve_stream(std::shared_ptr<void> &guard, pt::ptree &tree) {
++#ifdef _WIN32
++    if (rtsp_stream::coordinate_updates) {
++      const auto &name = config::accio.config_file;
++      const auto path = fs::path(std::u8string(name.begin(), name.end())).parent_path() / L"diffusion.lock";
++      const auto handle = CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_ALWAYS, FILE_FLAG_OPEN_REPARSE_POINT, nullptr);
++      if (handle != INVALID_HANDLE_VALUE) {
++        guard = std::shared_ptr<void>(handle, [](void *h) { CloseHandle(h); });
++        BY_HANDLE_FILE_INFORMATION info = {};
++        if (GetFileInformationByHandle(handle, &info) &&
++            !(info.dwFileAttributes & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT)) &&
++            !info.nFileSizeHigh && !info.nFileSizeLow) {
++          return true;
++        }
++      }
++      tree.put("root.resume", 0);
++      tree.put("root.<xmlattr>.status_code", 503);
++      tree.put("root.<xmlattr>.status_message", "Diffusion temporairement indisponible");
++      return false;
++    }
++#endif
++    return true;
++  }
+
+   crypto::cert_chain_t cert_chain;  ///< Enabled paired-client certificates accepted by Sunshine's GameStream HTTPS server.
+
+@@ -1365,6 +1392,10 @@
+
+     auto appid = util::from_view(get_arg(args, "appid"));
+
++    std::shared_ptr<void> update_lock;
++    if (!reserve_stream(update_lock, tree)) {
++      return;
++    }
+     auto current_appid = proc::proc.running();
+     if (current_appid > 0) {
+       tree.put("root.resume", 0);
+@@ -1376,6 +1407,7 @@
+
+     host_audio = util::from_view(get_arg(args, "localAudioPlayMode"));
+     auto launch_session = make_launch_session(host_audio, args);
++    launch_session->update_lock = std::move(update_lock);
+
+     if (rtsp_stream::session_count() == 0) {
+       // The display should be restored in case something fails as there are no other sessions.
+@@ -1483,6 +1515,10 @@
+       return;
+     }
+
++    std::shared_ptr<void> update_lock;
++    if (!reserve_stream(update_lock, tree)) {
++      return;
++    }
+     // Newer Moonlight clients send localAudioPlayMode on /resume too,
+     // so we should use it if it's present in the args and there are
+     // no active sessions we could be interfering with.
+@@ -1491,6 +1527,7 @@
+       host_audio = util::from_view(get_arg(args, "localAudioPlayMode"));
+     }
+     const auto launch_session = make_launch_session(host_audio, args);
++    launch_session->update_lock = std::move(update_lock);
+
+     if (no_active_sessions) {
+       // We want to prepare display only if there are no active sessions at

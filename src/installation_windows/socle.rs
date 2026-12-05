@@ -155,6 +155,12 @@ fn appliquer(
             },
         ),
     };
+    if paquet.manifeste().coordination_diffusion {
+        service
+            .configuration
+            .launch_arguments
+            .push("--coordination-diffusion-v1".into());
+    }
     let editeurs = paquet
         .manifeste()
         .editeurs
