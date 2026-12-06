@@ -97,8 +97,9 @@ impl Service {
         candidate: &ServiceInfo,
         avant: &[crate::pare_feu::Regle],
         apres: &[crate::pare_feu::Regle],
-        donnees_moteur: &std::path::Path,
-    ) -> Result<bool, String> {
+        _reservation: &super::maintenance::Reservation,
+        reprise: bool,
+    ) -> Result<(), String> {
         if self.configuration.name != candidate.name
             || [&self.configuration, candidate].iter().any(|info| {
                 !info
@@ -109,9 +110,7 @@ impl Service {
         {
             return Err("Le service ou le moteur ne permet pas une bascule hors diffusion.".into());
         }
-        let Some(_reservation) = super::maintenance::reserver(donnees_moteur)? else {
-            return Ok(false);
-        };
+
         let scm = ServiceManager::local_computer(None::<&str>, ServiceManagerAccess::CONNECT)
             .map_err(|e| erreur_systeme("Gestionnaire de services", e))?;
         let acces = ServiceAccess::QUERY_CONFIG
@@ -127,6 +126,23 @@ impl Service {
                 .query_config()
                 .map_err(|e| erreur_systeme("Configuration du service à basculer", e))
         };
+        let restaurer = || {
+            let actuelle = lire()?;
+            if !configuration_attendue(&actuelle, &self.configuration)?
+                && !configuration_attendue(&actuelle, candidate)?
+            {
+                return Err("Configuration du service remplacée pendant la bascule.".into());
+            }
+            arreter(&service)?;
+            crate::pare_feu::basculer_programmes(apres, avant)?;
+            service
+                .change_config(&self.configuration)
+                .map_err(|e| erreur_systeme("Rétablissement de la version précédente", e))?;
+            demarrer(&service)
+        };
+        if reprise {
+            return restaurer();
+        }
         if !configuration_attendue(&lire()?, &self.configuration)?
             || !crate::pare_feu::presentes_precises(avant)?
         {
@@ -135,8 +151,8 @@ impl Service {
                     .into(),
             );
         }
-        arreter(&service)?;
         let tentative = (|| {
+            arreter(&service)?;
             crate::pare_feu::basculer_programmes(avant, apres)?;
             service
                 .change_config(candidate)
@@ -144,25 +160,11 @@ impl Service {
             demarrer(&service)
         })();
         if let Err(erreur) = tentative {
-            let restauration = (|| {
-                let actuelle = lire()?;
-                if !configuration_attendue(&actuelle, &self.configuration)?
-                    && !configuration_attendue(&actuelle, candidate)?
-                {
-                    return Err("Configuration du service remplacée pendant la bascule.".into());
-                }
-                arreter(&service)?;
-                crate::pare_feu::basculer_programmes(apres, avant)?;
-                service
-                    .change_config(&self.configuration)
-                    .map_err(|e| erreur_systeme("Rétablissement de la version précédente", e))?;
-                demarrer(&service)
-            })();
-            restauration
+            restaurer()
                 .map_err(|e| format!("{erreur} Retour à la version précédente impossible : {e}"))?;
             return Err(format!("{erreur} ; version précédente redémarrée."));
         }
-        Ok(true)
+        Ok(())
     }
 }
 

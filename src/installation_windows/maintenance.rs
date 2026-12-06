@@ -7,8 +7,12 @@ use windows::Win32::Storage::FileSystem::FILE_FLAG_OPEN_REPARSE_POINT;
 
 const FICHIER: &str = "diffusion.lock";
 
-/// La réservation reste active tant que le fichier retourné est ouvert.
-pub fn reserver(donnees_moteur: &Path) -> Result<Option<File>, String> {
+/// Seule la réservation exclusive peut créer cette preuve.
+pub struct Reservation {
+    _fichier: File,
+}
+
+pub fn reserver(donnees_moteur: &Path) -> Result<Option<Reservation>, String> {
     super::fichiers::ordinaire(donnees_moteur, true)?;
     let chemin = donnees_moteur.join(FICHIER);
     match OpenOptions::new()
@@ -28,7 +32,7 @@ pub fn reserver(donnees_moteur: &Path) -> Result<Option<File>, String> {
             if !meta.is_file() || meta.file_attributes() & 0x400 != 0 || meta.len() != 0 {
                 return Err("Verrou de diffusion non reconnu.".into());
             }
-            Ok(Some(f))
+            Ok(Some(Reservation { _fichier: f }))
         }
         Err(e) if e.raw_os_error() == Some(ERROR_SHARING_VIOLATION.0 as i32) => Ok(None),
         Err(e) => Err(format!("Réservation de la diffusion : {e}")),

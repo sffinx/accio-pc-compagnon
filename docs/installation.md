@@ -165,6 +165,12 @@ du service et les règles existantes, change les chemins des programmes autoris�
 démarrage. Si Windows refuse ce démarrage, il rétablit les règles et le service précédents.
 L’essai isolé exige que le moteur précédent réponde à nouveau après cette panne.
 
+La commande `accio-pc socle activer` applique le paquet reçu dans le cache privé. Elle garde
+les pilotes en place lorsque leurs fichiers et certificats correspondent à ceux de la version active.
+Une diffusion en cours reporte la bascule. Le reçu permet de rétablir la dernière version validée
+si l’activation a été interrompue. Le moteur écrit son état à côté du fichier de configuration
+de l’instance pour que le dossier du programme reste vérifiable après le démarrage.
+
 ## Télécharger une version
 
 Sur un socle installé, `accio-pc socle telecharger <adresse-https>` lit `manifeste.json` et

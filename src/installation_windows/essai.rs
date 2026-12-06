@@ -20,7 +20,7 @@ impl Composant for Panne {
     }
 }
 
-fn moteur_pret() -> Result<(), String> {
+pub(crate) fn moteur_pret() -> Result<(), String> {
     let fin = Instant::now() + Duration::from_secs(90);
     while Instant::now() < fin {
         if let Ok(client) = crate::canal::Client::connecter(Duration::from_secs(1)) {
@@ -130,12 +130,10 @@ pub fn executer(moteur: &Path) -> Result<(), String> {
             base,
         };
         let cible = crate::pare_feu::regles_installation(&cible, true)?;
-        let bascule = svc.basculer(
-            &candidate,
-            &feu.regles,
-            &cible,
-            &lieux.donnees.join("Moteur"),
-        );
+        let reservation = super::maintenance::reserver(&lieux.donnees.join("Moteur"))?
+            .ok_or("Diffusion en cours pendant l'essai isolé.")?;
+        let bascule = svc.basculer(&candidate, &feu.regles, &cible, &reservation, false);
+        drop(reservation);
         if !bascule.is_err_and(|e| e.contains("version précédente redémarrée"))
             || !svc.present()?
             || !feu.present()?

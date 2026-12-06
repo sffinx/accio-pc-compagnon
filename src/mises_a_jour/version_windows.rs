@@ -40,9 +40,9 @@ impl PaquetVerifie {
                 } else if fichiers.contains(relatif.as_str()) {
                     ordinaire(&entree.path(), false)?;
                 } else {
-                    return Err(
-                        "Fichier ou dossier étranger dans la version : contenu conservé.".into(),
-                    );
+                    return Err(format!(
+                        "Entrée étrangère dans la version : {relatif:?}. Contenu conservé."
+                    ));
                 }
             }
         }

@@ -49,6 +49,7 @@ const USAGE: &str = "Usage : accio-pc materiel [--json]
        accio-pc verifier-paquet <dossier>
        accio-pc socle preparer|installer <dossier>
        accio-pc socle telecharger <adresse-https>
+       accio-pc socle activer
        accio-pc socle retirer [--donnees]
        accio-pc application installer|retirer
        accio-pc essai-association [--retirer-ensuite]
@@ -76,6 +77,9 @@ fn main() -> ExitCode {
                         println!("Version préparée : {}", dossier.display());
                     },
                 )
+            }
+            [action] if action == "activer" => {
+                accio_pc::installation_windows::socle::actualisation::activer().map(|message| println!("{message}"))
             }
             [action, adresse] if action == "telecharger" => {
                 accio_pc::mises_a_jour::telechargement::preparer(adresse).map(|dossier| {

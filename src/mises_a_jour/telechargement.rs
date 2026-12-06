@@ -45,19 +45,7 @@ fn memoriser(
     let fichier = cache.join("dernier-manifeste");
     match std::fs::symlink_metadata(&fichier) {
         Ok(_) => {
-            crate::installation_windows::fichiers::ordinaire(&fichier, false)?;
-            let recu = super::lire_borne(&fichier, MANIFESTE_MAX as u64 + 64)?;
-            let (signature, json) = recu
-                .split_at_checked(64)
-                .ok_or("Reçu de mise à jour incomplet.")?;
-            let precedent = lire_manifeste_signe(
-                json.to_vec(),
-                signature.to_vec(),
-                cle,
-                0,
-                Version::default(),
-                windows,
-            )?;
+            let precedent = super::PaquetVerifie::lire_recu(cache, cle, windows)?;
             if precedent.json == paquet.json {
                 return Ok(());
             }

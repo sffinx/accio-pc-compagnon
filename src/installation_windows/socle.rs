@@ -11,6 +11,16 @@ use std::os::windows::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use windows::Win32::Storage::FileSystem::FILE_FLAG_DELETE_ON_CLOSE;
 
+pub mod actualisation;
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Transition {
+    sequence: u64,
+    creee: bool,
+    bascule_commencee: bool,
+}
+
 #[derive(Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Etat {
@@ -24,6 +34,12 @@ struct Etat {
     retrait_version: bool,
     #[serde(default)]
     cache_cree: bool,
+    #[serde(default)]
+    transition: Option<Transition>,
+    #[serde(default)]
+    refusee: u64,
+    #[serde(default)]
+    nettoyage: Option<u64>,
     composants: Vec<Recu>,
 }
 
@@ -45,6 +61,9 @@ impl Etat {
             espace_cree: false,
             retrait_version: false,
             cache_cree: false,
+            transition: None,
+            refusee: 0,
+            nettoyage: None,
             composants: Vec::new(),
         }
     }
@@ -68,6 +87,7 @@ impl Etat {
 pub(crate) fn version_installee(versions: &Path, windows: u32) -> Result<(u64, Version), String> {
     let etat = Etat::lire(&versions.join("installation.json"))?;
     if etat.retrait_version
+        || etat.transition.is_some()
         || etat.composants.iter().any(|r| !r.termine)
         || !etat.composants.iter().any(|r| r.composant == "service")
     {
@@ -160,26 +180,22 @@ fn espace_donnees(
     Ok(espace)
 }
 
-fn appliquer(
+fn execution(
     lieux: &dossiers::Emplacements,
-    etat: &mut Etat,
+    version: &Path,
+    espace: &Path,
+    base: u16,
     paquet: &PaquetVerifie,
-    installer: bool,
-    supprimer: bool,
-    suivre: &mut dyn FnMut(Progression),
-) -> Result<(), String> {
-    let versions = lieux.programmes.join("Versions");
-    let version = versions.join(etat.sequence.to_string());
-    let espace = espace_donnees(lieux, etat, installer)?;
-    let moteur = version.join("engine");
+) -> Result<(Service, PareFeu), String> {
     let exe = version.join("accio-pc.exe");
+    let moteur = version.join("engine");
     let canal = crate::service::CanalService {
         identifiants: espace.join("Moteur/identifiants.dpapi"),
         essai: lieux.essai,
     };
     let reseau = crate::service::ReseauService {
         dossier: espace.join("Reseau"),
-        base: etat.base,
+        base,
     };
     let mut service = Service {
         configuration: crate::service::configuration_installation(
@@ -201,6 +217,32 @@ fn appliquer(
             .launch_arguments
             .push("--coordination-diffusion-v1".into());
     }
+    let programmes = crate::pare_feu::Programmes {
+        moteur: moteur.join(crate::config_moteur::EXECUTABLE),
+        compagnon: exe,
+        pont: version.join("accio-pc-reseau.exe"),
+        base,
+    };
+    let feu = PareFeu {
+        regles: crate::pare_feu::regles_installation(&programmes, lieux.essai)?,
+    };
+    Ok((service, feu))
+}
+
+fn appliquer(
+    lieux: &dossiers::Emplacements,
+    etat: &mut Etat,
+    paquet: &PaquetVerifie,
+    installer: bool,
+    supprimer: bool,
+    suivre: &mut dyn FnMut(Progression),
+) -> Result<(), String> {
+    let versions = lieux.programmes.join("Versions");
+    let version = versions.join(etat.sequence.to_string());
+    let espace = espace_donnees(lieux, etat, installer)?;
+    let moteur = version.join("engine");
+    let exe = version.join("accio-pc.exe");
+    let (mut service, mut feu) = execution(lieux, &version, &espace, etat.base, paquet)?;
     let editeurs = paquet
         .manifeste()
         .editeurs
@@ -219,15 +261,7 @@ fn appliquer(
         editeurs: editeurs.manette.clone(),
         recu: versions.join("recu-manette.json"),
     };
-    let programmes = crate::pare_feu::Programmes {
-        moteur: moteur.join(crate::config_moteur::EXECUTABLE),
-        compagnon: exe,
-        pont: version.join("accio-pc-reseau.exe"),
-        base: etat.base,
-    };
-    let mut feu = PareFeu {
-        regles: crate::pare_feu::regles_installation(&programmes, lieux.essai)?,
-    };
+
     let mut donnees = dossiers::Donnees { racine: &espace };
     let mut profil = super::profil::Profil {
         actif: paquet.manifeste().profil_nvidia,
@@ -431,7 +465,7 @@ pub(crate) fn installer_verifie(
     } else {
         Etat::lire(&inventaire)?
     };
-    if etat.sequence != sequence || etat.retrait_version {
+    if etat.sequence != sequence || etat.retrait_version || etat.transition.is_some() {
         return Err("Une autre version est installée ou son retrait est en cours.".into());
     }
     let resultat = paquet
@@ -469,6 +503,15 @@ pub fn retirer(supprimer_donnees: bool, suivre: &mut dyn FnMut(Progression)) -> 
         return Ok(());
     }
     let mut etat = Etat::lire(&inventaire)?;
+    if etat.transition.is_some() {
+        return Err("Bascule en attente : terminez sa reprise avant le retrait.".into());
+    }
+    actualisation::nettoyer(
+        &versions,
+        &mut etat,
+        crate::materiel::version_windows()?.build,
+        &crate::mises_a_jour::CLE_PUBLIQUE,
+    )?;
     if !etat.composants.is_empty() {
         let version = versions.join(etat.sequence.to_string());
         let paquet = PaquetVerifie::ouvrir(

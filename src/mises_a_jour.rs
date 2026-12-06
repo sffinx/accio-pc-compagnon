@@ -25,7 +25,7 @@ pub struct Fichier {
     pub sha256: String,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct EditeursPilotes {
     pub ecran: Vec<String>,
@@ -172,6 +172,23 @@ impl PaquetVerifie {
         &self.manifeste
     }
 
+    pub(crate) fn lire_recu(cache: &Path, cle: &[u8], windows: u32) -> Result<Self, String> {
+        let fichier = cache.join("dernier-manifeste");
+        ordinaire(&fichier)?;
+        let recu = lire_borne(&fichier, MANIFESTE_MAX as u64 + 64)?;
+        let (signature, json) = recu
+            .split_at_checked(64)
+            .ok_or("Reçu de mise à jour incomplet.")?;
+        lire_manifeste_signe(
+            json.to_vec(),
+            signature.to_vec(),
+            cle,
+            0,
+            Version::default(),
+            windows,
+        )
+    }
+
     pub fn ouvrir(
         dossier: &Path,
         sequence: u64,
@@ -192,7 +209,7 @@ pub fn verifier_paquet(
     Ok(PaquetVerifie::ouvrir(dossier, sequence, version, windows)?.manifeste)
 }
 
-fn verifier_paquet_avec_cle(
+pub(crate) fn verifier_paquet_avec_cle(
     dossier: &Path,
     cle: &[u8],
     sequence: u64,
@@ -353,7 +370,7 @@ fn verifier_fichier(f: &Fichier, dossier: &Path) -> Result<(), String> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use ring::signature::{Ed25519KeyPair, KeyPair};
 
@@ -509,7 +526,7 @@ mod tests {
         }
     }
 
-    pub(super) fn paquet_test(racine: &Path, compagnon: &[u8]) -> Manifeste {
+    pub(crate) fn paquet_test(racine: &Path, compagnon: &[u8]) -> Manifeste {
         let mut m = manifeste();
         m.editeurs = Some(EditeursPilotes {
             ecran: vec!["ab".repeat(32), "cd".repeat(32)],
