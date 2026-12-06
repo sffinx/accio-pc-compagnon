@@ -9,6 +9,7 @@ param(
     [string]$LicencesMoteur = (Join-Path $PSScriptRoot '../licences/moteur'),
     [Parameter(Mandatory)][string]$Pilote,
     [Parameter(Mandatory)][string]$Manette,
+    [string]$SourceMiseAJour,
     [string[]]$EditeursEcran,
     [string[]]$EditeursManette,
     [Parameter(Mandatory)][string]$Destination,
@@ -108,6 +109,11 @@ try {
         profil_nvidia = $profilNvidia
         coordination_diffusion = $coordinationDiffusion
         fichiers = @($inventaire)
+    }
+    if ($PSBoundParameters.ContainsKey('SourceMiseAJour')) {
+        $uri = [Uri]::new($SourceMiseAJour, [UriKind]::Absolute)
+        if ($uri.Scheme -ne 'https' -or $uri.UserInfo -or $uri.Query -or $uri.Fragment) { throw 'Adresse HTTPS de publication invalide.' }
+        $manifeste.source_mise_a_jour = $SourceMiseAJour
     }
     if ($avecEditeurs) {
         $manifeste.editeurs = [ordered]@{ ecran = $EditeursEcran; manette = $EditeursManette }

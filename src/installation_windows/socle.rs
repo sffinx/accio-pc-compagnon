@@ -68,6 +68,19 @@ impl Etat {
         }
     }
 
+    fn verifier_installation_complete(&self) -> Result<(), String> {
+        if self.retrait_version
+            || self.transition.is_some()
+            || self.composants.iter().any(|r| !r.termine)
+            || ["service", "pare-feu"]
+                .iter()
+                .any(|nom| !self.composants.iter().any(|r| r.composant == *nom))
+        {
+            return Err("Installation incomplète ou opération en cours.".into());
+        }
+        Ok(())
+    }
+
     fn garder(&self, fichier: &Path) -> Result<(), String> {
         let octets = serde_json::to_vec(self).map_err(|e| format!("Inventaire du socle : {e}"))?;
         crate::config_moteur::ecrire_atomique(fichier, &octets)
@@ -86,13 +99,7 @@ impl Etat {
 
 pub(crate) fn version_installee(versions: &Path, windows: u32) -> Result<(u64, Version), String> {
     let etat = Etat::lire(&versions.join("installation.json"))?;
-    if etat.retrait_version
-        || etat.transition.is_some()
-        || etat.composants.iter().any(|r| !r.termine)
-        || !etat.composants.iter().any(|r| r.composant == "service")
-    {
-        return Err("Installation incomplète ou retrait en cours.".into());
-    }
+    etat.verifier_installation_complete()?;
     let dossier = versions.join(etat.sequence.to_string());
     let paquet = PaquetVerifie::ouvrir(&dossier, 0, Version::default(), windows)?;
     paquet.verifier_version(&dossier)?;
@@ -263,6 +270,11 @@ fn appliquer(
     };
 
     let mut donnees = dossiers::Donnees { racine: &espace };
+    let mut tache = super::tache::Tache::nouvelle(
+        &version,
+        lieux.essai,
+        paquet.manifeste().source_mise_a_jour.is_some(),
+    );
     let mut profil = super::profil::Profil {
         actif: paquet.manifeste().profil_nvidia,
         moteur: moteur.join(crate::config_moteur::EXECUTABLE),
@@ -280,6 +292,12 @@ fn appliquer(
                 ));
             }
         }
+        if tache.active
+            && !etat.composants.iter().any(|r| r.composant == tache.nom())
+            && tache.present()?
+        {
+            return Err("Tâche de mise à jour déjà présente sans reçu du socle.".into());
+        }
         for c in [&service as &dyn Composant, &feu] {
             if !etat.composants.iter().any(|r| r.composant == c.nom()) && c.present()? {
                 return Err(format!(
@@ -294,13 +312,14 @@ fn appliquer(
         && !etat.espace_cree
         && !etat.composants.iter().any(|r| r.composant == nom_donnees)
         && donnees.present()?;
-    let mut plan: [&mut dyn Composant; 6] = [
+    let mut plan: [&mut dyn Composant; 7] = [
         &mut donnees,
         &mut ecran,
         &mut manette,
         &mut feu,
         &mut profil,
         &mut service,
+        &mut tache,
     ];
     let mut recus = etat.composants.clone();
     let mut garder = |recus: &[Recu]| {

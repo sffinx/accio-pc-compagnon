@@ -78,6 +78,9 @@ fn main() -> ExitCode {
                     },
                 )
             }
+            [action] if action == "synchroniser" || action == "synchroniser-essai" => {
+                accio_pc::installation_windows::socle::actualisation::synchroniser(action == "synchroniser-essai").map(|message| println!("{message}"))
+            }
             [action] if action == "activer" => {
                 accio_pc::installation_windows::socle::actualisation::activer().map(|message| println!("{message}"))
             }
@@ -95,7 +98,7 @@ fn main() -> ExitCode {
             [action, choix] if action == "retirer" && choix == "--donnees" => {
                 accio_pc::installation_windows::socle::retirer(true, &mut progression_installation)
             }
-            _ => Err("Commande attendue : socle preparer|installer <dossier>, socle telecharger <adresse-https> ou socle retirer [--donnees].".into()),
+            _ => Err("Commande attendue : socle preparer|installer <dossier>, telecharger <adresse-https>, activer, synchroniser ou retirer [--donnees].".into()),
         }),
         #[cfg(windows)]
         Some("application") => resultat(match &args[1..] {

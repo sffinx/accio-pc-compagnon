@@ -16,12 +16,13 @@ La conception complète (architecture, association par QR code, synchronisation,
   reçus, la progression et l'annulation ; `mises_a_jour` vérifie Ed25519, chemins, versions,
   tailles et SHA-256. La commande `socle telecharger` prépare un paquet HTTPS dans le cache privé.
   `processus` borne les commandes Windows sans fenêtre. Contrat et limites :
-  `docs/installation.md`. Raccordement aux composants système encore en cours sur la branche
-  de l'installateur ; aucune installation complète ni mise à jour automatique prête à ce stade.
+  `docs/installation.md`. Une source HTTPS déclarée dans le manifeste signé active la tâche
+  Windows de recherche et de reprise. La validation d'une distribution complète reste en attente.
   Adaptateurs Windows : dossiers, service SCM et règles précises du pare-feu essayés par
   `outils/essai-installation-composants.ps1` (installation, moteur prêt, relance, retrait et
   annulation). Authenticode vérifié sans fenêtre avec liste configurable de certificats
-  d'éditeur, sans modifier la confiance Windows. Pilotes et bascule automatique encore en cours.
+  d'éditeur, sans modifier la confiance Windows. La bascule et son annulation ont été essayées
+  avec deux versions locales du socle.
   Adaptateurs de pilotes ajoutés, validation système bloquée : catalogue local refusé par
   Windows (`0x800b0109`), bus de manette préexistant conservé. Ne jamais importer un certificat
   de développement pour faire passer cet essai. T2 non finie, détails dans `docs/installation.md`.

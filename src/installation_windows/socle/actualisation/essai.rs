@@ -42,6 +42,7 @@ fn activation_et_reprise_windows() -> Result<(), String> {
     crate::dossiers::proteger(&versions, crate::dossiers::SYSTEME)?;
     let inventaire = versions.join("installation.json");
     m.sequence = 4;
+    m.source_mise_a_jour = Some("https://publication.invalid/essai".into());
     poser(&source, &versions.join("4"), &m, &cle)?;
     crate::dossiers::appliquer(&versions.join("4"), dossiers::PROGRAMMES)?;
     let ancien = version(&versions, 4, windows, publique)?;
@@ -51,13 +52,17 @@ fn activation_et_reprise_windows() -> Result<(), String> {
     let espace = espace_donnees(&lieux, &etat, true)?;
     let (mut service, mut feu) = execution(&lieux, &versions.join("4"), &espace, base, &ancien)?;
     let mut donnees = dossiers::Donnees { racine: &espace };
-    if service.present()? || feu.present()? {
-        return Err("Service ou pare-feu d'essai préexistant.".into());
+    let mut tache =
+        crate::installation_windows::tache::Tache::nouvelle(&versions.join("4"), true, true);
+    let suivante =
+        crate::installation_windows::tache::Tache::nouvelle(&versions.join("5"), true, true);
+    if service.present()? || feu.present()? || tache.present()? {
+        return Err("Service, tâche ou pare-feu d'essai préexistant.".into());
     }
     let mut recus: Vec<Recu> = Vec::new();
     let resultat = (|| {
         crate::installation::installer(
-            &mut [&mut donnees, &mut feu, &mut service],
+            &mut [&mut donnees, &mut feu, &mut service, &mut tache],
             &mut recus,
             &mut |_| Ok(()),
             &mut |_| {},
@@ -97,7 +102,9 @@ fn activation_et_reprise_windows() -> Result<(), String> {
         assert_eq!(activer_dans(&lieux, publique)?, "Version activée.");
         let nouvelle = version(&versions, 5, windows, publique)?;
         let (candidate, futur) = execution(&lieux, &versions.join("5"), &espace, base, &nouvelle)?;
-        assert!(candidate.present()? && futur.present()?);
+        if !candidate.present()? || !futur.present()? || !suivante.present()? {
+            return Err("Service, règles ou tâche du candidat absents.".into());
+        }
         crate::installation_windows::essai::moteur_pret()?;
         assert_eq!(Etat::lire(&inventaire)?.sequence, 5);
         interrompu.garder(&inventaire)?;
@@ -106,6 +113,9 @@ fn activation_et_reprise_windows() -> Result<(), String> {
         let relu = Etat::lire(&inventaire)?;
         assert!(service.present()? && feu.present()?);
         assert!(relu.sequence == 4 && relu.refusee == 5 && relu.transition.is_none());
+        if !tache.present()? {
+            return Err("Tâche du service précédent absente.".into());
+        }
         assert!(activer_dans(&lieux, publique).is_err());
         assert!(!existe(&versions.join("5"))?);
         println!(
@@ -114,14 +124,14 @@ fn activation_et_reprise_windows() -> Result<(), String> {
         Ok(())
     })();
     crate::installation::retirer(
-        &mut [&mut donnees, &mut feu, &mut service],
+        &mut [&mut donnees, &mut feu, &mut service, &mut tache],
         &mut recus,
         true,
         &mut |_| Ok(()),
         &mut |_| {},
     )?;
-    if service.present()? || feu.present()? {
-        return Err("Service ou règle d'essai encore présent.".into());
+    if service.present()? || feu.present()? || tache.present()? {
+        return Err("Service, règle ou tâche d'essai encore présent.".into());
     }
     fichiers::retirer_arbre(programmes, &lieux.programmes)?;
     fichiers::retirer_arbre(

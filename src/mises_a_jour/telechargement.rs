@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
-fn adresse_base(adresse: &str) -> Result<&str, String> {
+pub(crate) fn adresse_base(adresse: &str) -> Result<&str, String> {
     let base = adresse.trim_end_matches('/');
     let suite = base
         .strip_prefix("https://")
@@ -81,12 +81,19 @@ fn recevoir(
     cle: &[u8],
     minimum: (u64, Version),
     windows: u32,
+    installe: Option<(&super::PaquetVerifie, &Path)>,
     mut obtenir: impl FnMut(&str, u64, &mut dyn Write) -> Result<(), String>,
 ) -> Result<PathBuf, String> {
     let mut json = Vec::new();
     let mut signature = Vec::new();
     obtenir("manifeste.json", MANIFESTE_MAX as u64, &mut json)?;
     obtenir("manifeste.sig", 64, &mut signature)?;
+    if let Some((courant, chemin)) = installe
+        && courant.json == json
+        && courant.signature == signature
+    {
+        return Ok(chemin.to_path_buf());
+    }
     let paquet = lire_manifeste_signe(json, signature, cle, minimum.0, minimum.1, windows)?;
     memoriser(versions, &paquet, cle, windows)?;
     paquet.preparer_depuis(versions, true, |destination| {
@@ -183,20 +190,32 @@ fn transferer(
 }
 
 pub fn preparer(adresse: &str) -> Result<PathBuf, String> {
-    let base = adresse_base(adresse)?;
-    let systeme = dossiers::windows()?;
+    adresse_base(adresse)?;
     let windows = crate::materiel::version_windows()?.build;
     let lieux = dossiers::Emplacements::systeme(false)?;
     let _verrou = socle::verrou(&lieux)?;
     let versions = lieux.programmes.join("Versions");
     let minimum = socle::version_installee(&versions, windows)?;
     let cache = socle::cache_telechargement(&versions)?;
+    charger(adresse, &cache, minimum, windows, None)
+}
+
+pub(crate) fn charger(
+    adresse: &str,
+    cache: &Path,
+    minimum: (u64, Version),
+    windows: u32,
+    installe: Option<(&super::PaquetVerifie, &Path)>,
+) -> Result<PathBuf, String> {
+    let base = adresse_base(adresse)?;
+    let systeme = dossiers::windows()?;
     let fin = Instant::now() + Duration::from_secs(900);
     recevoir(
-        &cache,
+        cache,
         &CLE_PUBLIQUE,
         minimum,
         windows,
+        installe,
         |nom, taille, sortie| {
             let secondes = fin.saturating_duration_since(Instant::now()).as_secs();
             if secondes == 0 {
@@ -259,6 +278,32 @@ mod tests {
             std::fs::write(source.join("manifeste.json"), json).unwrap();
         };
         publier(&m);
+        let courant = super::super::verifier_paquet_avec_cle(
+            &source,
+            cle.public_key().as_ref(),
+            0,
+            Version::default(),
+            22000,
+        )
+        .unwrap();
+        let mut demandes = Vec::new();
+        let sans_changement = recevoir(
+            &versions,
+            cle.public_key().as_ref(),
+            (m.sequence, m.version),
+            22000,
+            Some((&courant, &source)),
+            |nom, _, cible| {
+                demandes.push(nom.to_string());
+                cible
+                    .write_all(&std::fs::read(source.join(nom)).unwrap())
+                    .unwrap();
+                Ok(())
+            },
+        )
+        .unwrap();
+        assert_eq!(sans_changement, source);
+        assert_eq!(demandes, ["manifeste.json", "manifeste.sig"]);
         let essai = |minimum, corrompre: &str| {
             let mut noms = Vec::new();
             let resultat = recevoir(
@@ -266,6 +311,7 @@ mod tests {
                 cle.public_key().as_ref(),
                 (minimum, Version::default()),
                 22000,
+                None,
                 |nom, limite, cible| {
                     let mut contenu = std::fs::read(source.join(nom)).unwrap();
                     if nom == corrompre {
@@ -298,6 +344,7 @@ mod tests {
             cle.public_key().as_ref(),
             (0, Version::default()),
             22000,
+            None,
             |nom, _, cible| {
                 demandes.push(nom.to_string());
                 if nom == m.fichiers[1].chemin {

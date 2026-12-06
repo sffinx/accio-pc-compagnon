@@ -46,6 +46,8 @@ pub struct Manifeste {
     pub profil_nvidia: bool,
     #[serde(default)]
     pub coordination_diffusion: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_mise_a_jour: Option<String>,
     pub fichiers: Vec<Fichier>,
 }
 
@@ -251,6 +253,10 @@ fn lire_manifeste_signe(
             return Err("Liste de certificats de pilote invalide.".into());
         }
     }
+    #[cfg(windows)]
+    if let Some(adresse) = &m.source_mise_a_jour {
+        telechargement::adresse_base(adresse)?;
+    }
     verifier_contenu_socle(&m)?;
     Ok(PaquetVerifie {
         manifeste: m,
@@ -389,6 +395,7 @@ pub(crate) mod tests {
             editeurs: None,
             profil_nvidia: false,
             coordination_diffusion: false,
+            source_mise_a_jour: None,
             fichiers: vec![Fichier {
                 chemin: "accio-pc.exe".into(),
                 taille: 3,

@@ -2,7 +2,7 @@
 
 Le moteur d'installation est une bibliothèque Rust, utilisée par la ligne de commande.
 Le socle et l'application sont des cibles distinctes ; aucune API de boutique n'intervient.
-La CLI installe les composants Windows. La mise à jour automatique est en cours de réalisation.
+La CLI installe les composants Windows. Un paquet qui déclare une source HTTPS signée active la recherche automatique des mises à jour.
 
 ## Application du compte
 
@@ -170,6 +170,23 @@ les pilotes en place lorsque leurs fichiers et certificats correspondent à ceux
 Une diffusion en cours reporte la bascule. Le reçu permet de rétablir la dernière version validée
 si l’activation a été interrompue. Le moteur écrit son état à côté du fichier de configuration
 de l’instance pour que le dossier du programme reste vérifiable après le démarrage.
+
+## Recherche automatique
+
+À la préparation d’un paquet, `-SourceMiseAJour` désigne le répertoire HTTPS qui contient le manifeste,
+sa signature et ses fichiers. La signature Ed25519 couvre aussi cette adresse. Pour un paquet de
+développement local, le paramètre est facultatif.
+
+L’installation avec source enregistre la tâche « Accio PC - mise à jour » dans le Planificateur
+Windows. Elle lance `accio-pc socle synchroniser` avec le compte système, une minute après
+le démarrage et toutes les quinze minutes. Un flux actif reporte la vérification. La tâche reprend
+une bascule interrompue avant de contacter le serveur. Lorsque le manifeste correspond à la version
+installée, seuls le manifeste et sa signature sont téléchargés. La tâche suit l’exécutable de la
+version validée, y compris au retour à la version précédente. La désinstallation la retire.
+
+Le déclenchement et le compte de service utilisent les API du Planificateur de tâches.
+[Enregistrement des tâches Windows](https://learn.microsoft.com/en-us/windows/win32/taskschd/taskfolder-registertask).
+[Intervalle de répétition](https://learn.microsoft.com/en-us/windows/win32/taskschd/repetitionpattern).
 
 ## Télécharger une version
 

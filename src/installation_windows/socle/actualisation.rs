@@ -16,6 +16,7 @@ fn pilotes_compatibles(actif: &Manifeste, futur: &Manifeste) -> bool {
     };
     actif.coordination_diffusion
         && futur.coordination_diffusion
+        && actif.source_mise_a_jour.is_some() == futur.source_mise_a_jour.is_some()
         && actif.profil_nvidia == futur.profil_nvidia
         && pilotes(actif) == pilotes(futur)
         && actif.editeurs == futur.editeurs
@@ -75,8 +76,52 @@ pub fn activer() -> Result<&'static str, String> {
     activer_dans(&lieux, &crate::mises_a_jour::CLE_PUBLIQUE)
 }
 
+pub fn synchroniser(essai: bool) -> Result<&'static str, String> {
+    let lieux = dossiers::Emplacements::systeme(essai)?;
+    let _installation = verrou(&lieux)?;
+    let versions = lieux.programmes.join("Versions");
+    let inventaire = versions.join("installation.json");
+    let mut etat = Etat::lire(&inventaire)?;
+    let cle = &crate::mises_a_jour::CLE_PUBLIQUE;
+    if etat.transition.is_some() {
+        return activer_sous_verrou(&lieux, cle);
+    }
+    let windows = crate::materiel::version_windows()?.build;
+    etat.verifier_installation_complete()?;
+    let sequence = etat.sequence;
+    let espace = espace_donnees(&lieux, &etat, false)?;
+    if crate::installation_windows::maintenance::reserver(&espace.join("Moteur"))?.is_none() {
+        return Ok("Diffusion en cours. Vérification différée.");
+    }
+    nettoyer(&versions, &mut etat, windows, cle)?;
+    let courant = version(&versions, sequence, windows, cle)?;
+    let numero = courant.manifeste().version;
+    let adresse = courant
+        .manifeste()
+        .source_mise_a_jour
+        .as_deref()
+        .ok_or("Source de mise à jour absente du manifeste installé.")?;
+    let cache = super::cache_telechargement(&versions)?;
+    let dossier = versions.join(sequence.to_string());
+    let obtenu = crate::mises_a_jour::telechargement::charger(
+        adresse,
+        &cache,
+        (sequence.max(etat.refusee), numero),
+        windows,
+        Some((&courant, &dossier)),
+    )?;
+    if obtenu == dossier {
+        return Ok("Version déjà active.");
+    }
+    activer_sous_verrou(&lieux, cle)
+}
+
 fn activer_dans(lieux: &dossiers::Emplacements, cle: &[u8]) -> Result<&'static str, String> {
     let _installation = verrou(lieux)?;
+    activer_sous_verrou(lieux, cle)
+}
+
+fn activer_sous_verrou(lieux: &dossiers::Emplacements, cle: &[u8]) -> Result<&'static str, String> {
     let versions = lieux.programmes.join("Versions");
     let inventaire = versions.join("installation.json");
     let mut etat = Etat::lire(&inventaire)?;
@@ -171,10 +216,35 @@ fn activer_dans(lieux: &dossiers::Emplacements, cle: &[u8]) -> Result<&'static s
         &reservation,
         transition.bascule_commencee,
     )?;
+    let tache = |v: u64, actif| {
+        crate::installation_windows::tache::Tache::nouvelle(
+            &versions.join(v.to_string()),
+            lieux.essai,
+            actif,
+        )
+    };
+    let avant = tache(
+        etat.sequence,
+        ancienne.manifeste().source_mise_a_jour.is_some(),
+    );
+    let apres = tache(sequence, nouvelle.manifeste().source_mise_a_jour.is_some());
     if transition.bascule_commencee {
+        apres.orienter(&avant)?;
         etat.refusee = sequence;
         etat.nettoyage = transition.creee.then_some(sequence);
     } else {
+        if let Err(erreur) = avant.orienter(&apres) {
+            service
+                .basculer(
+                    &candidate.configuration,
+                    &pare_feu.regles,
+                    &futur.regles,
+                    &reservation,
+                    true,
+                )
+                .map_err(|e| format!("{erreur} Rétablissement du service impossible : {e}"))?;
+            return Err(format!("{erreur} Version précédente redémarrée."));
+        }
         etat.nettoyage = etat.version_creee.then_some(etat.sequence);
         etat.sequence = sequence;
         etat.version_creee = transition.creee;

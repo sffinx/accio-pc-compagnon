@@ -273,10 +273,10 @@ pub fn retirer_precises(cibles: &[Regle]) -> Result<(), String> {
 }
 
 /// COM initialisé pour le fil courant le temps d'une opération
-struct Com(bool);
+pub(crate) struct Com(bool);
 
 impl Com {
-    fn initialiser() -> Result<Com, String> {
+    pub(crate) fn initialiser() -> Result<Com, String> {
         // SAFETY: initialisation de COM pour ce fil, défaite par Drop si elle a eu lieu.
         let r = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
         if r.is_ok() {
