@@ -216,8 +216,12 @@ Cette étape peut se dérouler pendant la diffusion. L'activation est une opéra
 L'adaptateur d'écran vérifie le catalogue avec Windows et la liste d'éditeurs configurée avant
 `pnputil /add-driver`. Son reçu distingue un paquet déjà présent du paquet ajouté par nous.
 Le nom publié est retrouvé par le contenu exact de l'INF, sans analyser les sorties localisées.
-Le périphérique est créé désactivé (`CONFIGFLAG_DISABLED`, `DI_INSTALLDISABLED`) ; un écran
-actif sans demande annule l'installation. Le retrait vérifie le paquet de chaque périphérique,
+Le périphérique est créé désactivé (`CONFIGFLAG_DISABLED`, `DI_INSTALLDISABLED`). Un écran
+actif sans demande annule l’installation. À la première demande d’affichage, le compagnon
+appelle `DiInstallDevice` sur cette instance avec le pilote déjà installé. Une propriété PnP
+privée mémorise cette étape jusqu’à sa réussite. Les activations suivantes utilisent directement
+Configuration Manager. Le masquage désactive le périphérique de façon persistante.
+Le retrait vérifie le paquet de chaque périphérique,
 puis utilise `pnputil /delete-driver` uniquement pour un paquet ajouté par nous, sans forcer.
 Les demandes de redémarrage restent des erreurs explicites, aucun redémarrage n'est déclenché.
 

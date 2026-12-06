@@ -259,12 +259,18 @@ impl Composant for PiloteManette {
                 ],
                 Duration::from_secs(300),
             )?;
+            if r.code == 3010 {
+                return Err("Windows demande un redémarrage pour retirer le bus de manette. Redémarrez le PC puis relancez la désinstallation.".into());
+            }
             if r.code != 0 {
                 return Err(format!("Retrait du bus de manette : code {}.", r.code));
             }
         }
-        if produit_installe()?.is_some() || service_present()? {
-            return Err("Une trace du bus de manette subsiste après retrait.".into());
+        if produit_installe()?.is_some() {
+            return Err("Le produit MSI du bus de manette est encore installé.".into());
+        }
+        if service_present()? {
+            return Err("Windows conserve le service du bus de manette après le retrait MSI. Redémarrez le PC puis relancez la désinstallation.".into());
         }
         std::fs::remove_file(&self.recu).map_err(|e| format!("Retrait du reçu de manette : {e}"))
     }

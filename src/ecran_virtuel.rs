@@ -156,8 +156,13 @@ pub fn nettoyer(dossier: &Path) -> Result<(), String> {
 
 /// Active ou désactive chaque périphérique `Root\AccioVDD` (désactivé : aucun écran virtuel)
 pub fn activer(actif: bool) -> Result<usize, String> {
-    let noeuds = noeuds()?;
-    for &noeud in &noeuds {
+    let (liste, mut peripheriques) = peripheriques_ecran()?;
+    for info in &mut peripheriques {
+        let noeud = info.DevInst;
+        if actif && premiere_activation_requise(noeud)? {
+            configurer_pilote_installe(liste.0, info)?;
+            marquer_premiere_activation(noeud, false)?;
+        }
         let debut = Instant::now();
         let r = loop {
             // SAFETY: nœud de périphérique valide, lu à l'instant.
@@ -165,7 +170,7 @@ pub fn activer(actif: bool) -> Result<usize, String> {
                 if actif {
                     CM_Enable_DevNode(noeud, 0)
                 } else {
-                    CM_Disable_DevNode(noeud, CM_DISABLE_UI_NOT_OK)
+                    CM_Disable_DevNode(noeud, CM_DISABLE_UI_NOT_OK | windows::Win32::Devices::DeviceAndDriverInstallation::CM_DISABLE_PERSIST)
                 }
             };
             // Retrait refusé par un programme qui tient encore l'écran (le moteur qui reprend
@@ -184,7 +189,7 @@ pub fn activer(actif: bool) -> Result<usize, String> {
             return Err(format!("{action} du périphérique : code {}", r.0));
         }
     }
-    Ok(noeuds.len())
+    Ok(peripheriques.len())
 }
 
 /// Affiche l'écran virtuel à ce mode (voir `afficher_nom`) ; rend « \\.\DISPLAYn, L × H à F Hz »
@@ -1179,6 +1184,14 @@ pub fn lister() -> Vec<String> {
 
 /// Nœuds (DEVINST) des périphériques `Root\AccioVDD` présents
 fn noeuds() -> Result<Vec<u32>, String> {
+    Ok(peripheriques_ecran()?
+        .1
+        .into_iter()
+        .map(|info| info.DevInst)
+        .collect())
+}
+
+fn peripheriques_ecran() -> Result<(Liste, Vec<SP_DEVINFO_DATA>), String> {
     // SAFETY: liste des périphériques présents de la classe Affichage.
     let liste = Liste(
         unsafe {
@@ -1205,10 +1218,10 @@ fn noeuds() -> Result<Vec<u32>, String> {
             .iter()
             .any(|id| id.eq_ignore_ascii_case(ID_MATERIEL))
         {
-            trouves.push(info.DevInst);
+            trouves.push(info);
         }
     }
-    Ok(trouves)
+    Ok((liste, trouves))
 }
 
 pub fn nombre_peripheriques() -> Result<usize, String> {
@@ -1270,7 +1283,10 @@ fn installer_avec_etat(inf: &Path, desactive: bool) -> Result<bool, String> {
     let mut redemarrer = BOOL(0);
     // SAFETY: identifiant et chemin terminés par un zéro.
     let pose = if desactive {
-        installer_sans_activation(liste.0, &mut info, inf)
+        installer_sans_activation(liste.0, &mut info, inf).and_then(|redemarrer| {
+            marquer_premiere_activation(info.DevInst, true)?;
+            Ok(redemarrer)
+        })
     } else {
         unsafe {
             UpdateDriverForPlugAndPlayDevicesW(
@@ -1292,6 +1308,113 @@ fn installer_avec_etat(inf: &Path, desactive: bool) -> Result<bool, String> {
         return Err(e);
     }
     pose
+}
+
+// Propriété privée de cette instance PnP, supprimée avec elle. Seul le socle la crée.
+const PREMIERE_ACTIVATION: windows::Win32::Foundation::DEVPROPKEY =
+    windows::Win32::Foundation::DEVPROPKEY {
+        fmtid: windows::core::GUID::from_u128(0x20ddaf8a_8eb6_4bc1_a451_4abe1387ac52),
+        pid: 2,
+    };
+
+fn premiere_activation_requise(noeud: u32) -> Result<bool, String> {
+    use windows::Win32::Devices::{
+        DeviceAndDriverInstallation::{CM_Get_DevNode_PropertyW, CR_NO_SUCH_VALUE},
+        Properties::{DEVPROP_TYPE_BYTE, DEVPROPTYPE},
+    };
+    let mut valeur = 0u8;
+    let mut taille = 1;
+    let mut genre = DEVPROPTYPE(0);
+    // SÛRETÉ : le tampon d’un octet et les sorties vivent pendant l’appel.
+    let lu = unsafe {
+        CM_Get_DevNode_PropertyW(
+            noeud,
+            &PREMIERE_ACTIVATION,
+            &mut genre,
+            Some(&mut valeur),
+            &mut taille,
+            0,
+        )
+    };
+    if lu == CR_NO_SUCH_VALUE {
+        return Ok(false);
+    }
+    if lu != CR_SUCCESS || genre != DEVPROP_TYPE_BYTE || taille != 1 || valeur != 1 {
+        return Err(format!(
+            "État de première activation du pilote illisible (code {}).",
+            lu.0
+        ));
+    }
+    Ok(true)
+}
+
+fn marquer_premiere_activation(noeud: u32, requise: bool) -> Result<(), String> {
+    use windows::Win32::Devices::{
+        DeviceAndDriverInstallation::CM_Set_DevNode_PropertyW,
+        Properties::{DEVPROP_TYPE_BYTE, DEVPROP_TYPE_EMPTY},
+    };
+    let (genre, donnees) = if requise {
+        (DEVPROP_TYPE_BYTE, Some([1u8].as_slice()))
+    } else {
+        (DEVPROP_TYPE_EMPTY, None)
+    };
+    // SÛRETÉ : la propriété appartient au seul périphérique créé par le socle.
+    let resultat =
+        unsafe { CM_Set_DevNode_PropertyW(noeud, &PREMIERE_ACTIVATION, genre, donnees, 0) };
+    if resultat != CR_SUCCESS {
+        return Err(format!(
+            "Écriture de l’état de première activation : code {}.",
+            resultat.0
+        ));
+    }
+    Ok(())
+}
+
+fn configurer_pilote_installe(liste: HDEVINFO, info: &mut SP_DEVINFO_DATA) -> Result<(), String> {
+    use windows::Win32::Devices::DeviceAndDriverInstallation::{
+        DI_FLAGSEX_INSTALLEDDRIVER, DI_QUIETINSTALL, DIINSTALLDEVICE_FLAGS, DiInstallDevice,
+        SP_DEVINSTALL_PARAMS_W, SP_DRVINFO_DATA_V2_W, SPDIT_COMPATDRIVER,
+        SetupDiBuildDriverInfoList, SetupDiDestroyDriverInfoList, SetupDiEnumDriverInfoW,
+        SetupDiGetDeviceInstallParamsW, SetupDiSetDeviceInstallParamsW,
+    };
+    let mut params = SP_DEVINSTALL_PARAMS_W {
+        cbSize: size_of::<SP_DEVINSTALL_PARAMS_W>() as u32,
+        ..Default::default()
+    };
+    let mut pilote = SP_DRVINFO_DATA_V2_W {
+        cbSize: size_of::<SP_DRVINFO_DATA_V2_W>() as u32,
+        ..Default::default()
+    };
+    let mut redemarrer = BOOL(0);
+    // SÛRETÉ : liste et instance sont empruntées ensemble. La sélection est limitée au pilote déjà installé sur cette instance.
+    unsafe {
+        SetupDiGetDeviceInstallParamsW(liste, Some(info), &mut params)
+            .and_then(|()| {
+                params.FlagsEx |= DI_FLAGSEX_INSTALLEDDRIVER;
+                params.Flags |= DI_QUIETINSTALL;
+                SetupDiSetDeviceInstallParamsW(liste, Some(info), &params)
+            })
+            .and_then(|()| SetupDiBuildDriverInfoList(liste, Some(info), SPDIT_COMPATDRIVER))
+            .map_err(|e| format!("Sélection du pilote d’écran installé : {e}"))?;
+        let pose = SetupDiEnumDriverInfoW(liste, Some(info), SPDIT_COMPATDRIVER, 0, &mut pilote)
+            .and_then(|()| {
+                DiInstallDevice(
+                    None,
+                    liste,
+                    info,
+                    Some(&pilote),
+                    DIINSTALLDEVICE_FLAGS(0),
+                    Some(&mut redemarrer),
+                )
+            });
+        let fin = SetupDiDestroyDriverInfoList(liste, Some(info), SPDIT_COMPATDRIVER);
+        pose.and(fin)
+            .map_err(|e| format!("Configuration du pilote d’écran au premier affichage : {e}"))?;
+    }
+    if redemarrer.as_bool() {
+        return Err("Windows demande un redémarrage pour configurer le pilote d’écran.".into());
+    }
+    Ok(())
 }
 
 fn installer_sans_activation(
@@ -1394,7 +1517,7 @@ fn retirer_avec(attendu: Option<&str>, retirer_paquet: bool) -> Result<usize, St
         }
         peripheriques.push(info);
     }
-    for info in &peripheriques {
+    for info in &mut peripheriques {
         // SAFETY: périphérique de la liste.
         unsafe { SetupDiCallClassInstaller(DIF_REMOVE, liste.0, Some(info)) }
             .map_err(|e| format!("suppression du périphérique : {e}"))?;
