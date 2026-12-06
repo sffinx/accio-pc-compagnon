@@ -23,9 +23,9 @@ La conception complète (architecture, association par QR code, synchronisation,
   annulation). Authenticode vérifié sans fenêtre avec liste configurable de certificats
   d'éditeur, sans modifier la confiance Windows. La bascule et son annulation ont été essayées
   avec deux versions locales du socle.
-  Adaptateurs de pilotes ajoutés, validation système bloquée : catalogue local refusé par
-  Windows (`0x800b0109`), bus de manette préexistant conservé. Ne jamais importer un certificat
-  de développement pour faire passer cet essai. T2 non finie, détails dans `docs/installation.md`.
+  L’alpha privée propose une approbation explicite du certificat public dédié au pilote dans son EXE.
+  Tester les magasins, les pilotes et les protections uniquement dans la VM dédiée. Préserver les
+  entrées préexistantes. Le contrat figure dans `docs/installation.md` et les observations dans le journal T2.
 
 - `accio-pc materiel [--json]` : cartes graphiques et encodeur attendu, écrans (définition, fréquence, échelle), version de Windows.
   - Les adaptateurs DXGI en double (même modèle PCI, autre LUID, sans écran) sont regroupés : les pilotes d'écran virtuel (IddCx) en créent un par écran virtuel installé.

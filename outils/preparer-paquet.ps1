@@ -8,6 +8,7 @@ param(
     [string]$ConfigurationMoteur = (Join-Path $Moteur 'installation-moteur.json'),
     [string]$LicencesMoteur = (Join-Path $PSScriptRoot '../licences/moteur'),
     [Parameter(Mandatory)][string]$Pilote,
+    [string]$CertificatAlpha,
     [Parameter(Mandatory)][string]$Manette,
     [string]$SourceMiseAJour,
     [string[]]$EditeursEcran,
@@ -55,6 +56,32 @@ $fichiers = [ordered]@{
     'licences/ecran/LICENSE-amont' = Join-Path $PSScriptRoot '../pilote/ecran-virtuel/LICENSE-amont'
 }
 $liste = Get-Item -LiteralPath $InventaireMoteur
+if ($PSBoundParameters.ContainsKey('CertificatAlpha')) {
+    $public = Get-Item -LiteralPath $CertificatAlpha
+    if ($public.Length -gt 16384 -or $public.Attributes -band [IO.FileAttributes]::ReparsePoint) {
+        throw 'Fichier du certificat alpha invalide.'
+    }
+    $cert = [Security.Cryptography.X509Certificates.X509CertificateLoader]::LoadCertificateFromFile($public.FullName)
+    try {
+        $empreinte = (Get-FileHash -LiteralPath $public.FullName).Hash
+        $usage = $cert.Extensions['2.5.29.15']
+        $usages = @($cert.Extensions['2.5.29.37'].EnhancedKeyUsages | ForEach-Object Value)
+        if ($cert.HasPrivateKey -or $cert.GetCertHashString('SHA256') -ne $empreinte -or
+            $EditeursEcran -notcontains $empreinte -or $cert.Subject -ne $cert.Issuer -or
+            $cert.Extensions['2.5.29.19'].CertificateAuthority -or $usage.KeyUsages -ne 'DigitalSignature' -or
+            $usages.Count -ne 1 -or $usages[0] -ne '1.3.6.1.5.5.7.3.3' -or
+            $cert.NotBefore -gt (Get-Date) -or $cert.NotAfter -le (Get-Date)) {
+            throw 'Certificat public alpha de signature de code dédié au pilote requis.'
+        }
+        foreach ($nom in 'AccioVDD.dll', 'AccioVDD.cat') {
+            $signataire = (Get-AuthenticodeSignature -LiteralPath (Join-Path $Pilote $nom)).SignerCertificate
+            if (!$signataire -or $signataire.GetCertHashString('SHA256') -ne $empreinte) {
+                throw "Le signataire de $nom diffère du certificat alpha."
+            }
+        }
+        $fichiers.Add('pilotes/ecran/AccioVDD.cer', $public.FullName)
+    } finally { $cert.Dispose() }
+}
 if ($liste.Length -gt 1MB) { throw 'Inventaire du moteur trop grand.' }
 $relatifs = Get-Content -LiteralPath $liste.FullName -Raw | ConvertFrom-Json -NoEnumerate
 if ($relatifs -isnot [array] -or $relatifs.Count -gt 1024 -or $relatifs -notcontains 'accio-pc-moteur.exe') {

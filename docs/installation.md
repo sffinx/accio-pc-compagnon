@@ -226,9 +226,10 @@ il vérifie l'empreinte officielle du paquet et Authenticode, puis emploie les a
 sans redémarrage. Le retrait MSI utilise l'identifiant réellement relevé après la pose ; aucun
 identifiant produit fixe. Une autre version ou un état ambigu est conservé avec une erreur.
 
-Ces adaptateurs compilent et leurs contrôles de noms ainsi que la détection réelle du produit
-de manette sont testés. Aucune pose ou suppression réelle de pilote n'a été faite dans cette
-mission : le catalogue d'écran disponible est refusé par WinVerifyTrust (`0x800b0109`, racine
-non approuvée) et le bus de manette présent appartient à une autre installation. Aucun certificat
-n'est ajouté pour contourner ce refus. Il reste à essayer un paquet signé accepté par Windows,
-avec les traces du magasin de pilotes, du registre et les états de redémarrage.
+### Alpha privée
+
+L’assembleur `outils/assembler-installateur-alpha.ps1` produit un EXE autonome à partir du paquet authentifié. Le manifeste Ed25519 couvre aussi le DER public du pilote, fourni à `outils/preparer-paquet.ps1 -CertificatAlpha`. Les clés privées restent hors du paquet.
+
+L’installateur affiche l’empreinte SHA-256 du certificat et la portée de son approbation sur le PC. Le bouton Installer exige que le testeur coche la case. La transaction vérifie le consentement, le fichier signé et la liste des éditeurs avant d’ajouter le même DER aux magasins machine Root et TrustedPublisher. Elle vérifie ensuite le catalogue avec Windows. Les reçus distinguent les entrées préexistantes des ajouts de cette installation. Le désinstalleur conserve par défaut les données utilisateur.
+
+Le test de distribution se déroule dans une VM Windows 11 vierge. Il couvre séparément l’exécution du programme, la confiance du catalogue, le chargement du pilote, le cycle d’affichage et le retrait. Le journal de mission conserve la version, les protections et les résultats effectivement observés.

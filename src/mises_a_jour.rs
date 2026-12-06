@@ -611,7 +611,7 @@ pub(crate) mod tests {
         .expect("paquet d'essai signé");
         let mut progression = Vec::new();
         let resultat =
-            socle::installer_verifie(&source, &paquet, &lieux, &mut |p| progression.push(p));
+            socle::installer_verifie(&source, &paquet, &lieux, None, &mut |p| progression.push(p));
         std::fs::remove_dir_all(&source).expect("retrait du paquet de test");
         let erreur = resultat.expect_err("catalogue synthétique refusé");
         println!("{erreur}");
@@ -662,7 +662,7 @@ pub(crate) mod tests {
             .expect_err("cet essai exige un catalogue de développement refusé");
         assert!(refus.contains("0x800b0109"), "{refus}");
         let mut evenements = Vec::new();
-        let erreur = socle::installer_verifie(&source, &paquet, &lieux, &mut |p| {
+        let erreur = socle::installer_verifie(&source, &paquet, &lieux, None, &mut |p| {
             println!("{} : {}", p.etape, p.etat);
             evenements.push(p);
         })

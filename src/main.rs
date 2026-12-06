@@ -92,6 +92,9 @@ fn main() -> ExitCode {
             [action, dossier] if action == "installer" => {
                 accio_pc::installation_windows::socle::installer(Path::new(dossier), &mut progression_installation)
             }
+            [action, dossier, option, empreinte] if action == "installer" && option == "--approuver-certificat-ecran" => {
+                accio_pc::installation_windows::socle::installer_avec_consentement(Path::new(dossier), Some(empreinte), &mut progression_installation)
+            }
             [action] if action == "retirer" => {
                 accio_pc::installation_windows::socle::retirer(false, &mut progression_installation)
             }

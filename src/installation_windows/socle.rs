@@ -32,6 +32,8 @@ struct Etat {
     version_creee: bool,
     espace_cree: bool,
     retrait_version: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    certificat_alpha: Option<String>,
     #[serde(default)]
     cache_cree: bool,
     #[serde(default)]
@@ -60,6 +62,7 @@ impl Etat {
             version_creee: false,
             espace_cree: false,
             retrait_version: false,
+            certificat_alpha: None,
             cache_cree: false,
             transition: None,
             refusee: 0,
@@ -312,15 +315,29 @@ fn appliquer(
         && !etat.espace_cree
         && !etat.composants.iter().any(|r| r.composant == nom_donnees)
         && donnees.present()?;
-    let mut plan: [&mut dyn Composant; 7] = [
-        &mut donnees,
-        &mut ecran,
-        &mut manette,
-        &mut feu,
-        &mut profil,
-        &mut service,
-        &mut tache,
-    ];
+    let mut plan: Vec<&mut dyn Composant> = vec![&mut donnees];
+    let (der, mut racine, mut editeur);
+    if let Some(empreinte) = &etat.certificat_alpha {
+        use super::certificat_alpha::{CHEMIN, Certificat, verifier_consentement};
+        verifier_consentement(paquet.manifeste(), empreinte)?;
+        der = lire_borne(&version.join(CHEMIN), 16384)?;
+        racine = Certificat {
+            der: &der,
+            racine: true,
+        };
+        editeur = Certificat {
+            der: &der,
+            racine: false,
+        };
+        plan.push(&mut racine);
+        plan.push(&mut editeur);
+    }
+    plan.push(&mut ecran);
+    plan.push(&mut manette);
+    plan.push(&mut feu);
+    plan.push(&mut profil);
+    plan.push(&mut service);
+    plan.push(&mut tache);
     let mut recus = etat.composants.clone();
     let mut garder = |recus: &[Recu]| {
         etat.composants = recus.to_vec();
@@ -439,6 +456,14 @@ fn finir(
 }
 
 pub fn installer(source: &Path, suivre: &mut dyn FnMut(Progression)) -> Result<(), String> {
+    installer_avec_consentement(source, None, suivre)
+}
+
+pub fn installer_avec_consentement(
+    source: &Path,
+    empreinte: Option<&str>,
+    suivre: &mut dyn FnMut(Progression),
+) -> Result<(), String> {
     let paquet = PaquetVerifie::ouvrir(
         source,
         0,
@@ -449,6 +474,7 @@ pub fn installer(source: &Path, suivre: &mut dyn FnMut(Progression)) -> Result<(
         source,
         &paquet,
         &dossiers::Emplacements::systeme(false)?,
+        empreinte,
         suivre,
     )
 }
@@ -457,8 +483,12 @@ pub(crate) fn installer_verifie(
     source: &Path,
     paquet: &PaquetVerifie,
     lieux: &dossiers::Emplacements,
+    consentement: Option<&str>,
     suivre: &mut dyn FnMut(Progression),
 ) -> Result<(), String> {
+    if let Some(empreinte) = consentement {
+        super::certificat_alpha::verifier_consentement(paquet.manifeste(), empreinte)?;
+    }
     let _verrou = verrou(lieux)?;
     let versions = lieux.programmes.join("Versions");
     let inventaire = versions.join("installation.json");
@@ -477,6 +507,7 @@ pub(crate) fn installer_verifie(
             versions_creees,
             !existe(&lieux.donnees)?,
         );
+        etat.certificat_alpha = consentement.map(str::to_ascii_lowercase);
         etat.version_creee = !existe(&versions.join(sequence.to_string()))?;
         etat.espace_cree = !existe(&lieux.donnees.join("Socle"))?;
         etat.garder(&inventaire)?;
@@ -486,6 +517,14 @@ pub(crate) fn installer_verifie(
     };
     if etat.sequence != sequence || etat.retrait_version || etat.transition.is_some() {
         return Err("Une autre version est installée ou son retrait est en cours.".into());
+    }
+    if let Some(empreinte) = consentement
+        && !etat
+            .certificat_alpha
+            .as_ref()
+            .is_some_and(|c| c.eq_ignore_ascii_case(empreinte))
+    {
+        return Err("Le consentement ne correspond pas à cette installation.".into());
     }
     let resultat = paquet
         .preparer_version(source, &versions)

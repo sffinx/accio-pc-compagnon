@@ -1,5 +1,6 @@
 //! Adaptateurs Windows du moteur d'installation, sans interface ni API de magasin.
 pub mod appli;
+mod certificat_alpha;
 pub mod dossiers;
 pub mod essai;
 pub mod fichiers;
