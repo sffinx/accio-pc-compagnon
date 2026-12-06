@@ -161,6 +161,9 @@ pub fn detecter() -> Result<Materiel, String> {
     Err("prévu pour Windows seulement".into())
 }
 
+#[cfg(windows)]
+pub use windows_impl::version_windows;
+
 /// Appels au système (DXGI, GDI, ntdll) : `unsafe` limité aux appels eux-mêmes
 #[cfg(windows)]
 mod windows_impl {
@@ -287,7 +290,7 @@ mod windows_impl {
     }
 
     /// La vraie version : `GetVersionEx` ment aux programmes sans manifeste de compatibilité
-    fn version_windows() -> Result<VersionWindows, String> {
+    pub fn version_windows() -> Result<VersionWindows, String> {
         let mut v = OSVERSIONINFOW {
             dwOSVersionInfoSize: size_of::<OSVERSIONINFOW>() as u32,
             ..Default::default()

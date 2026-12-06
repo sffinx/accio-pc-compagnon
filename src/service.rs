@@ -95,6 +95,7 @@ struct Reglages {
     journal: PathBuf,
     reseau: Option<ReseauService>,
     canal: CanalService,
+    coordination_diffusion: bool,
 }
 
 static REGLAGES: OnceLock<Reglages> = OnceLock::new();
@@ -127,6 +128,7 @@ pub fn executer(
     journal: &Path,
     reseau: Option<ReseauService>,
     canal: CanalService,
+    coordination_diffusion: bool,
 ) -> Result<(), String> {
     REGLAGES
         .set(Reglages {
@@ -135,6 +137,7 @@ pub fn executer(
             journal: journal.into(),
             reseau,
             canal,
+            coordination_diffusion,
         })
         .map_err(|_| "service déjà lancé")?;
     service_dispatcher::start(nom, entree_service)
@@ -955,8 +958,13 @@ fn creer_processus(
     let chemin = r.moteur.join(crate::config_moteur::EXECUTABLE);
     let exe = large(&chemin.to_string_lossy());
     let dossier = large(&r.moteur.to_string_lossy());
+    let coordination = if r.coordination_diffusion {
+        " --coordination-diffusion-v1"
+    } else {
+        ""
+    };
     let mut ligne = large(&format!(
-        "\"{}\" \"{}\"",
+        "\"{}\" \"{}\"{coordination}",
         chemin.display(),
         config.display()
     ));
@@ -1060,12 +1068,43 @@ pub fn installer(
     reseau: Option<&ReseauService>,
     canal: &CanalService,
 ) -> Result<(), String> {
-    let gestionnaire = ServiceManager::local_computer(
-        None::<&str>,
-        ServiceManagerAccess::CONNECT | ServiceManagerAccess::CREATE_SERVICE,
-    )
-    .map_err(|e| format!("gestionnaire de services (droits d'administrateur ?) : {e}"))?;
     let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+    let info = configuration_installation(&InstallationService {
+        nom,
+        affichage,
+        executable: &exe,
+        moteur,
+        journal,
+        reseau,
+        canal,
+        automatique: false,
+    });
+    creer(&info)
+}
+
+/// Paramètres explicites : le service installé utilise la copie protégée du socle.
+pub struct InstallationService<'a> {
+    pub nom: &'a str,
+    pub affichage: &'a str,
+    pub executable: &'a Path,
+    pub moteur: &'a Path,
+    pub journal: &'a Path,
+    pub reseau: Option<&'a ReseauService>,
+    pub canal: &'a CanalService,
+    pub automatique: bool,
+}
+
+pub fn configuration_installation(p: &InstallationService<'_>) -> ServiceInfo {
+    let InstallationService {
+        nom,
+        affichage,
+        executable,
+        moteur,
+        journal,
+        reseau,
+        canal,
+        automatique,
+    } = p;
     let mut arguments: Vec<OsString> = vec![
         "service".into(),
         "--nom".into(),
@@ -1087,56 +1126,103 @@ pub fn installer(
     if canal.essai {
         arguments.push("--essai".into());
     }
-    let info = ServiceInfo {
+    ServiceInfo {
         name: nom.into(),
         display_name: affichage.into(),
         service_type: ServiceType::OWN_PROCESS,
-        start_type: ServiceStartType::OnDemand,
+        start_type: if *automatique {
+            ServiceStartType::AutoStart
+        } else {
+            ServiceStartType::OnDemand
+        },
         error_control: ServiceErrorControl::Normal,
-        executable_path: exe,
+        executable_path: executable.to_path_buf(),
         launch_arguments: arguments,
         dependencies: vec![],
-        account_name: None, // compte système
+        account_name: None,
         account_password: None,
-    };
+    }
+}
+
+pub fn creer(info: &ServiceInfo) -> Result<(), String> {
+    let gestionnaire = ServiceManager::local_computer(
+        None::<&str>,
+        ServiceManagerAccess::CONNECT | ServiceManagerAccess::CREATE_SERVICE,
+    )
+    .map_err(|e| format!("gestionnaire de services (droits d'administrateur ?) : {e}"))?;
     let service = gestionnaire
-        .create_service(&info, ServiceAccess::START | ServiceAccess::QUERY_STATUS)
-        .map_err(|e| format!("création du service : {e}"))?;
+        .create_service(info, ServiceAccess::START | ServiceAccess::QUERY_STATUS)
+        .map_err(|e| erreur_systeme("Création du service", e))?;
     service
         .start::<&OsStr>(&[])
-        .map_err(|e| format!("démarrage du service : {e}"))
+        .map_err(|e| erreur_systeme("Démarrage du service", e))?;
+    attendre_etat(&service, ServiceState::Running, Duration::from_secs(30))
+}
+
+pub fn erreur_systeme(contexte: &str, e: windows_service::Error) -> String {
+    match e {
+        windows_service::Error::Winapi(cause) => format!("{contexte} : {cause}"),
+        autre => format!("{contexte} : {autre}"),
+    }
+}
+
+pub fn absent(e: &windows_service::Error) -> bool {
+    matches!(e, windows_service::Error::Winapi(cause) if cause.raw_os_error() == Some(1060))
+}
+
+pub fn attendre_etat(
+    service: &windows_service::service::Service,
+    cible: ServiceState,
+    delai: Duration,
+) -> Result<(), String> {
+    let debut = Instant::now();
+    loop {
+        let etat = service
+            .query_status()
+            .map_err(|e| erreur_systeme("État du service", e))?;
+        if etat.current_state == cible {
+            return Ok(());
+        }
+        if debut.elapsed() >= delai {
+            return Err("Délai de changement d'état du service dépassé.".into());
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
 }
 
 /// Arrête (en attendant l'arrêt du moteur) puis supprime le service
 pub fn retirer(nom: &str) -> Result<(), String> {
     let gestionnaire = ServiceManager::local_computer(None::<&str>, ServiceManagerAccess::CONNECT)
         .map_err(|e| format!("gestionnaire de services : {e}"))?;
-    let service = gestionnaire
-        .open_service(
-            nom,
-            ServiceAccess::STOP | ServiceAccess::DELETE | ServiceAccess::QUERY_STATUS,
-        )
-        .map_err(|e| format!("service {nom} : {e}"))?;
+    let service = match gestionnaire.open_service(
+        nom,
+        ServiceAccess::STOP | ServiceAccess::DELETE | ServiceAccess::QUERY_STATUS,
+    ) {
+        Ok(service) => service,
+        Err(e) if absent(&e) => return Ok(()),
+        Err(e) => return Err(erreur_systeme("Ouverture du service à retirer", e)),
+    };
     if service
         .query_status()
         .map_err(|e| e.to_string())?
         .current_state
         != ServiceState::Stopped
     {
-        let _ = service.stop();
-        for _ in 0..60 {
-            if service
-                .query_status()
-                .map_err(|e| e.to_string())?
-                .current_state
-                == ServiceState::Stopped
-            {
-                break;
-            }
-            std::thread::sleep(Duration::from_millis(500));
-        }
+        service
+            .stop()
+            .map_err(|e| erreur_systeme("Arrêt du service", e))?;
+        attendre_etat(&service, ServiceState::Stopped, Duration::from_secs(30))?;
     }
     service
         .delete()
-        .map_err(|e| format!("suppression du service : {e}"))
+        .map_err(|e| erreur_systeme("Suppression du service", e))
+}
+
+#[cfg(test)]
+mod tests_installation {
+    #[test]
+    fn retrait_absent_est_idempotent() {
+        super::retirer("AccioPCServiceAbsentTestUnitaire")
+            .expect("le retrait d'un service absent doit réussir");
+    }
 }

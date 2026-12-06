@@ -12,6 +12,21 @@ La conception complète (architecture, association par QR code, synchronisation,
 
 ## État
 
+- Bibliothèque `src/lib.rs` : modules existants réutilisés par la CLI ; `installation` gère les
+  reçus, la progression et l'annulation ; `mises_a_jour` vérifie Ed25519, chemins, versions,
+  tailles et SHA-256. La commande `socle telecharger` prépare un paquet HTTPS dans le cache privé.
+  `processus` borne les commandes Windows sans fenêtre. Contrat et limites :
+  `docs/installation.md`. Une source HTTPS déclarée dans le manifeste signé active la tâche
+  Windows de recherche et de reprise. La validation d'une distribution complète reste en attente.
+  Adaptateurs Windows : dossiers, service SCM et règles précises du pare-feu essayés par
+  `outils/essai-installation-composants.ps1` (installation, moteur prêt, relance, retrait et
+  annulation). Authenticode vérifié sans fenêtre avec liste configurable de certificats
+  d'éditeur, sans modifier la confiance Windows. La bascule et son annulation ont été essayées
+  avec deux versions locales du socle.
+  L’alpha privée propose une approbation explicite du certificat public dédié au pilote dans son EXE.
+  Tester les magasins, les pilotes et les protections uniquement dans la VM dédiée. Préserver les
+  entrées préexistantes. Le contrat figure dans `docs/installation.md` et les observations dans le journal T2.
+
 - `accio-pc materiel [--json]` : cartes graphiques et encodeur attendu, écrans (définition, fréquence, échelle), version de Windows.
   - Les adaptateurs DXGI en double (même modèle PCI, autre LUID, sans écran) sont regroupés : les pilotes d'écran virtuel (IddCx) en créent un par écran virtuel installé.
 - `reseau/` (Go) : mesure du coût CPU du relais UDP par Tailscale intégré (`go test -run TestCoutRelaisUDP -v`), lancée par la compilation GitHub. Résultat dans l'artefact `mesure-reseau`.
@@ -168,6 +183,8 @@ La conception complète (architecture, association par QR code, synchronisation,
   - Il s'annonce sur le réseau local (mDNS) : un iPhone voisin peut le voir. L'arrêter après chaque essai.
   - Premier lancement : le pare-feu de Windows pose une question, « Annuler » suffit (essais en boucle locale).
   - Client d'essai : une copie de Moonlight portable sans identité dans `%LOCALAPPDATA%\AccioPC-dev\moonlight`. Lancer `Moonlight.exe` depuis son dossier (sinon il crée une autre identité) ; en mode `pair`, sa fenêtre reste ouverte, la fermer à la fin.
+
+Le paquet du socle se prépare avec `outils/preparer-paquet.ps1`. Les certificats autorisés pour chaque pilote se configurent dans le manifeste signé. `socle installer` et `socle retirer` utilisent les reçus de la version protégée. Le contrat et les commandes figurent dans `docs/installation.md`.
 
 ## Règles
 

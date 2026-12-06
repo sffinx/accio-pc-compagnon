@@ -1,0 +1,240 @@
+# Installation du socle
+
+Le moteur d'installation est une bibliothèque Rust, utilisée par la ligne de commande.
+Le socle et l'application sont des cibles distinctes ; aucune API de boutique n'intervient.
+La CLI installe les composants Windows. Un paquet qui déclare une source HTTPS signée active la recherche automatique des mises à jour.
+
+## Alpha privée sous Windows 11 x64
+
+Le compagnon et l’installateur sont propriétaires. L’alpha les distribue sans signature Authenticode, avec un budget de signature de 0 € pour les exécutables. Une installation réussie après acceptation manuelle des avertissements Windows satisfait ce critère de T2.
+
+Si SmartScreen le propose, le testeur peut accepter « Exécuter quand même ». Si Smart App Control bloque l’application, le testeur peut choisir de le désactiver manuellement. Cette décision réduit la protection de l’ensemble du PC pendant la désactivation. Les versions de Windows 11 disposant des mises à jour correspondantes permettent de le réactiver sans réinstallation. [Paramètres SmartScreen](https://learn.microsoft.com/en-us/windows/security/operating-system-security/virus-and-threat-protection/microsoft-defender-smartscreen/available-settings) · [FAQ Smart App Control](https://support.microsoft.com/fr-fr/windows/security/threat-malware-protection/smart-app-control-frequently-asked-questions)
+
+L’installation du socle vérifie le manifeste Ed25519 et ses fichiers, puis contrôle le catalogue du pilote AccioVDD avec Windows. Si le pilote requis est refusé, la transaction annule les étapes engagées. L’installation de l’application pour le compte courant reste accessible séparément.
+
+## Application du compte
+
+`accio-pc application installer` installe l'exécutable courant dans le profil du compte
+connecté, avec son reçu SHA-256. Un second passage vérifie la copie. Le retrait se lance avec
+`accio-pc application retirer` depuis une copie extérieure au dossier installé. Il conserve
+les fichiers étrangers ou modifiés et reprend un retrait interrompu. Ces commandes s'exécutent
+sans élévation et sans installer de service ni de pilote.
+
+## Installation du socle sur Windows
+
+`accio-pc socle installer <dossier>` vérifie le paquet et installe sa version protégée.
+Le plan conserve la base des ports et les reçus de chaque étape. Les données du service
+sont dans `ProgramData/Accio PC/Socle`. Le pilote d'écran et le bus de manette sont
+contrôlés avant la création des règles réseau et du service. Une instance étrangère du
+service empêche l'installation. La progression est également disponible via la bibliothèque.
+
+`accio-pc socle retirer` conserve les données. Avec `--donnees`, le compagnon retire
+les données du socle et les réglages de l’écran virtuel créés depuis son installation.
+Les dossiers de réglages préexistants sont conservés. Le retrait agit sur les composants enregistrés et conserve les versions
+préparées indépendamment. Une désinstallation se lance depuis une copie extérieure à la
+version retirée. Le paquet déclare le suivi du profil NVIDIA avec `profil_nvidia`.
+La compilation du moteur actuel produit `installation-moteur.json` avec cette capacité
+activée. Pour un moteur qui ne gère pas ce profil, déclarer `{"profil_nvidia":false}`.
+Le script accepte aussi un chemin explicite via `-ConfigurationMoteur`.
+
+Le compagnon vérifie si le profil existe avant de démarrer le service. Un profil existant
+reste en place. Pour un profil absent, le moteur confirme dans son dossier de configuration
+la création effective par le pilote. Le retrait du socle arrête le service puis supprime
+le profil uniquement sur présentation de ce reçu. Une erreur de retrait conserve le reçu.
+Sur le PC de développement, seul le cas du profil préexistant a été essayé sur le pilote réel.
+
+## Transactions
+
+`installation::Composant` fournit la détection, l'installation et le retrait d'un composant.
+Le plan et l'inventaire sont vérifiés avant une mutation. Un composant déjà présent est conservé
+et ne devient pas la propriété de cette installation. La progression fournit `etape`,
+`pourcentage`, `etat` et, en cas d'échec, `erreur`.
+
+Le reçu est enregistré avant l'action, puis marqué terminé. Une panne annule les étapes créées
+par cet appel en ordre inverse, y compris l'étape partiellement exécutée. Si un retrait échoue,
+ses dépendances et leurs reçus restent en place, avec une erreur explicite. Une installation
+interrompue demande le retrait des composants enregistrés avant reprise. La désinstallation
+suit l'ordre inverse du plan et ne touche qu'aux composants possédés. Le choix de retirer les
+données est transmis séparément aux composants.
+
+## Paquets signés
+
+`mises_a_jour::verifier` vérifie la signature Ed25519 détachée de 64 octets sur les octets exacts
+du manifeste, avant de lire son JSON. Clé publique dans le code ; clé privée hors du dépôt.
+Les tests génèrent une clé distincte pour chaque scénario.
+
+Le manifeste contient `schema` (1), `sequence`, `version` (trois entiers), `plateforme`
+(`x86_64-pc-windows-msvc`), `windows_minimum` et `fichiers`. Chaque fichier porte `chemin`,
+`taille` et `sha256`. Exemple de structure, sans signature ni empreinte valables :
+
+```json
+{"schema":1,"sequence":2,"version":[0,2,0],"plateforme":"x86_64-pc-windows-msvc","windows_minimum":22000,"fichiers":[{"chemin":"accio-pc.exe","taille":3,"sha256":"0000000000000000000000000000000000000000000000000000000000000000"}]}
+```
+
+Limites : manifeste de 1 Mio, 1 024 fichiers, 512 Mio par fichier et 1 Gio au total. Chemins
+relatifs ASCII, 240 caractères au total et 100 par segment ; remontées, noms DOS réservés,
+flux alternatifs, liens et doublons insensibles à la casse refusés. Une séquence déjà traitée
+ou une version inférieure est refusée. Le paquet doit contenir `accio-pc.exe`.
+
+`verifier_fichiers` vérifie la taille exacte et SHA-256 en lecture bornée, sur la copie protégée,
+avant toute exécution. La bascule du service devra aussi vérifier l'absence de diffusion et
+revenir à la version précédente si le nouveau service ne démarre pas.
+
+### Préparation du paquet
+
+Lancer `outils/preparer-paquet.ps1` avec les chemins du compagnon, du pont, du dossier du moteur compilé,
+du dossier du pilote, de l'installateur de manette et d'une destination neuve. Fournir aussi
+`-Version 0.1.0 -Sequence 1` pour une première version. Le script assemble les exécutables, les
+ressources de diffusion, les fichiers de licence et les deux pilotes, puis écrit `manifeste.json`.
+La compilation du moteur fournit `fichiers-moteur.json` avec les chemins relatifs à distribuer.
+Pour un artefact plus ancien, fournir cette liste explicitement avec `-InventaireMoteur`.
+L'assemblage conserve les sous-dossiers et copie uniquement les entrées déclarées.
+`-LicencesMoteur` désigne le dossier de mentions associé à ce moteur. Le point d'entrée de
+distribution est `engine/accio-pc-moteur.exe`. Une migration vers Punktfunk devra aussi adapter
+les arguments, le protocole de session et la capture d'écran, et les éprouver avec le client.
+
+Pour une distribution signée, utiliser les binaires définitifs et le catalogue du pilote signé
+avant de préparer le paquet. Passer `-EditeursEcran` et `-EditeursManette` au script,
+chacun avec une à seize empreintes SHA-256 du certificat signataire autorisé pour ce pilote.
+Les deux listes font partie du manifeste signé. Leur absence convient à un assemblage de
+développement. La vérification d'un paquet installable exige les deux listes. La copie
+des exécutables exige un dossier de version vide.
+Signer ensuite les octets exacts de `manifeste.json` avec la clé de
+publication Ed25519 et déposer la signature brute de 64 octets dans `manifeste.sig`. Toute
+modification ultérieure d'un binaire exige de régénérer le manifeste et sa signature.
+
+`accio-pc verifier-paquet <dossier>` contrôle le manifeste, la compatibilité Windows et le contenu
+du paquet sans installation. La vérification Authenticode du pilote intervient à sa propre étape.
+Le contrôle du manifeste exige le compagnon, le pont, l'exécutable du moteur, l'INF, la DLL et le
+catalogue de l'écran ainsi que le programme d'installation de la manette.
+
+Avec les droits administrateur, `accio-pc socle preparer <dossier>` prépare une version
+sous `Program Files/Accio PC/Versions/<séquence>`. Le répertoire de versions est réservé
+au système et aux administrateurs. Les octets du manifeste et de sa signature vérifiés en mémoire
+accompagnent la copie. Le nom définitif apparaît après vérification de toute la version.
+Une relance contrôle la version existante. Une préparation interrompue peut reprendre si elle
+contient uniquement des entrées prévues. Cette étape laisse la version active en service.
+
+### Coordination de la diffusion
+
+Le manifeste signé peut déclarer `coordination_diffusion`. Le service lance alors le moteur
+avec `--coordination-diffusion-v1`. Une demande de lancement ou de reprise garde un accès
+partagé au fichier `diffusion.lock` du dossier de configuration jusqu'à l'expiration de la
+négociation ou à la libération de la session. La maintenance exige un accès exclusif.
+Une nouvelle demande pendant cette réservation reçoit le statut 503. Le moteur précédent
+et les paquets sans cette déclaration continuent avec leurs arguments d'origine.
+
+### Veille du socle
+
+La tâche `veille.yml` prévoit un audit hebdomadaire et un lancement manuel. Chaque module Go et
+le verrou Rust sont audités indépendamment. Dependabot propose les versions des bibliothèques
+sur des branches soumises à la CI. `outils/veille-amont.ps1` consulte les publications et les avis
+du moteur, du client mobile et du réseau. Le moteur compilé est épinglé par version et commit
+dans `moteur/amont.json`. En présence d'une nouvelle version, la tâche prépare une branche et
+demande sa compilation. Toute fusion demande une décision distincte.
+
+## Commandes système
+
+`processus::executer` transmet les arguments séparément, sans interpréteur de commandes,
+lance sans fenêtre et limite chacune des deux sorties à 256 Kio. Le délai est obligatoire.
+Un objet tâche Windows arrête aussi les descendants au dépassement du délai. Les sorties
+restent des octets : leur encodage dépend du programme appelé et n'est pas deviné.
+
+## Adaptateurs Windows
+
+`installation_windows` réutilise les modules du service, des droits et du pare-feu. Les chemins
+système viennent de Windows, pas des variables d'environnement du lanceur. La configuration
+SCM précise le binaire installé et le démarrage automatique ; sa relecture vérifie les arguments,
+le compte système et le type de démarrage avant un retrait. Un service absent est déjà retiré ;
+un service qui ne s'arrête pas en 30 secondes n'est pas supprimé.
+
+Les règles persistantes ont des noms propres au socle ou à l'essai. Leur programme, protocole,
+ports, adresses, profils, direction, état et interfaces doivent correspondre avant retrait.
+Une règle modifiée ou remplacée produit une erreur. La règle du collage suit séparément la durée
+de son écoute. Aucun retrait global du groupe n'intervient dans ces adaptateurs.
+
+`fichiers::copier` ne copie que les chemins déclarés, sans écrasement, avec contrôle du contenu
+après copie. L'appelant doit avoir protégé la destination. Le retrait d'un arbre valide d'abord
+sa racine et toutes ses entrées ; aucun lien ni chemin remontant n'est accepté.
+
+`signature::verifier` lance un auxiliaire limité à 60 secondes : WinVerifyTrust vérifie la
+signature et les révocations sans fenêtre, puis SHA-256 du certificat signataire doit appartenir
+à la liste configurée. Aucun certificat ni éditeur n'est ajouté aux magasins de Windows.
+La commande auxiliaire est `verifier-signature <fichier> <empreinte SHA-256 du certificat>…`.
+
+Essai élevé : `outils/essai-installation-composants.ps1 -Executable <accio-pc.exe> -Moteur <engine>
+-Rapport <rapport.txt>`. Il refuse un service ou pilote Accio déjà présent, n'installe aucun pilote
+et ne connecte aucun compte. Il vérifie service, moteur prêt, règles, données, relance idempotente,
+retrait puis annulation d'une panne synthétique. Le script contrôle indépendamment les traces.
+Les dossiers retirés figurent dans son rapport. La validation des pilotes, du profil graphique,
+du paquet complet et de la mise à jour automatique reste à terminer.
+
+L’adaptateur SCM réserve la diffusion avant de changer de version. Il vérifie la configuration
+du service et les règles existantes, change les chemins des programmes autorisés, puis essaie le
+démarrage. Si Windows refuse ce démarrage, il rétablit les règles et le service précédents.
+L’essai isolé exige que le moteur précédent réponde à nouveau après cette panne.
+
+La commande `accio-pc socle activer` applique le paquet reçu dans le cache privé. Elle garde
+les pilotes en place lorsque leurs fichiers et certificats correspondent à ceux de la version active.
+Une diffusion en cours reporte la bascule. Le reçu permet de rétablir la dernière version validée
+si l’activation a été interrompue. Le moteur écrit son état à côté du fichier de configuration
+de l’instance pour que le dossier du programme reste vérifiable après le démarrage.
+
+## Recherche automatique
+
+À la préparation d’un paquet, `-SourceMiseAJour` désigne le répertoire HTTPS qui contient le manifeste,
+sa signature et ses fichiers. La signature Ed25519 couvre aussi cette adresse. Pour un paquet de
+développement local, le paramètre est facultatif.
+
+L’installation avec source enregistre la tâche « Accio PC - mise à jour » dans le Planificateur
+Windows. Elle lance `accio-pc socle synchroniser` avec le compte système, une minute après
+le démarrage et toutes les quinze minutes. Un flux actif reporte la vérification. La tâche reprend
+une bascule interrompue avant de contacter le serveur. Lorsque le manifeste correspond à la version
+installée, seuls le manifeste et sa signature sont téléchargés. La tâche suit l’exécutable de la
+version validée, y compris au retour à la version précédente. La désinstallation la retire.
+
+Le déclenchement et le compte de service utilisent les API du Planificateur de tâches.
+[Enregistrement des tâches Windows](https://learn.microsoft.com/en-us/windows/win32/taskschd/taskfolder-registertask).
+[Intervalle de répétition](https://learn.microsoft.com/en-us/windows/win32/taskschd/repetitionpattern).
+
+## Télécharger une version
+
+Sur un socle installé, `accio-pc socle telecharger <adresse-https>` lit `manifeste.json` et
+`manifeste.sig` à cette adresse. Le client HTTPS de Windows exige une réponse 200 et applique les
+limites signées. Le socle vérifie la signature, la séquence et la version avant de demander les
+fichiers. Il vérifie leurs tailles et empreintes avant de renommer le dossier de préparation.
+La commande renvoie le chemin du paquet dans le cache privé. Un second appel vérifie la copie
+existante. Le cache conserve aussi le dernier manifeste authentifié avant le transfert des fichiers.
+Une reprise accepte le même manifeste ou une séquence supérieure avec une version au moins égale.
+Une autre signature valide pour un contenu différent de même séquence est refusée.
+Après une coupure, les fichiers déjà complets sont relus et vérifiés avant réutilisation.
+Le transfert recommence au début du premier fichier incomplet. Une entrée étrangère bloque
+la reprise et reste sur place. Le reçu d'installation permet de retirer ce cache à la désinstallation.
+Cette étape peut se dérouler pendant la diffusion. L'activation est une opération distincte.
+
+## Pilotes, validation en attente
+
+L'adaptateur d'écran vérifie le catalogue avec Windows et la liste d'éditeurs configurée avant
+`pnputil /add-driver`. Son reçu distingue un paquet déjà présent du paquet ajouté par nous.
+Le nom publié est retrouvé par le contenu exact de l'INF, sans analyser les sorties localisées.
+Le périphérique est créé désactivé (`CONFIGFLAG_DISABLED`, `DI_INSTALLDISABLED`). Un écran
+actif sans demande annule l’installation. À la première demande d’affichage, le compagnon
+appelle `DiInstallDevice` sur cette instance avec le pilote déjà installé. Une propriété PnP
+privée mémorise cette étape jusqu’à sa réussite. Les activations suivantes utilisent directement
+Configuration Manager. Le masquage désactive le périphérique de façon persistante.
+Le retrait vérifie le paquet de chaque périphérique,
+puis utilise `pnputil /delete-driver` uniquement pour un paquet ajouté par nous, sans forcer.
+Les demandes de redémarrage restent des erreurs explicites, aucun redémarrage n'est déclenché.
+
+L'adaptateur de manette conserve une installation 1.22 déjà présente. Pour une nouvelle pose,
+il vérifie l'empreinte officielle du paquet et Authenticode, puis emploie les arguments silencieux
+sans redémarrage. Le retrait MSI utilise l'identifiant réellement relevé après la pose ; aucun
+identifiant produit fixe. Une autre version ou un état ambigu est conservé avec une erreur.
+
+### Alpha privée
+
+L’assembleur `outils/assembler-installateur-alpha.ps1` produit un EXE autonome à partir du paquet authentifié. Le manifeste Ed25519 couvre aussi le DER public du pilote, fourni à `outils/preparer-paquet.ps1 -CertificatAlpha`. Les clés privées restent hors du paquet.
+
+L’installateur affiche l’empreinte SHA-256 du certificat et la portée de son approbation sur le PC. Le bouton Installer exige que le testeur coche la case. La transaction vérifie le consentement, le fichier signé et la liste des éditeurs avant d’ajouter le même DER aux magasins machine Root et TrustedPublisher. Elle vérifie ensuite le catalogue avec Windows. Les reçus distinguent les entrées préexistantes des ajouts de cette installation. Le désinstalleur conserve par défaut les données utilisateur.
+
+Le test de distribution se déroule dans une VM Windows 11 vierge. Il couvre séparément l’exécution du programme, la confiance du catalogue, le chargement du pilote, le cycle d’affichage et le retrait. Le journal de mission conserve la version, les protections et les résultats effectivement observés.

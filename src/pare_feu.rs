@@ -123,11 +123,160 @@ pub fn regles(p: &Programmes) -> Result<Vec<Regle>, String> {
     ])
 }
 
+/// Règles persistantes d'une installation précise. Le collage gère sa règle pendant l'écoute.
+pub fn regles_installation(p: &Programmes, essai: bool) -> Result<Vec<Regle>, String> {
+    let prefixe = if essai {
+        "Accio PC - installation essai"
+    } else {
+        "Accio PC - socle"
+    };
+    let mut liste = regles(p)?;
+    liste.retain(|r| r.programme != p.compagnon);
+    for (i, regle) in liste.iter_mut().enumerate() {
+        regle.nom = format!("{prefixe} - {}", i + 1);
+    }
+    Ok(liste)
+}
+
+fn correspond_precisement(regle: &INetFwRule, cible: &Regle) -> Result<bool, String> {
+    // SÛRETÉ : interfaces COM valides, uniquement lectures des propriétés de la règle.
+    (|| unsafe {
+        Ok(String::from_utf16_lossy(&regle.Name()?) == cible.nom
+            && String::from_utf16_lossy(&regle.Grouping()?) == GROUPE
+            && meme_chemin(
+                &String::from_utf16_lossy(&regle.ApplicationName()?),
+                &cible.programme,
+            )
+            && regle.Protocol()?
+                == match cible.protocole {
+                    Protocole::Tcp => 6,
+                    Protocole::Udp => 17,
+                }
+            && String::from_utf16_lossy(&regle.LocalPorts()?)
+                == cible.ports.as_deref().unwrap_or("*")
+            && String::from_utf16_lossy(&regle.RemotePorts()?) == "*"
+            && String::from_utf16_lossy(&regle.RemoteAddresses()?)
+                == if cible.local { "LocalSubnet" } else { "*" }
+            && String::from_utf16_lossy(&regle.LocalAddresses()?) == "*"
+            && String::from_utf16_lossy(&regle.InterfaceTypes()?)
+                == if cible.local { "Lan,Wireless" } else { "All" }
+            && regle.Direction()? == NET_FW_RULE_DIR_IN
+            && regle.Action()? == NET_FW_ACTION_ALLOW
+            && regle.Profiles()? == NET_FW_PROFILE2_ALL.0
+            && regle.Enabled()?.as_bool())
+    })()
+    .map_err(|e: windows::core::Error| format!("Lecture précise du pare-feu : {e}"))
+}
+
+fn trouver_precises(r: &INetFwRules, cibles: &[Regle]) -> Result<Vec<INetFwRule>, String> {
+    let mut trouvees = Vec::new();
+    let mut noms = std::collections::BTreeSet::new();
+    for regle in toutes(r)? {
+        // SÛRETÉ : interface COM valide.
+        let nom = String::from_utf16_lossy(
+            &unsafe { regle.Name() }.map_err(|e| format!("Nom de règle : {e}"))?,
+        );
+        if let Some(cible) = cibles.iter().find(|c| c.nom == nom) {
+            if !noms.insert(nom) || !correspond_precisement(&regle, cible)? {
+                return Err("Une règle de l'installation a été remplacée ou modifiée : retrait automatique refusé.".into());
+            }
+            trouvees.push(regle);
+        }
+    }
+    Ok(trouvees)
+}
+
+pub fn presentes_precises(cibles: &[Regle]) -> Result<bool, String> {
+    let _com = Com::initialiser()?;
+    // SÛRETÉ : COM initialisé et politique valide.
+    let r = unsafe { politique()?.Rules() }.map_err(|e| format!("Règles : {e}"))?;
+    let nombre = trouver_precises(&r, cibles)?.len();
+    if nombre == 0 {
+        Ok(false)
+    } else if nombre == cibles.len() {
+        Ok(true)
+    } else {
+        Err("Règles de l'installation incomplètes : reprendre son retrait.".into())
+    }
+}
+
+/// Réoriente uniquement les chemins. Une interruption peut laisser un mélange des deux versions.
+pub(crate) fn basculer_programmes(anciennes: &[Regle], cibles: &[Regle]) -> Result<(), String> {
+    if anciennes.len() != cibles.len()
+        || cibles.is_empty()
+        || anciennes.iter().zip(cibles).any(|(a, b)| {
+            a.nom != b.nom || a.protocole != b.protocole || a.ports != b.ports || a.local != b.local
+        })
+    {
+        return Err("Politiques de pare-feu incompatibles pour la bascule.".into());
+    }
+    let _com = Com::initialiser()?;
+    // SÛRETÉ : COM initialisé sur ce fil.
+    let regles =
+        unsafe { politique()?.Rules() }.map_err(|e| format!("Règles de la bascule : {e}"))?;
+    let mut vus = std::collections::BTreeSet::new();
+    let mut changements = Vec::new();
+    for regle in toutes(&regles)? {
+        // SÛRETÉ : interface valide pendant cette énumération.
+        let nom = String::from_utf16_lossy(
+            &unsafe { regle.Name() }.map_err(|e| format!("Nom de règle : {e}"))?,
+        );
+        if let Some(i) = cibles.iter().position(|c| c.nom == nom) {
+            if !vus.insert(i) {
+                return Err("Nom de règle en double pendant la bascule.".into());
+            }
+            if !correspond_precisement(&regle, &cibles[i])? {
+                if !correspond_precisement(&regle, &anciennes[i])? {
+                    return Err("Règle de pare-feu modifiée en dehors du socle.".into());
+                }
+                changements.push((regle, &cibles[i]));
+            }
+        }
+    }
+    if vus.len() != cibles.len() {
+        return Err("Règle de pare-feu de la bascule absente.".into());
+    }
+    for (regle, cible) in changements {
+        // SÛRETÉ : interface de la règle contrôlée et chaîne possédée pendant l'appel.
+        unsafe {
+            regle.SetApplicationName(&BSTR::from(cible.programme.to_string_lossy().as_ref()))
+        }
+        .map_err(|e| format!("Changement du programme autorisé : {e}"))?;
+    }
+    if !presentes_precises(cibles)? {
+        return Err("Vérification des règles après bascule impossible.".into());
+    }
+    Ok(())
+}
+
+pub fn installer_precises(cibles: &[Regle]) -> Result<(), String> {
+    if presentes_precises(cibles)? {
+        return Ok(());
+    }
+    let _com = Com::initialiser()?;
+    // SÛRETÉ : COM initialisé et politique valide.
+    let r = unsafe { politique()?.Rules() }.map_err(|e| format!("Règles : {e}"))?;
+    for cible in cibles {
+        poser(&r, cible)?;
+    }
+    Ok(())
+}
+
+pub fn retirer_precises(cibles: &[Regle]) -> Result<(), String> {
+    let _com = Com::initialiser()?;
+    // SÛRETÉ : COM initialisé et politique valide.
+    let r = unsafe { politique()?.Rules() }.map_err(|e| format!("Règles : {e}"))?;
+    for regle in trouver_precises(&r, cibles)? {
+        retirer_regle(&r, &regle)?;
+    }
+    Ok(())
+}
+
 /// COM initialisé pour le fil courant le temps d'une opération
-struct Com(bool);
+pub(crate) struct Com(bool);
 
 impl Com {
-    fn initialiser() -> Result<Com, String> {
+    pub(crate) fn initialiser() -> Result<Com, String> {
         // SAFETY: initialisation de COM pour ce fil, défaite par Drop si elle a eu lieu.
         let r = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
         if r.is_ok() {

@@ -34,9 +34,14 @@ $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
 $depot = Split-Path $PSScriptRoot -Parent
 
-$version = '2026.914.233613'
-$depotSource = 'https://github.com/LizardByte/Sunshine.git'
-$commit = '63d35f702ee9e362e43263742981836ec0710384'
+$amont = Get-Content -Raw -LiteralPath (Join-Path $depot 'moteur/amont.json') | ConvertFrom-Json
+$version = $amont.version
+$commit = $amont.commit
+if ($amont.depot -notmatch '^[A-Za-z0-9_-]+/[A-Za-z0-9_.-]+$' -or
+    $version -notmatch '^[0-9]+\.[0-9]+\.[0-9]+$' -or $commit -cnotmatch '^[0-9a-f]{40}$') {
+    throw 'Référence du moteur amont invalide.'
+}
+$depotSource = "https://github.com/$($amont.depot).git"
 $icone = Join-Path $depot 'ressources\accio-pc.ico'
 $correctifs = @(Get-ChildItem (Join-Path $depot 'moteur\correctifs') -Filter '*.patch' | Sort-Object Name)
 $ressources = [ordered]@{
@@ -159,6 +164,13 @@ New-Item -ItemType Directory -Force (Split-Path $Sortie -Parent) | Out-Null
 Move-Item $engine $Sortie
 
 $fichiers = @(Get-ChildItem $Sortie -Recurse -File)
+$racineSortie = (Get-Item -LiteralPath $Sortie).FullName
+$relatifs = @($fichiers | ForEach-Object {
+    [IO.Path]::GetRelativePath($racineSortie, $_.FullName).Replace('\', '/')
+} | Sort-Object -CaseSensitive -Culture en-US)
+ConvertTo-Json -InputObject $relatifs -Compress |
+    Set-Content -LiteralPath (Join-Path $Sortie 'fichiers-moteur.json') -Encoding utf8 -NoNewline
+'{"profil_nvidia":true,"coordination_diffusion":true}' | Set-Content -LiteralPath (Join-Path $Sortie 'installation-moteur.json') -Encoding utf8 -NoNewline
 $empreinte = (Get-FileHash (Join-Path $Sortie 'accio-pc-moteur.exe') -Algorithm SHA256).Hash
 $rapport = @(
     "Moteur Accio PC : Sunshine v$version (commit $commit), noms remplacés"

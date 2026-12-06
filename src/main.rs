@@ -36,37 +36,22 @@
 //!
 //! Le reste suit les étapes du document de conception (voir `AGENTS.md`).
 
-mod association;
+use accio_pc::{
+    association, collage, config_moteur, ecran_session, materiel, moteur, ports, reseau,
+};
 #[cfg(windows)]
-mod canal;
-mod code_manuel;
-#[cfg(windows)]
-mod coeur;
-mod collage;
-mod config_moteur;
-mod diagnostic;
-#[cfg(windows)]
-mod dossiers;
-mod ecran_session;
-#[cfg(windows)]
-mod ecran_virtuel;
-mod identite;
-mod materiel;
-mod moteur;
-#[cfg(windows)]
-mod pare_feu;
-mod ports;
-#[cfg(windows)]
-mod presse_papiers;
-mod reseau;
-#[cfg(windows)]
-mod service;
-
+use accio_pc::{canal, dossiers, ecran_virtuel, pare_feu, presse_papiers, service};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::time::{Duration, Instant};
 
 const USAGE: &str = "Usage : accio-pc materiel [--json]
+       accio-pc verifier-paquet <dossier>
+       accio-pc socle preparer|installer <dossier>
+       accio-pc socle telecharger <adresse-https>
+       accio-pc socle activer
+       accio-pc socle retirer [--donnees]
+       accio-pc application installer|retirer
        accio-pc essai-association [--retirer-ensuite]
        accio-pc essai-service installer|retirer
        accio-pc essai-reseau [--base <port>]
@@ -84,6 +69,77 @@ fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     match args.first().map(String::as_str) {
         Some("materiel") => afficher_materiel(args.iter().any(|a| a == "--json")),
+        #[cfg(windows)]
+        Some("socle") => resultat(match &args[1..] {
+            [action, dossier] if action == "preparer" => {
+                accio_pc::mises_a_jour::PaquetVerifie::preparer_socle(Path::new(dossier)).map(
+                    |dossier| {
+                        println!("Version préparée : {}", dossier.display());
+                    },
+                )
+            }
+            [action] if action == "synchroniser" || action == "synchroniser-essai" => {
+                accio_pc::installation_windows::socle::actualisation::synchroniser(action == "synchroniser-essai").map(|message| println!("{message}"))
+            }
+            [action] if action == "activer" => {
+                accio_pc::installation_windows::socle::actualisation::activer().map(|message| println!("{message}"))
+            }
+            [action, adresse] if action == "telecharger" => {
+                accio_pc::mises_a_jour::telechargement::preparer(adresse).map(|dossier| {
+                    println!("Version téléchargée et vérifiée : {}", dossier.display());
+                })
+            }
+            [action, dossier] if action == "installer" => {
+                accio_pc::installation_windows::socle::installer(Path::new(dossier), &mut progression_installation)
+            }
+            [action, dossier, option, empreinte] if action == "installer" && option == "--approuver-certificat-ecran" => {
+                accio_pc::installation_windows::socle::installer_avec_consentement(Path::new(dossier), Some(empreinte), &mut progression_installation)
+            }
+            [action] if action == "retirer" => {
+                accio_pc::installation_windows::socle::retirer(false, &mut progression_installation)
+            }
+            [action, choix] if action == "retirer" && choix == "--donnees" => {
+                accio_pc::installation_windows::socle::retirer(true, &mut progression_installation)
+            }
+            _ => Err("Commande attendue : socle preparer|installer <dossier>, telecharger <adresse-https>, activer, synchroniser ou retirer [--donnees].".into()),
+        }),
+        #[cfg(windows)]
+        Some("application") => resultat(match &args[1..] {
+            [action] if action == "installer" || action == "retirer" => {
+                accio_pc::installation_windows::appli::executer(action == "installer")
+            }
+            _ => Err("Commande attendue : application installer ou application retirer.".into()),
+        }),
+        #[cfg(windows)]
+        Some("verifier-paquet") => resultat(match &args[1..] {
+            [dossier] => materiel::version_windows().and_then(|windows| {
+                let m = accio_pc::mises_a_jour::verifier_paquet(
+                    Path::new(dossier),
+                    0,
+                    Default::default(),
+                    windows.build,
+                )?;
+                println!(
+                    "Manifeste et contenu vérifiés : {} fichiers.",
+                    m.fichiers.len()
+                );
+                Ok(())
+            }),
+            _ => Err("Un dossier de paquet est attendu.".into()),
+        }),
+        #[cfg(windows)]
+        Some("verifier-signature") => resultat(match args.get(1) {
+            Some(fichier) => accio_pc::installation_windows::signature::verifier_native(
+                Path::new(fichier),
+                &args[2..],
+            ).map(|()| println!("OK")),
+            None => Err("Fichier et certificats d'éditeur attendus.".into()),
+        }),
+        #[cfg(windows)]
+        Some("essai-installation-composants") => resultat(match args.get(1) {
+            Some(moteur) => accio_pc::installation_windows::essai::executer(Path::new(moteur)),
+            None => Err("Dossier du moteur d'essai attendu.".into()),
+        }),
         Some("essai-association") => {
             match essai_association(args.iter().any(|a| a == "--retirer-ensuite")) {
                 Ok(()) => ExitCode::SUCCESS,
@@ -131,6 +187,7 @@ fn main() -> ExitCode {
                         &journal,
                         reseau,
                         canal,
+                        args.iter().any(|a| a == "--coordination-diffusion-v1"),
                     ))
                 }
                 (_, _, _, _, Err(e)) => resultat(Err(e)),
@@ -189,6 +246,11 @@ fn main() -> ExitCode {
             ExitCode::from(2)
         }
     }
+}
+
+#[cfg(windows)]
+fn progression_installation(p: accio_pc::installation::Progression) {
+    println!("{} : {} ({} %)", p.etape, p.etat, p.pourcentage);
 }
 
 fn resultat(r: Result<(), String>) -> ExitCode {
