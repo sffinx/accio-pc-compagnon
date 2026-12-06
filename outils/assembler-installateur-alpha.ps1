@@ -22,6 +22,19 @@ $zip = Join-Path $temp.FullName 'paquet.zip'
 $parametres = Join-Path $temp.FullName 'Parametres.cs'
 $exe = Join-Path $temp.FullName 'Installateur.exe'
 try {
+    $rsa = [Security.Cryptography.RSA]::Create(3072)
+    $req = [Security.Cryptography.X509Certificates.CertificateRequest]::new(
+        'CN=Sffinx', $rsa, [Security.Cryptography.HashAlgorithmName]::SHA256, [Security.Cryptography.RSASignaturePadding]::Pkcs1)
+    $usages = [Security.Cryptography.OidCollection]::new()
+    $null = $usages.Add([Security.Cryptography.Oid]::new('1.3.6.1.5.5.7.3.3'))
+    $req.CertificateExtensions.Add([Security.Cryptography.X509Certificates.X509EnhancedKeyUsageExtension]::new($usages,$true))
+    $req.CertificateExtensions.Add([Security.Cryptography.X509Certificates.X509BasicConstraintsExtension]::new($false,$false,0,$true))
+    $cert = $req.CreateSelfSigned([DateTimeOffset]::UtcNow.AddMinutes(-5),[DateTimeOffset]::UtcNow.AddYears(2))
+    $cer = Join-Path $temp.FullName 'assemblage.cer'
+    [IO.File]::WriteAllBytes($cer,$cert.RawData)
+    $binaires = @($m.fichiers.chemin | Where-Object { [IO.Path]::GetExtension($_) -in '.exe','.dll','.sys','.msi' } | ForEach-Object { Join-Path $racine $_ })
+    $version = [version]::new($m.version[0],$m.version[1],$m.version[2],0)
+    & (Join-Path $PSScriptRoot 'alpha/construire-politique.ps1') -Binaires $binaires -Certificat $cer -Dossier $temp.FullName -Version $version
     $archive = [IO.Compression.ZipFile]::Open($zip, [IO.Compression.ZipArchiveMode]::Create)
     try {
         foreach ($nom in (@($m.fichiers.chemin) + @('manifeste.json', 'manifeste.sig'))) {
@@ -36,18 +49,34 @@ try {
     $info.UseShellExecute = $false
     $info.CreateNoWindow = $true
     $arguments = @('/nologo', '/target:winexe', '/platform:x64', '/optimize+', '/utf8output', '/codepage:65001',
-        '/reference:System.Windows.Forms.dll', '/reference:System.Drawing.dll', '/reference:System.IO.Compression.dll',
+        '/reference:System.Web.Extensions.dll', '/reference:System.Windows.Forms.dll', '/reference:System.Drawing.dll', '/reference:System.IO.Compression.dll',
         ('/win32manifest:' + (Join-Path $PSScriptRoot 'alpha/installation.manifest')),
         ('/win32icon:' + (Join-Path $PSScriptRoot '../ressources/accio-pc.ico')), ('/out:' + $exe),
-        ('/resource:' + $zip + ',Paquet'), $parametres, (Join-Path $PSScriptRoot 'alpha/Installateur.cs'))
+        ('/resource:' + (Join-Path $temp.FullName 'Accio.cip') + ',Politique'), (Join-Path $PSScriptRoot 'alpha/Politique.cs'), ('/resource:' + $zip + ',Paquet'), $parametres, (Join-Path $PSScriptRoot 'alpha/Installateur.cs'))
     foreach ($argu in $arguments) { $info.ArgumentList.Add($argu) }
     $proc = [Diagnostics.Process]::Start($info)
     try { $proc.WaitForExit(); if ($proc.ExitCode) { throw "Compilation de l’installateur en échec." } }
     finally { $proc.Dispose() }
+    # Le certificat de cet EXE reste extérieur aux magasins de confiance. La clé ne quitte pas la compilation.
+    $pfx = Join-Path $temp.FullName 'assemblage.pfx'
+    [IO.File]::WriteAllBytes($pfx,$cert.Export([Security.Cryptography.X509Certificates.X509ContentType]::Pfx))
+    $sdk = Join-Path ${env:ProgramFiles(x86)} 'Windows Kits/10/bin'
+    $outil = Get-ChildItem $sdk -Directory | Where-Object Name -Match '^10\.' | Sort-Object { [version]$_.Name } -Descending |
+        ForEach-Object { Join-Path $_.FullName 'x64/signtool.exe' } | Where-Object { Test-Path -LiteralPath $_ } | Select-Object -First 1
+    if (!$outil) { throw 'SignTool du SDK Windows est requis pour assembler la politique.' }
+    $signature = [Diagnostics.ProcessStartInfo]::new($outil)
+    $signature.UseShellExecute = $false
+    $signature.CreateNoWindow = $true
+    foreach ($argu in 'sign','/fd','SHA256','/f',$pfx,$exe) { $signature.ArgumentList.Add($argu) }
+    $p = [Diagnostics.Process]::Start($signature)
+    try { $p.WaitForExit(); if ($p.ExitCode) { throw 'Signature de cet assemblage en échec.' } } finally { $p.Dispose() }
+    if ((Get-AuthenticodeSignature -LiteralPath $exe).SignerCertificate.Thumbprint -ne $cert.Thumbprint) { throw 'Signataire de livraison incohérent.' }
     [IO.File]::Copy($exe, $sortie, $false)
     Get-FileHash -LiteralPath $sortie
 } finally {
-    foreach ($fichier in $zip, $parametres, $exe) {
+    if ($cert) { $cert.Dispose() }
+    if ($rsa) { $rsa.Dispose() }
+    foreach ($fichier in (Get-ChildItem -LiteralPath $temp.FullName -File).FullName) {
         if ([IO.File]::Exists($fichier)) { [IO.File]::Delete($fichier) }
     }
     [IO.Directory]::Delete($temp.FullName, $false)
