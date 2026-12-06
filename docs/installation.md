@@ -15,10 +15,16 @@ L’installation du socle vérifie le manifeste Ed25519 et ses fichiers, puis co
 ## Application du compte
 
 `accio-pc application installer` installe l'exécutable courant dans le profil du compte
-connecté, avec son reçu SHA-256. Un second passage vérifie la copie. Le retrait se lance avec
+connecté, avec son reçu SHA-256. Le même paquet fournit le moteur, le pont réseau et leurs licences dans le sous-dossier `Composants`. La signature Ed25519 du manifeste et les empreintes des fichiers sont vérifiées avant utilisation. Un second passage vérifie la copie. Le retrait se lance avec
 `accio-pc application retirer` depuis une copie extérieure au dossier installé. Il conserve
 les fichiers étrangers ou modifiés et reprend un retrait interrompu. Ces commandes s'exécutent
 sans élévation et sans installer de service ni de pilote.
+
+## Hébergement dans le compte
+
+L’ouverture de l’application, ou `accio-pc application demarrer`, suit le service Windows `AccioPC`. Si le service est arrêté ou absent, le compte héberge le bureau physique dans sa session de console déverrouillée. Le moteur, le pont et le presse-papiers utilisent les droits de ce compte. La configuration et les clés de cette instance résident dans `%LOCALAPPDATA%/Accio PC - Autonome`. Les associations du compte et celles du service ont des identités distinctes.
+
+Lorsque le service reprend, l’application ferme ses processus avant de lui rendre le mutex d’hébergement. Le verrouillage de Windows suspend l’hébergement du compte. L’application consulte le service avec le droit de lecture de son état. Une erreur de consultation interrompt l’ouverture et indique sa cause.
 
 ## Installation du socle sur Windows
 

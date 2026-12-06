@@ -18,7 +18,7 @@ use windows::core::PCWSTR;
 
 const SORTIE_MAX: u64 = 256 * 1024;
 
-struct Tache(HANDLE);
+pub(crate) struct Tache(pub(crate) HANDLE);
 impl Drop for Tache {
     fn drop(&mut self) {
         // SÛRETÉ : handle possédé, fermé une fois ; arrête les descendants encore vivants.
@@ -49,23 +49,39 @@ pub fn executer(exe: &Path, arguments: &[&OsStr], delai: Duration) -> Result<Sor
     if millisecondes == 0 || millisecondes == u32::MAX {
         return Err("Délai de commande invalide.".into());
     }
-    // SÛRETÉ : création sans nom ; handle libéré par Tache.
-    let tache = Tache(
-        unsafe { CreateJobObjectW(None, PCWSTR::null()) }
-            .map_err(|e| format!("Création de la tâche : {e}"))?,
-    );
-    let mut limites = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
-    limites.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
-    // SÛRETÉ : structure locale de la taille annoncée, tâche ouverte ci-dessus.
-    unsafe {
-        SetInformationJobObject(
-            tache.0,
-            JobObjectExtendedLimitInformation,
-            (&raw const limites).cast(),
-            size_of_val(&limites) as u32,
-        )
+    let tache = Tache::nouvelle()?;
+    lancer_dans_tache(exe, arguments, millisecondes, tache)
+}
+
+impl Tache {
+    pub(crate) fn nouvelle() -> Result<Self, String> {
+        // SÛRETÉ : création sans nom ; handle libéré par Tache.
+        let tache = Tache(
+            unsafe { CreateJobObjectW(None, PCWSTR::null()) }
+                .map_err(|e| format!("Création de la tâche : {e}"))?,
+        );
+        let mut limites = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
+        limites.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+        // SÛRETÉ : structure locale de la taille annoncée, tâche ouverte ci-dessus.
+        unsafe {
+            SetInformationJobObject(
+                tache.0,
+                JobObjectExtendedLimitInformation,
+                (&raw const limites).cast(),
+                size_of_val(&limites) as u32,
+            )
+        }
+        .map_err(|e| format!("Limites de la tâche : {e}"))?;
+        Ok(tache)
     }
-    .map_err(|e| format!("Limites de la tâche : {e}"))?;
+}
+
+fn lancer_dans_tache(
+    exe: &Path,
+    arguments: &[&OsStr],
+    millisecondes: u32,
+    tache: Tache,
+) -> Result<Sortie, String> {
     let mut enfant = Command::new(exe)
         .current_dir(exe.parent().ok_or("Dossier de la commande absent.")?)
         .args(arguments)

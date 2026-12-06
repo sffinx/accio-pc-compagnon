@@ -1,7 +1,9 @@
 //! Installation de l'exécutable pour le compte connecté, indépendante du service.
+use crate::mises_a_jour::PaquetVerifie;
 use std::io::Read;
 use std::os::windows::fs::OpenOptionsExt;
-use std::path::Path;
+use std::path::{Path, PathBuf};
+const COMPOSANTS: &str = "Composants";
 use windows::Win32::Storage::FileSystem::FILE_FLAG_DELETE_ON_CLOSE;
 use windows::Win32::UI::Shell::{FOLDERID_LocalAppData, IsUserAnAdmin};
 
@@ -59,7 +61,28 @@ fn verifier_copie(dossier: &Path) -> Result<String, String> {
     Ok(obtenu)
 }
 
-fn installer_dans(racine: &Path, source: &Path) -> Result<(), String> {
+pub(crate) fn composants(exe: &Path) -> Result<PathBuf, String> {
+    let parent = exe.parent().ok_or("Emplacement du compagnon inconnu.")?;
+    let inclus = parent.join(COMPOSANTS);
+    if inclus.try_exists().map_err(|e| e.to_string())? {
+        PaquetVerifie::composants_compte(&inclus)?.verifier_version(&inclus)?;
+        return Ok(inclus);
+    }
+    let paquet = PaquetVerifie::ouvrir(
+        parent,
+        0,
+        Default::default(),
+        crate::materiel::version_windows()?.build,
+    )?;
+    paquet.verifier_version(parent)?;
+    Ok(parent.to_path_buf())
+}
+
+fn installer_dans(
+    racine: &Path,
+    source: &Path,
+    paquet: Option<&PaquetVerifie>,
+) -> Result<(), String> {
     let _verrou = verrou(racine)?;
     terminer_retrait(&racine.join("Accio PC - Application.retrait"))?;
     let dossier = racine.join(DOSSIER);
@@ -69,6 +92,9 @@ fn installer_dans(racine: &Path, source: &Path) -> Result<(), String> {
         .map_err(|e| format!("Dossier de l'application : {e}"))?
     {
         return if verifier_copie(&dossier)? == attendu {
+            if let Some(p) = paquet {
+                p.verifier_version(&dossier.join(COMPOSANTS))?;
+            }
             Ok(())
         } else {
             Err(
@@ -86,6 +112,12 @@ fn installer_dans(racine: &Path, source: &Path) -> Result<(), String> {
         std::fs::copy(source, neuf.join(EXE))
             .map_err(|e| format!("Copie de l'application : {e}"))?;
         std::fs::write(neuf.join(RECU), &attendu).map_err(|e| format!("Écriture du reçu : {e}"))?;
+        if let Some(p) = paquet {
+            let version =
+                p.preparer_version(source.parent().ok_or("Dossier du paquet absent.")?, &neuf)?;
+            std::fs::rename(version, neuf.join(COMPOSANTS))
+                .map_err(|e| format!("Validation des composants du compte : {e}"))?;
+        }
         verifier_copie(&neuf)?;
         std::fs::rename(&neuf, dossier).map_err(|e| format!("Installation de l'application : {e}"))
     })();
@@ -109,6 +141,10 @@ fn retirer_de(racine: &Path) -> Result<(), String> {
     }
     verifier_copie(&dossier)?;
     verifier_entrees(&dossier)?;
+    let composants = dossier.join(COMPOSANTS);
+    if composants.try_exists().map_err(|e| e.to_string())? {
+        PaquetVerifie::composants_compte(&composants)?.verifier_version(&composants)?;
+    }
     let retrait = racine.join("Accio PC - Application.retrait");
     std::fs::rename(&dossier, &retrait).map_err(|e| format!("Préparation du retrait : {e}"))?;
     terminer_retrait(&retrait)
@@ -122,7 +158,7 @@ fn verifier_entrees(dossier: &Path) -> Result<(), String> {
         let nom = entree
             .map_err(|e| format!("Fichier de l'application : {e}"))?
             .file_name();
-        if nom != EXE && nom != RECU {
+        if nom != EXE && nom != RECU && nom != COMPOSANTS {
             return Err(
                 "Un fichier tiers se trouve dans le dossier de l'application : retrait refusé."
                     .into(),
@@ -140,6 +176,10 @@ fn terminer_retrait(dossier: &Path) -> Result<(), String> {
         return Ok(());
     }
     verifier_entrees(dossier)?;
+    let inclus = dossier.join(COMPOSANTS);
+    if inclus.try_exists().map_err(|e| e.to_string())? {
+        retirer_composants(&inclus)?;
+    }
     let exe = dossier.join(EXE);
     let recu = dossier.join(RECU);
     if exe
@@ -163,6 +203,32 @@ fn terminer_retrait(dossier: &Path) -> Result<(), String> {
     std::fs::remove_dir(dossier).map_err(|e| format!("Retrait du dossier de l'application : {e}"))
 }
 
+fn retirer_composants(dossier: &Path) -> Result<(), String> {
+    super::fichiers::ordinaire(dossier, true)?;
+    let manifeste = dossier.join("manifeste.json");
+    let signature = dossier.join("manifeste.sig");
+    if manifeste.try_exists().map_err(|e| e.to_string())? {
+        let p = PaquetVerifie::composants_compte(dossier)?;
+        p.verifier_entrees(dossier)?;
+        for nom in ["engine", "licences"] {
+            let arbre = dossier.join(nom);
+            if arbre.try_exists().map_err(|e| e.to_string())? {
+                super::fichiers::retirer_arbre(dossier, &arbre)?;
+            }
+        }
+        let pont = dossier.join(crate::reseau::EXECUTABLE);
+        if pont.try_exists().map_err(|e| e.to_string())? {
+            std::fs::remove_file(pont).map_err(|e| e.to_string())?;
+        }
+        std::fs::remove_file(manifeste).map_err(|e| e.to_string())?;
+    }
+    if signature.try_exists().map_err(|e| e.to_string())? {
+        super::fichiers::ordinaire(&signature, false)?;
+        std::fs::remove_file(signature).map_err(|e| e.to_string())?;
+    }
+    std::fs::remove_dir(dossier).map_err(|e| format!("Retrait des composants du compte : {e}"))
+}
+
 pub fn executer(installer: bool) -> Result<(), String> {
     // SÛRETÉ : cette fonction sans paramètre examine uniquement le jeton du processus.
     if unsafe { IsUserAnAdmin() }.as_bool() {
@@ -172,7 +238,9 @@ pub fn executer(installer: bool) -> Result<(), String> {
     if installer {
         let source =
             std::env::current_exe().map_err(|e| format!("Emplacement du compagnon : {e}"))?;
-        installer_dans(&racine, &source)
+        let dossier = source.parent().ok_or("Emplacement du compagnon inconnu.")?;
+        let paquet = PaquetVerifie::composants_compte(dossier)?;
+        installer_dans(&racine, &source, Some(&paquet))
     } else {
         retirer_de(&racine)
     }
@@ -187,8 +255,8 @@ mod tests {
         std::fs::create_dir(&racine).expect("dossier");
         let source = racine.join("source");
         std::fs::write(&source, b"version A").expect("source");
-        installer_dans(&racine, &source).expect("pose");
-        installer_dans(&racine, &source).expect("relance");
+        installer_dans(&racine, &source, None).expect("pose");
+        installer_dans(&racine, &source, None).expect("relance");
         let copie = racine.join(DOSSIER).join(EXE);
         std::fs::write(&copie, b"version B").expect("modification");
         let refus = retirer_de(&racine);
@@ -196,7 +264,7 @@ mod tests {
         std::fs::write(&copie, b"version A").expect("restauration");
         retirer_de(&racine).expect("retrait");
         retirer_de(&racine).expect("second retrait");
-        installer_dans(&racine, &source).expect("nouvelle pose");
+        installer_dans(&racine, &source, None).expect("nouvelle pose");
         let retrait = racine.join("Accio PC - Application.retrait");
         std::fs::rename(racine.join(DOSSIER), &retrait).expect("retrait engagé");
         std::fs::remove_file(retrait.join(EXE)).expect("retrait partiel");

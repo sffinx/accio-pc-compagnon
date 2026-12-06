@@ -51,7 +51,7 @@ const USAGE: &str = "Usage : accio-pc materiel [--json]
        accio-pc socle telecharger <adresse-https>
        accio-pc socle activer
        accio-pc socle retirer [--donnees]
-       accio-pc application installer|retirer
+       accio-pc application demarrer|etat|installer|retirer
        accio-pc essai-association [--retirer-ensuite]
        accio-pc essai-service installer|retirer
        accio-pc essai-reseau [--base <port>]
@@ -104,11 +104,16 @@ fn main() -> ExitCode {
             _ => Err("Commande attendue : socle preparer|installer <dossier>, telecharger <adresse-https>, activer, synchroniser ou retirer [--donnees].".into()),
         }),
         #[cfg(windows)]
+        None => resultat(accio_pc::autonome::demarrer()),
+        #[cfg(windows)]
         Some("application") => resultat(match &args[1..] {
+            [action] if action == "etat" => etat_application(&args[1..]),
+            [action] if action == "demarrer" => accio_pc::autonome::demarrer(),
+            [action] if action == "heberger" => accio_pc::autonome::heberger(),
             [action] if action == "installer" || action == "retirer" => {
                 accio_pc::installation_windows::appli::executer(action == "installer")
             }
-            _ => Err("Commande attendue : application installer ou application retirer.".into()),
+            _ => Err("Commande attendue : application demarrer, etat, installer ou retirer.".into()),
         }),
         #[cfg(windows)]
         Some("verifier-paquet") => resultat(match &args[1..] {
@@ -496,8 +501,23 @@ fn ecran_etat() -> Result<(), String> {
 /// Client d'essai du canal de l'interface
 #[cfg(windows)]
 fn essai_canal(args: &[String]) -> Result<(), String> {
+    interroger_canal(args, canal::Client::connecter(Duration::from_secs(5))?)
+}
+
+#[cfg(windows)]
+fn etat_application(args: &[String]) -> Result<(), String> {
+    let delai = Duration::from_secs(5);
+    let client = if accio_pc::autonome::service_actif()? {
+        canal::Client::connecter(delai)
+    } else {
+        canal::Client::connecter_compte(delai)
+    }?;
+    interroger_canal(args, client)
+}
+
+#[cfg(windows)]
+fn interroger_canal(args: &[String], client: canal::Client) -> Result<(), String> {
     use serde_json::{Value, json};
-    let client = canal::Client::connecter(Duration::from_secs(5))?;
     let afficher = |m: &Value| {
         let mut m = m.clone();
         // Le QR code est long : sa taille seulement

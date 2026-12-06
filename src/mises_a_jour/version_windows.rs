@@ -9,7 +9,7 @@ use windows::Win32::Storage::FileSystem::FILE_FLAG_DELETE_ON_CLOSE;
 
 impl PaquetVerifie {
     // Une reprise ne supprime que des noms déclarés, dans le répertoire de préparation réservé.
-    pub(super) fn verifier_entrees(&self, racine: &Path) -> Result<(), String> {
+    pub(crate) fn verifier_entrees(&self, racine: &Path) -> Result<(), String> {
         ordinaire(racine, true)?;
         let mut fichiers: BTreeSet<_> = ["manifeste.json", "manifeste.sig"].into_iter().collect();
         let mut dossiers = BTreeSet::new();

@@ -242,6 +242,14 @@ fn boucle(r: &'static Reglages) -> Result<(), String> {
     statut
         .set_service_status(etat(ServiceState::Running, acceptes))
         .map_err(|e| e.to_string())?;
+    let _exclusivite = if r.nom == "AccioPC" {
+        Some(
+            crate::autonome::Exclusivite::prendre(15_000)?
+                .ok_or("Passage de relais autonome expiré.")?,
+        )
+    } else {
+        None
+    };
     journaliser(r, "Service démarré");
     retirer_ecran_virtuel(r, "au démarrage du service");
 
@@ -271,6 +279,7 @@ fn boucle(r: &'static Reglages) -> Result<(), String> {
             identifiants,
             reseau: r.reseau.is_some(),
             essai: r.canal.essai,
+            autonome: false,
         },
         Box::new(Lien { r, relancer }),
     );

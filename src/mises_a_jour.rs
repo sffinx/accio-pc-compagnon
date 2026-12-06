@@ -191,6 +191,19 @@ impl PaquetVerifie {
         )
     }
 
+    #[cfg(windows)]
+    pub(crate) fn composants_compte(dossier: &Path) -> Result<Self, String> {
+        let windows = crate::materiel::version_windows()?.build;
+        let mut paquet =
+            lire_manifeste_depuis(dossier, &CLE_PUBLIQUE, 0, Version::default(), windows)?;
+        paquet.manifeste.fichiers.retain(|f| {
+            f.chemin.starts_with("engine/")
+                || f.chemin.starts_with("licences/")
+                || f.chemin == crate::reseau::EXECUTABLE
+        });
+        Ok(paquet)
+    }
+
     pub fn ouvrir(
         dossier: &Path,
         sequence: u64,
@@ -218,6 +231,18 @@ pub(crate) fn verifier_paquet_avec_cle(
     version: Version,
     windows: u32,
 ) -> Result<PaquetVerifie, String> {
+    let paquet = lire_manifeste_depuis(dossier, cle, sequence, version, windows)?;
+    verifier_fichiers(&paquet.manifeste, dossier)?;
+    Ok(paquet)
+}
+
+fn lire_manifeste_depuis(
+    dossier: &Path,
+    cle: &[u8],
+    sequence: u64,
+    version: Version,
+    windows: u32,
+) -> Result<PaquetVerifie, String> {
     ordinaire(dossier)?;
     let manifeste = dossier.join("manifeste.json");
     let signature = dossier.join("manifeste.sig");
@@ -225,9 +250,7 @@ pub(crate) fn verifier_paquet_avec_cle(
     ordinaire(&signature).map_err(|e| format!("Signature du manifeste (manifeste.sig) : {e}"))?;
     let json = lire_borne(&manifeste, MANIFESTE_MAX as u64)?;
     let signature = lire_borne(&signature, 64)?;
-    let paquet = lire_manifeste_signe(json, signature, cle, sequence, version, windows)?;
-    verifier_fichiers(&paquet.manifeste, dossier)?;
-    Ok(paquet)
+    lire_manifeste_signe(json, signature, cle, sequence, version, windows)
 }
 
 fn lire_manifeste_signe(

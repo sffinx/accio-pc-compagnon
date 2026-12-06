@@ -126,15 +126,22 @@ fn chemin(nom: &str, p: &Path) -> Result<String, String> {
 
 /// Texte de `moteur.conf`
 pub fn texte_config(r: &Reglages) -> Result<String, String> {
-    let compagnon = chemin("compagnon", r.compagnon)?;
-    let commande = |action: &str| format!("\"{compagnon}\" session-ecran {action}");
-    // Commandes de session, élevées (compte système) : elles changent la disposition des écrans
-    let session = serde_json::json!([{
-        "do": commande("debut"),
-        "undo": commande("fin"),
-        "elevated": true,
-    }]);
-    let fichier = |nom: &str| chemin(nom, &r.dossier.join(nom));
+    texte_selon_mode(r, false)
+}
+
+pub fn texte_config_autonome(r: &Reglages) -> Result<String, String> {
+    texte_selon_mode(r, true)
+}
+
+fn texte_selon_mode(r: &Reglages, autonome: bool) -> Result<String, String> {
+    // Le moteur résout les chemins relatifs dans le dossier du .conf (correctif 08).
+    let fichier = |nom: &str| {
+        if autonome {
+            Ok(nom.to_owned())
+        } else {
+            chemin(nom, &r.dossier.join(nom))
+        }
+    };
     let mut lignes = vec![
         "# Accio PC : réglages du moteur, réécrits par le service à chaque lancement.".to_owned(),
         format!("port = {}", r.base),
@@ -158,8 +165,21 @@ pub fn texte_config(r: &Reglages) -> Result<String, String> {
         // d'écran en attente (un autre Sunshine du PC de développement rallumait tous les écrans
         // en n'arrivant pas à annuler le sien)
         "dd_configuration_option = disabled".into(),
-        format!("global_prep_cmd = {session}"),
     ];
+    if autonome {
+        lignes.extend([
+            "controller = disabled".into(),
+            "keyboard = enabled".into(),
+            "mouse = enabled".into(),
+        ]);
+    } else {
+        let compagnon = chemin("compagnon", r.compagnon)?;
+        let commande = |action: &str| format!("\"{compagnon}\" session-ecran {action}");
+        let session = serde_json::json!([{
+            "do": commande("debut"), "undo": commande("fin"), "elevated": true,
+        }]);
+        lignes.push(format!("global_prep_cmd = {session}"));
+    }
     if let Some(encodeur) = r.encodage.encodeur {
         lignes.push(format!("encoder = {encodeur}"));
     }
@@ -256,7 +276,9 @@ fn aleatoire(longueur: usize) -> Result<String, String> {
 }
 
 #[cfg(windows)]
-pub use windows_impl::{Parametres, Preparation, dechiffrer_machine, lire_identifiants, preparer};
+pub use windows_impl::{
+    Parametres, Preparation, dechiffrer_machine, lire_identifiants, preparer, preparer_autonome,
+};
 
 #[cfg(windows)]
 mod windows_impl {
@@ -302,14 +324,27 @@ mod windows_impl {
     /// Écrit la config du moteur et crée ses identifiants s'il n'en a pas. Sous le compte
     /// système (service) ; le parent du dossier de config doit exister.
     pub fn preparer(p: &Parametres) -> Result<Preparation, String> {
+        preparer_mode(p, false)
+    }
+
+    pub fn preparer_autonome(p: &Parametres) -> Result<Preparation, String> {
+        preparer_mode(p, true)
+    }
+
+    fn preparer_mode(p: &Parametres, autonome: bool) -> Result<Preparation, String> {
         let dossier = p
             .identifiants
             .parent()
             .ok_or("dossier des identifiants du moteur absent")?;
-        if let Some(parent) = dossier.parent() {
-            crate::dossiers::proteger(parent, crate::dossiers::SYSTEME)?;
+        if autonome {
+            std::fs::create_dir_all(dossier)
+                .map_err(|e| format!("Dossier du moteur du compte : {e}"))?;
+        } else {
+            if let Some(parent) = dossier.parent() {
+                crate::dossiers::proteger(parent, crate::dossiers::SYSTEME)?;
+            }
+            crate::dossiers::proteger(dossier, crate::dossiers::SYSTEME)?;
         }
-        crate::dossiers::proteger(dossier, crate::dossiers::SYSTEME)?;
         let exe = p.moteur.join(EXECUTABLE);
         if !exe.is_file() {
             return Err(format!("{} absent", exe.display()));
@@ -334,7 +369,11 @@ mod windows_impl {
             encodage: &encodage,
             detaille: p.detaille,
         };
-        let texte = texte_config(&reglages)?;
+        let texte = if autonome {
+            texte_config_autonome(&reglages)
+        } else {
+            texte_config(&reglages)
+        }?;
         let config = dossier.join(FICHIER_CONFIG);
         if ecrire_si_change(&config, &texte)? {
             notes.push("config écrite".into());
@@ -815,6 +854,29 @@ mod tests {
             });
             assert!(r.is_err(), "{compagnon}");
         }
+    }
+
+    #[test]
+    fn autonome_garde_ecran_physique_et_entrees_utilisateur() {
+        let t = texte_config_autonome(&Reglages {
+            base: 48889,
+            compagnon: Path::new("inutilisé"),
+            dossier: Path::new("."),
+            encodage: &Encodage {
+                encodeur: None,
+                carte: None,
+            },
+            detaille: false,
+        })
+        .expect("configuration du compte");
+        assert_eq!(valeur_de(&t, "dd_configuration_option"), Some("disabled"));
+        assert_eq!(valeur_de(&t, "controller"), Some("disabled"));
+        assert_eq!(valeur_de(&t, "keyboard"), Some("enabled"));
+        assert_eq!(valeur_de(&t, "mouse"), Some("enabled"));
+        assert_eq!(valeur_de(&t, "file_apps"), Some(FICHIER_APPLIS));
+        assert_eq!(valeur_de(&t, "global_prep_cmd"), None);
+        assert_eq!(valeur_de(&t, "lan_encryption_mode"), Some("2"));
+        assert_eq!(valeur_de(&t, "origin_web_ui_allowed"), Some("pc"));
     }
 
     #[test]

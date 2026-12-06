@@ -1,6 +1,8 @@
 //! Fonctions du socle utilisables par la ligne de commande et la future application.
 pub mod association;
 #[cfg(windows)]
+pub mod autonome;
+#[cfg(windows)]
 pub mod canal;
 pub mod code_manuel;
 #[cfg(windows)]
