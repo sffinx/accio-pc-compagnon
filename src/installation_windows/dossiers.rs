@@ -9,7 +9,7 @@ use windows::core::GUID;
 
 pub const PROGRAMMES: &str = "O:BAD:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;GRGX;;;BU)";
 
-pub(super) fn connu(id: &GUID) -> Result<PathBuf, String> {
+pub(crate) fn connu(id: &GUID) -> Result<PathBuf, String> {
     // SÛRETÉ : identifiant documenté ; chaîne allouée par Windows, libérée après copie.
     let nom = unsafe { SHGetKnownFolderPath(id, KF_FLAG_DEFAULT, None) }
         .map_err(|e| format!("Dossier système introuvable : {e}"))?;

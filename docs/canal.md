@@ -228,11 +228,13 @@ bonjour sans minimum ni capacités reçoit exactement son ancienne réponse et t
 
 `docs/collage.md` détaille toutes les données d'état, modes et délais. `ecran_virtuel`,
 `ecran_verrouillage`, `uac` et `manettes` annoncent les fonctions du socle associées au flux ;
-ils n'ajoutent pas de commande à ces canaux. Le mode autonome pourra les retirer de son offre.
+ils n'ajoutent pas de commande à ces canaux. Le mode autonome les retire de son offre.
 `collage` annonce les anciens échanges séparés : `MBCLIP1 <taille>` vers `OK`, `MBCOPY1` vers
 `MBTEXT <taille>` et le texte, `MBSEQ1` vers `MBSEQ <compteur>`, `MBDIAG1 <taille>` vers `OK`.
-Leur format v1 et leur authentification ne changent pas. `ACCIOCODE1` reste l'échange SPAKE2
+Le diagnostic `MBDIAG1` exige aussi la capacité `diagnostic`. Le mode autonome ferme cette demande avant la lecture du rapport. Leur format v1 et leur authentification restent compatibles. `ACCIOCODE1` reste l'échange SPAKE2
 séparé d'association, avant possession du certificat, décrit dans `docs/collage.md`.
+
+En mode autonome, le tube du compte inclut le numéro de session et le SID. Le client vérifie ces deux valeurs sur le processus serveur. Le service utilise toujours son tube en session 0. La demande `etat` et le message `pc.etat` indiquent `mode: autonome` ou `mode: service`. La valeur `pare_feu: regle_non_geree` signifie que le compte laisse les règles réseau à l’administrateur. Le moteur autonome conserve l’écran physique et propose le clavier, la souris et le collage.
 
 Vérifications : `accio-pc essai-canal versions`, `accio-pc essai-collage <adresse> <certificat-pc>
 <certificat-client> <clé-client> versions`. Aucun état de compte affiché par ces vérifications.

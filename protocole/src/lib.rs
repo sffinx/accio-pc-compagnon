@@ -60,6 +60,25 @@ impl Offre {
         }
     }
 
+    pub fn autonome() -> Self {
+        Self {
+            capacites: Some(
+                [
+                    "etat",
+                    "association",
+                    "appareils",
+                    "reglages",
+                    "pont_reseau",
+                    "collage",
+                ]
+                .into_iter()
+                .map(str::to_owned)
+                .collect(),
+            ),
+            ..Self::socle()
+        }
+    }
+
     pub fn lire(message: &Value) -> Result<Self, Refus> {
         serde_json::from_value(message.clone()).map_err(|_| Refus::Illisible)
     }

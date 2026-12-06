@@ -97,7 +97,7 @@ unsafe impl Send for Objet {}
 unsafe impl Sync for Objet {}
 
 /// Handle fermé en fin de portée
-struct Possede(HANDLE);
+pub(crate) struct Possede(pub(crate) HANDLE);
 // SAFETY: idem `Objet` ; un seul propriétaire le ferme.
 unsafe impl Send for Possede {}
 // SAFETY: partagé, il ne sert qu'à des appels du noyau sûrs entre fils (SetEvent, Wait*) ; il
@@ -111,7 +111,7 @@ impl Drop for Possede {
     }
 }
 
-fn evenement(manuel: bool) -> Result<Possede, String> {
+pub(crate) fn evenement(manuel: bool) -> Result<Possede, String> {
     // SAFETY: événement anonyme, fermé par `Possede`.
     unsafe { CreateEventW(None, manuel, false, PCWSTR::null()) }
         .map(Possede)
@@ -463,10 +463,10 @@ pub fn sddl(utilisateur: Option<&str>) -> String {
 }
 
 /// Descripteur de sécurité lu d'un texte SDDL, libéré en fin de portée
-struct Descripteur(PSECURITY_DESCRIPTOR);
+pub(crate) struct Descripteur(pub(crate) PSECURITY_DESCRIPTOR);
 
 impl Descripteur {
-    fn depuis(sddl: &str) -> Result<Self, String> {
+    pub(crate) fn depuis(sddl: &str) -> Result<Self, String> {
         let texte = large(sddl);
         let mut sd = PSECURITY_DESCRIPTOR::default();
         // SAFETY: texte terminé par un zéro ; descripteur libéré par Drop.
@@ -555,7 +555,7 @@ fn appliquer_droits(tube: HANDLE, droits: &str) -> Result<(), String> {
     Ok(())
 }
 
-fn session_du_processus() -> u32 {
+pub(crate) fn session_du_processus() -> u32 {
     let mut s = u32::MAX;
     // SAFETY: sortie dans une variable locale.
     let _ = unsafe { ProcessIdToSessionId(GetCurrentProcessId(), &mut s) };
@@ -630,7 +630,7 @@ pub fn nom_console() -> Option<String> {
     nom.filter(|n| !n.is_empty())
 }
 
-fn sid_du_processus() -> Option<String> {
+pub(crate) fn sid_du_processus() -> Option<String> {
     let mut jeton = HANDLE::default();
     // SAFETY: pseudo-handle du processus ; jeton fermé ci-dessous.
     unsafe { OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut jeton) }.ok()?;
@@ -638,6 +638,11 @@ fn sid_du_processus() -> Option<String> {
     // SAFETY: jeton ouvert ci-dessus.
     let _ = unsafe { CloseHandle(jeton) };
     sid
+}
+
+pub(crate) fn nom_compte() -> Result<String, String> {
+    let sid = sid_du_processus().ok_or("Identité du compte introuvable.")?;
+    Ok(format!("{NOM}.{}.{}", session_du_processus(), sid))
 }
 
 /// Fil d'un client : lit ses demandes, lui écrit réponses et événements, jusqu'à son départ,
@@ -835,6 +840,34 @@ impl Client {
     /// session 0, comme un service
     pub fn connecter(delai: Duration) -> Result<Client, String> {
         Client::connecter_a(NOM, delai, true)
+    }
+
+    pub fn connecter_compte(delai: Duration) -> Result<Client, String> {
+        let client = Self::connecter_a(&nom_compte()?, delai, false)?;
+        let mut session = u32::MAX;
+        let mut pid = 0;
+        // SÛRETÉ : le tube est ouvert jusqu’à la fin des deux contrôles.
+        unsafe {
+            GetNamedPipeServerSessionId(client.tube.0, &mut session).and_then(|_| {
+                windows::Win32::System::Pipes::GetNamedPipeServerProcessId(client.tube.0, &mut pid)
+            })
+        }
+        .map_err(|e| format!("Identité du serveur du compte : {e}"))?;
+        use windows::Win32::System::Threading::{OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION};
+        // SÛRETÉ : droits de consultation seuls, handles possédés par les gardes.
+        let processus = Possede(
+            unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) }
+                .map_err(|e| e.to_string())?,
+        );
+        let mut jeton = HANDLE::default();
+        unsafe { OpenProcessToken(processus.0, TOKEN_QUERY, &mut jeton) }
+            .map_err(|e| e.to_string())?;
+        let jeton = Possede(jeton);
+        let sid = sid_du_processus().ok_or("Compte du client inconnu.")?;
+        if session != session_du_processus() || sid_du_jeton(jeton.0).as_ref() != Some(&sid) {
+            return Err("Le canal appartient à un autre compte ou à une autre session.".into());
+        }
+        Ok(client)
     }
 
     fn connecter_a(nom: &str, delai: Duration, exiger_service: bool) -> Result<Client, String> {

@@ -622,6 +622,13 @@ fn demande(
             envoyer(lecteur, format!("MBSEQ {n}\n").as_bytes())?;
         }
         ("MBDIAG1", Some(n)) => {
+            if !hote
+                .offre()
+                .negocier(&Offre::socle())
+                .is_ok_and(|a| a.permet("diagnostic"))
+            {
+                return Err("Diagnostic indisponible dans ce mode.".into());
+            }
             let mut octets = vec![0u8; n];
             lecteur.read_exact(&mut octets).map_err(|e| erreur_io(&e))?;
             envoyer(lecteur, b"OK\n")?;
@@ -1257,6 +1264,10 @@ fn signature(chemin: &std::path::Path) -> Signature {
 
 #[cfg(windows)]
 impl Hote for HoteService {
+    fn offre(&self) -> Offre {
+        self.coeur.offre()
+    }
+
     fn identite(&self) -> Result<Arc<Identite>, String> {
         use crate::config_moteur::{CERTIFICAT, CLE};
         // Relue si le moteur l'a recréée (fichiers changés)
@@ -1291,6 +1302,9 @@ impl Hote for HoteService {
     }
 
     fn ecran(&self) -> Option<EtatEcran> {
+        if self.coeur.autonome() {
+            return None;
+        }
         let dossier = crate::ecran_session::dossier().ok()?;
         let fichier = crate::ecran_session::chemin_etat_ecran(&dossier);
         let date = std::fs::metadata(&fichier).and_then(|m| m.modified()).ok();
@@ -1306,6 +1320,9 @@ impl Hote for HoteService {
     }
 
     fn choix(&self, appareil: &str) -> Option<Mode> {
+        if self.coeur.autonome() {
+            return Some(Mode::Telquel);
+        }
         let dossier = crate::ecran_session::dossier().ok()?;
         crate::ecran_session::lire_choix(&dossier)
             .get(appareil)
@@ -1313,6 +1330,9 @@ impl Hote for HoteService {
     }
 
     fn garder_choix(&self, appareil: &str, mode: Mode) -> Result<(), String> {
+        if self.coeur.autonome() {
+            return Err("Le mode autonome conserve l’écran physique.".into());
+        }
         let dossier = crate::ecran_session::dossier()?;
         crate::ecran_session::choisir(&dossier, appareil, mode).map(|_| ())
     }

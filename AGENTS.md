@@ -12,6 +12,8 @@ La conception complète (architecture, association par QR code, synchronisation,
 
 ## État
 
+- Mode autonome Windows : `src/autonome.rs` suit le service, le compte et la session. Les paramètres propres au moteur de streaming restent dans `config_moteur`. Voir `docs/installation.md` et `docs/canal.md`.
+
 - Bibliothèque `src/lib.rs` : modules existants réutilisés par la CLI ; `installation` gère les
   reçus, la progression et l'annulation ; `mises_a_jour` vérifie Ed25519, chemins, versions,
   tailles et SHA-256. La commande `socle telecharger` prépare un paquet HTTPS dans le cache privé.

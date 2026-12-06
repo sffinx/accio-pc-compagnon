@@ -42,6 +42,7 @@ pub struct Config {
     /// Service d'essai : l'association accepte aussi une demande venue de ce PC (Moonlight ne
     /// porte pas le jeton) et donne son code dans la réponse
     pub essai: bool,
+    pub autonome: bool,
 }
 
 /// Ce que le cœur demande au service
@@ -133,6 +134,8 @@ struct Persistant {
 /// L'état complet. Pas de `Debug` : il contient le lien de connexion.
 #[derive(Serialize, Clone, PartialEq)]
 struct Etat {
+    mode: &'static str,
+    pare_feu: &'static str,
     pc: Pc,
     moteur: EtatMoteur,
     session: EtatSession,
@@ -172,6 +175,16 @@ impl Coeur {
             .and_then(|t| serde_json::from_str(&t).ok())
             .unwrap_or_default();
         let etat = Etat {
+            mode: if config.autonome {
+                "autonome"
+            } else {
+                "service"
+            },
+            pare_feu: if config.autonome {
+                "regle_non_geree"
+            } else {
+                "socle"
+            },
             pc: Pc {
                 nom: std::env::var("COMPUTERNAME").unwrap_or_default(),
             },
@@ -186,7 +199,14 @@ impl Coeur {
                 appareil_reste_liste: persistant.appareil_reste_liste,
                 ..Default::default()
             },
-            ecran: Ecran::default(),
+            ecran: if config.autonome {
+                Ecran {
+                    modes: BTreeMap::from([(Mode::Telquel, Possibilite::Possible)]),
+                    definition_pc: None,
+                }
+            } else {
+                Ecran::default()
+            },
             appareils: Vec::new(),
             association: EtatAssociation {
                 etat: "aucune",
@@ -210,6 +230,18 @@ impl Coeur {
         coeur.lire_ecran();
         coeur.lire_session();
         coeur
+    }
+
+    pub fn autonome(&self) -> bool {
+        self.config.autonome
+    }
+
+    pub fn offre(&self) -> accio_pc_protocole::Offre {
+        if self.autonome() {
+            accio_pc_protocole::Offre::autonome()
+        } else {
+            accio_pc_protocole::Offre::socle()
+        }
     }
 
     pub fn journal(&self, ligne: &str) {
@@ -355,6 +387,9 @@ impl Coeur {
 
     /// Session signalée par `session-ecran` : état relu ; à la fin, l'écran est relevé
     pub fn lire_session(&self) {
+        if self.autonome() {
+            return;
+        }
         let Ok(dossier) = ecran_session::dossier() else {
             return;
         };
@@ -382,6 +417,9 @@ impl Coeur {
 
     /// Relit ce que l'écran sait faire (fichier écrit par `ecran-etat` ou `session-ecran`)
     pub fn lire_ecran(&self) {
+        if self.autonome() {
+            return;
+        }
         let Ok(dossier) = ecran_session::dossier() else {
             return;
         };
@@ -400,6 +438,9 @@ impl Coeur {
 
     /// Relève l'écran dans la session de la console, sur un fil (un seul relevé à la fois)
     pub fn actualiser_ecran(&self) {
+        if self.autonome() {
+            return;
+        }
         if self.releve_en_cours.swap(true, Ordering::AcqRel) {
             return;
         }
@@ -421,9 +462,13 @@ impl Coeur {
     }
 
     fn publier_appareils(&self, liste: Vec<crate::moteur::Appareil>) {
-        let connexions = ecran_session::dossier()
-            .map(|d| ecran_session::lire_session(&d).connexions)
-            .unwrap_or_default();
+        let connexions = if self.autonome() {
+            Default::default()
+        } else {
+            ecran_session::dossier()
+                .map(|d| ecran_session::lire_session(&d).connexions)
+                .unwrap_or_default()
+        };
         self.modifier(|e| {
             e.appareils = liste
                 .into_iter()
@@ -561,6 +606,8 @@ impl Coeur {
         json!({
             "nom": e.pc.nom,
             "moteur": e.moteur.etat,
+            "mode": e.mode,
+            "pare_feu": e.pare_feu,
             "session": {
                 "active": e.session.active,
                 "appareil": e.session.appareil,
@@ -576,6 +623,10 @@ impl Coeur {
 
     /// Rapport de diagnostic de l'appli (`collage`, `MBDIAG1`), complété par celui du PC
     pub fn rapport_appli(&self, appareil: &str, rapport: &[u8]) {
+        if self.autonome() {
+            self.journal("Rapport distant indisponible en mode autonome.");
+            return;
+        }
         let contenu = self.contenu_diagnostic();
         let lecteur = canal::sid_console();
         if let Err(e) = crate::diagnostic::creer_appli(
@@ -773,7 +824,8 @@ impl Coeur {
         };
         match moteur.retirer(id) {
             Ok(true) => {
-                if let Ok(d) = ecran_session::dossier()
+                if !self.autonome()
+                    && let Ok(d) = ecran_session::dossier()
                     && let Err(e) = ecran_session::oublier(&d, &nom)
                 {
                     self.journal(&format!(
@@ -823,6 +875,9 @@ impl Coeur {
     }
 
     fn reparer(&self) -> Result<Value, String> {
+        if self.autonome() {
+            return Err("Cette commande nécessite le service.".into());
+        }
         let mut problemes = Vec::new();
         match self
             .programmes()
@@ -857,6 +912,9 @@ impl Coeur {
     }
 
     fn creer_diagnostic(&self) -> Result<Value, String> {
+        if self.autonome() {
+            return Err("Cette commande nécessite le service.".into());
+        }
         let contenu = self.contenu_diagnostic();
         let lecteur = canal::sid_console();
         crate::diagnostic::creer(
@@ -1026,6 +1084,10 @@ fn nom_unique(existants: &[String]) -> String {
 pub struct Canal(pub Arc<Coeur>);
 
 impl Gestionnaire for Canal {
+    fn offre(&self) -> accio_pc_protocole::Offre {
+        self.0.offre()
+    }
+
     fn bonjour(&self) -> Value {
         self.0.actualiser_ecran();
         accio_pc_protocole::canal::bonjour(env!("CARGO_PKG_VERSION"), &self.offre())
@@ -1061,6 +1123,10 @@ mod tests {
     }
 
     fn coeur(racine: &Path) -> Arc<Coeur> {
+        coeur_mode(racine, false)
+    }
+
+    fn coeur_mode(racine: &Path, autonome: bool) -> Arc<Coeur> {
         Coeur::nouveau(
             Config {
                 racine: racine.to_owned(),
@@ -1070,6 +1136,7 @@ mod tests {
                 base: 48989,
                 reseau: true,
                 essai: false,
+                autonome,
             },
             Box::new(Faux),
         )
@@ -1077,6 +1144,33 @@ mod tests {
 
     fn sortie() -> Arc<Sortie> {
         crate::canal::tests_sortie()
+    }
+
+    #[test]
+    fn autonome_refuse_les_commandes_machine_meme_sans_negociation() {
+        let c = coeur_mode(Path::new("."), true);
+        let s = sortie();
+        let etat = c.traiter_demande(&json!({"demande": "etat"}), &s);
+        assert_eq!(etat["donnees"]["mode"], "autonome");
+        assert_eq!(etat["donnees"]["ecran"]["modes"]["telquel"], "possible");
+        for commande in ["diagnostic.creer", "reparer"] {
+            let r = c.traiter_demande(&json!({"demande": commande}), &s);
+            assert_eq!(r["ok"], false, "{commande}");
+        }
+        let accord = c
+            .offre()
+            .negocier(&accio_pc_protocole::Offre::socle())
+            .expect("accord");
+        for capacite in [
+            "ecran_virtuel",
+            "ecran_verrouillage",
+            "uac",
+            "manettes",
+            "diagnostic",
+            "reparation",
+        ] {
+            assert!(!accord.permet(capacite));
+        }
     }
 
     #[test]

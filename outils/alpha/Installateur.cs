@@ -62,13 +62,10 @@ internal sealed class Installateur : Form
         Directory.CreateDirectory(dossier);
         string cli = Path.Combine(dossier, "accio-pc.exe");
         try {
-            using (var flux = Assembly.GetExecutingAssembly().GetManifestResourceStream("Paquet"))
-            using (var zip = new ZipArchive(flux, ZipArchiveMode.Read))
-            using (var entree = zip.GetEntry("accio-pc.exe").Open())
-            using (var fichier = new FileStream(cli, FileMode.CreateNew, FileAccess.Write, FileShare.None)) entree.CopyTo(fichier);
+            ExtrairePaquet(dossier, pose ? "compte" : "retrait");
             VerifierCompagnon(cli);
             Lancer(cli, pose ? "application installer" : "application retirer");
-        } finally { File.Delete(cli); Directory.Delete(dossier); }
+        } finally { Directory.Delete(dossier, true); }
     }
 
     private Installateur()
@@ -137,9 +134,20 @@ internal sealed class Installateur : Form
         if (Directory.Exists(dossier)) throw new IOException("Dossier de préparation déjà présent.");
         Directory.CreateDirectory(dossier);
         try {
+            ExtrairePaquet(dossier, "socle");
+            TraiterSocle(dossier, pose, appliquer);
+        } finally {
+            Directory.Delete(dossier, true);
+        }
+    }
+
+    private static void ExtrairePaquet(string dossier, string usage)
+    {
             using (Stream flux = Assembly.GetExecutingAssembly().GetManifestResourceStream("Paquet"))
             using (var zip = new ZipArchive(flux, ZipArchiveMode.Read)) {
                 foreach (var entree in zip.Entries) {
+                    if (usage == "retrait" && entree.FullName != "accio-pc.exe") continue;
+                    if (usage == "compte" && entree.FullName.StartsWith("pilotes/", StringComparison.OrdinalIgnoreCase)) continue;
                     string chemin = Path.GetFullPath(Path.Combine(dossier, entree.FullName));
                     if (!chemin.StartsWith(dossier + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase))
                         throw new InvalidDataException("Chemin de paquet invalide.");
@@ -148,6 +156,10 @@ internal sealed class Installateur : Form
                     using (var source = entree.Open()) { source.CopyTo(destination); }
                 }
             }
+    }
+
+    private static void TraiterSocle(string dossier, bool pose, bool appliquer)
+    {
             string cli = Path.Combine(dossier, "accio-pc.exe");
             VerifierCompagnon(cli);
             Lancer(cli, "verifier-paquet \"" + dossier + "\"");
@@ -162,9 +174,6 @@ internal sealed class Installateur : Form
                 }
                 if (!pose) Politique.Retirer();
             }
-        } finally {
-            Directory.Delete(dossier, true);
-        }
     }
 
     private static void VerifierCompagnon(string cli)
