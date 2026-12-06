@@ -29,6 +29,8 @@ struct Etat {
     programmes_crees: bool,
     versions_creees: bool,
     donnees_creees: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    reglages_ecran_crees: bool,
     version_creee: bool,
     espace_cree: bool,
     retrait_version: bool,
@@ -59,6 +61,7 @@ impl Etat {
             programmes_crees,
             versions_creees,
             donnees_creees,
+            reglages_ecran_crees: false,
             version_creee: false,
             espace_cree: false,
             retrait_version: false,
@@ -438,6 +441,10 @@ fn finir(
             }
             retirer_si_vide(&espace)?;
         }
+        // Les anciens reçus prouvent aussi l’absence initiale des réglages si la racine était neuve.
+        if etat.reglages_ecran_crees || etat.donnees_creees {
+            fichiers::retirer_arbre(&lieux.donnees, &lieux.donnees.join("EcranVirtuel"))?;
+        }
         if etat.donnees_creees {
             retirer_si_vide(&lieux.donnees)?;
         }
@@ -508,6 +515,7 @@ pub(crate) fn installer_verifie(
             !existe(&lieux.donnees)?,
         );
         etat.certificat_alpha = consentement.map(str::to_ascii_lowercase);
+        etat.reglages_ecran_crees = !existe(&lieux.donnees.join("EcranVirtuel"))?;
         etat.version_creee = !existe(&versions.join(sequence.to_string()))?;
         etat.espace_cree = !existe(&lieux.donnees.join("Socle"))?;
         etat.garder(&inventaire)?;

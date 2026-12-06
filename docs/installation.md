@@ -28,8 +28,9 @@ sont dans `ProgramData/Accio PC/Socle`. Le pilote d'écran et le bus de manette 
 contrôlés avant la création des règles réseau et du service. Une instance étrangère du
 service empêche l'installation. La progression est également disponible via la bibliothèque.
 
-`accio-pc socle retirer` conserve les données. Ajouter `--donnees` pour retirer celles
-du socle. Le retrait agit sur les composants enregistrés et conserve les versions
+`accio-pc socle retirer` conserve les données. Avec `--donnees`, le compagnon retire
+les données du socle et les réglages de l’écran virtuel créés depuis son installation.
+Les dossiers de réglages préexistants sont conservés. Le retrait agit sur les composants enregistrés et conserve les versions
 préparées indépendamment. Une désinstallation se lance depuis une copie extérieure à la
 version retirée. Le paquet déclare le suivi du profil NVIDIA avec `profil_nvidia`.
 La compilation du moteur actuel produit `installation-moteur.json` avec cette capacité
