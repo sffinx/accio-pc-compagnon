@@ -635,6 +635,51 @@ pub(crate) mod tests {
         );
     }
 
+    #[cfg(windows)]
+    #[test]
+    #[ignore = "paquet alpha local et droits administrateur requis"]
+    fn annuler_le_socle_alpha_si_windows_refuse_la_racine_du_pilote() -> Result<(), String> {
+        use crate::installation_windows::{dossiers::Emplacements, signature, socle};
+        let source = std::path::PathBuf::from(
+            std::env::var_os("ACCIO_PAQUET_ALPHA").ok_or("Dossier du paquet alpha requis.")?,
+        );
+        let lieux = Emplacements::systeme(true)?;
+        if lieux.programmes.exists()
+            || lieux.donnees.exists()
+            || crate::ecran_virtuel::nombre_peripheriques()? != 0
+        {
+            return Err("Installation d’essai ou pilote déjà présent.".into());
+        }
+        let windows = crate::materiel::version_windows()?.build;
+        let paquet = PaquetVerifie::ouvrir(&source, 0, Version::default(), windows)?;
+        let editeurs = paquet
+            .manifeste()
+            .editeurs
+            .as_ref()
+            .expect("manifeste vérifié");
+        let cat = source.join("pilotes/ecran/AccioVDD.cat");
+        let refus = signature::verifier_native(&cat, &editeurs.ecran)
+            .expect_err("cet essai exige un catalogue de développement refusé");
+        assert!(refus.contains("0x800b0109"), "{refus}");
+        let mut evenements = Vec::new();
+        let erreur = socle::installer_verifie(&source, &paquet, &lieux, &mut |p| {
+            println!("{} : {}", p.etape, p.etat);
+            evenements.push(p);
+        })
+        .expect_err("l’installation exige un pilote accepté par Windows");
+        println!("{erreur}");
+        assert!(erreur.contains(&refus), "{erreur}");
+        assert!(
+            evenements
+                .iter()
+                .any(|p| p.etape == "données" && p.etat == "retiré")
+        );
+        assert!(!lieux.programmes.try_exists().expect("programmes"));
+        assert!(!lieux.donnees.try_exists().expect("données"));
+        assert_eq!(crate::ecran_virtuel::nombre_peripheriques()?, 0);
+        Ok(())
+    }
+
     #[test]
     fn paquet_complet_signe_et_certificats_des_deux_pilotes() {
         let c = cle();

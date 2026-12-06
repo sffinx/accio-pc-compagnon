@@ -4,6 +4,14 @@ Le moteur d'installation est une bibliothèque Rust, utilisée par la ligne de c
 Le socle et l'application sont des cibles distinctes ; aucune API de boutique n'intervient.
 La CLI installe les composants Windows. Un paquet qui déclare une source HTTPS signée active la recherche automatique des mises à jour.
 
+## Alpha privée sous Windows 11 x64
+
+Le compagnon et l’installateur sont propriétaires. L’alpha les distribue sans signature Authenticode, avec un budget de signature de 0 € pour les exécutables. Une installation réussie après acceptation manuelle des avertissements Windows satisfait ce critère de T2.
+
+Si SmartScreen le propose, le testeur peut accepter « Exécuter quand même ». Si Smart App Control bloque l’application, le testeur peut choisir de le désactiver manuellement. Cette décision réduit la protection de l’ensemble du PC pendant la désactivation. Les versions de Windows 11 disposant des mises à jour correspondantes permettent de le réactiver sans réinstallation. [Paramètres SmartScreen](https://learn.microsoft.com/en-us/windows/security/operating-system-security/virus-and-threat-protection/microsoft-defender-smartscreen/available-settings) · [FAQ Smart App Control](https://support.microsoft.com/fr-fr/windows/security/threat-malware-protection/smart-app-control-frequently-asked-questions)
+
+L’installation du socle vérifie le manifeste Ed25519 et ses fichiers, puis contrôle le catalogue du pilote AccioVDD avec Windows. Si le pilote requis est refusé, la transaction annule les étapes engagées. L’installation de l’application pour le compte courant reste accessible séparément.
+
 ## Application du compte
 
 `accio-pc application installer` installe l'exécutable courant dans le profil du compte
