@@ -12,6 +12,8 @@ La conception complète (architecture, association par QR code, synchronisation,
 
 ## État
 
+- Migration native en cours : `moteur::natif::Natif` réutilise le transport HTTPS épinglé sur la boucle locale, avec un jeton Bearer et des routes propres au moteur natif. L’ouverture d’association exige une empreinte de téléphone validée par le canal Accio, pour cinq minutes. Aucun repli automatique sur l’ancien protocole. Les quatre tests TLS locaux couvrent le certificat différent, le refus administratif, les jetons mal formés, l’association ciblée et les réponses 204. Le test `controle_du_moteur_reel_en_vm` exige un dossier et un port de laboratoire explicites. Le service courant n’est pas encore basculé ; l’identité native doit rester dans le stockage protégé existant. GitHub Actions demeure le workflow de compilation, avec les mêmes contrôles Rust.
+
 - Robustesse des canaux : les limites figurent dans `docs/canal.md` et `docs/collage.md`. Les propriétés des décodeurs tournent avec les tests ordinaires. Pour isoler les compteurs du processus Windows, lancer `cargo test --locked --lib endurance_ -- --ignored --nocapture --test-threads=1`. Le serveur de test écoute uniquement sur la boucle locale.
 
 - Mode autonome Windows : `src/autonome.rs` suit le service, le compte et la session. Les paramètres propres au moteur de streaming restent dans `config_moteur`. Voir `docs/installation.md` et `docs/canal.md`.

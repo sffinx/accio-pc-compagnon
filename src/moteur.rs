@@ -21,6 +21,8 @@ use rustls::{ClientConfig, ClientConnection, DigitallySignedStruct, SignatureSch
 use serde::Deserialize;
 use serde_json::{Value, json};
 
+pub mod natif;
+
 /// Demande d'appairage d'un appareil, en attente du code
 #[derive(Debug, Clone, Deserialize)]
 pub struct DemandeAppairage {
@@ -62,6 +64,18 @@ impl Moteur {
                 chemin.display()
             )
         })?;
+        let jeton = base64::engine::general_purpose::STANDARD
+            .encode(format!("{utilisateur}:{mot_de_passe}"));
+        let port_web = port.checked_add(1).ok_or("port du moteur invalide")?;
+        Self::avec_certificat(certificat, port_web, format!("Basic {jeton}"))
+    }
+
+    /// Transport HTTPS local commun ; l’autorisation est préparée par chaque protocole.
+    fn avec_certificat(
+        certificat: CertificateDer<'static>,
+        port_web: u16,
+        autorisation: String,
+    ) -> Result<Self, String> {
         let mut empreinte = [0u8; 32];
         empreinte.copy_from_slice(
             ring::digest::digest(&ring::digest::SHA256, certificat.as_ref()).as_ref(),
@@ -78,12 +92,9 @@ impl Moteur {
             .dangerous()
             .with_custom_certificate_verifier(verificateur)
             .with_no_client_auth();
-        let jeton = base64::engine::general_purpose::STANDARD
-            .encode(format!("{utilisateur}:{mot_de_passe}"));
-        let port_web = port.checked_add(1).ok_or("port du moteur invalide")?;
         Ok(Self {
             port_web,
-            autorisation: format!("Basic {jeton}"),
+            autorisation,
             tls: Arc::new(tls),
             empreinte,
         })
@@ -177,6 +188,7 @@ impl Moteur {
         }
         let (statut, contenu) = decouper_reponse(&brut)?;
         match statut {
+            204 if contenu.is_empty() => Ok(Value::Null),
             200..=299 => serde_json::from_slice(&contenu)
                 .map_err(|e| format!("réponse du moteur illisible : {e}")),
             401 => Err("identifiants refusés par le moteur".into()),
