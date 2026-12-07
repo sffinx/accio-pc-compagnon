@@ -1314,6 +1314,8 @@ pub struct HoteService {
     /// Sélection explicite : aucune déduction depuis les fichiers présents sur le disque.
     natif: Option<Arc<crate::moteur::natif::Natif>>,
     port_natif: u16,
+    /// Épinglage Accio conservé pendant la migration ; autorisations fournies par le moteur natif.
+    identite_historique: Option<[u8; 32]>,
     /// Identité lue, avec la taille et la date de ses fichiers
     identite: Mutex<Option<(Vec<Signature>, Arc<Identite>)>>,
     ecran: Mutex<Option<(Option<std::time::SystemTime>, EtatEcran)>>,
@@ -1332,6 +1334,7 @@ impl HoteService {
             dossier,
             natif: None,
             port_natif: 0,
+            identite_historique: None,
             identite: Mutex::new(None),
             ecran: Mutex::new(None),
         }
@@ -1354,6 +1357,23 @@ impl HoteService {
         hote.port_natif = port_diffusion;
         Ok(hote)
     }
+
+    /// Conserve le certificat déjà connu des téléphones. Le nouveau moteur est annoncé
+    /// sur ce canal authentifié ; aucun certificat reçu du réseau ne remplace cet épinglage.
+    pub fn conserver_identite_historique(
+        mut self,
+        dossier: std::path::PathBuf,
+        empreinte: [u8; 32],
+    ) -> Result<Self, String> {
+        if self.natif.is_none() {
+            return Err("migration d’identité sans moteur natif".into());
+        }
+        self.dossier = dossier;
+        self.identite_historique = Some(empreinte);
+        self.identite = Mutex::new(None);
+        self.identite()?;
+        Ok(self)
+    }
 }
 
 /// Taille et date d'un fichier : changées, il est relu
@@ -1373,7 +1393,11 @@ impl Hote for HoteService {
 
     fn identite(&self) -> Result<Arc<Identite>, String> {
         use crate::config_moteur::{CERTIFICAT, CLE};
-        let cle = if self.natif.is_some() {
+        let native = self
+            .natif
+            .as_ref()
+            .filter(|_| self.identite_historique.is_none());
+        let cle = if native.is_some() {
             vec![signature(
                 &self.dossier.join(crate::identite::FICHIER_NATIF),
             )]
@@ -1389,7 +1413,7 @@ impl Hote for HoteService {
         {
             return Ok(Arc::clone(i));
         }
-        let i = Arc::new(if let Some(moteur) = &self.natif {
+        let i = Arc::new(if let Some(moteur) = native {
             let fichier = std::fs::File::open(self.dossier.join(crate::identite::FICHIER_NATIF))
                 .map_err(|e| format!("identité native illisible : {e}"))?;
             let mut chiffre = Vec::new();
@@ -1404,7 +1428,14 @@ impl Hote for HoteService {
             }
             identite
         } else {
-            crate::identite::charger(&self.dossier)?
+            let identite = crate::identite::charger(&self.dossier)?;
+            if let Some(attendue) = self.identite_historique {
+                let empreinte = ring::digest::digest(&ring::digest::SHA256, &identite.certificat);
+                if empreinte.as_ref() != attendue {
+                    return Err("identité historique différente de l’épinglage conservé".into());
+                }
+            }
+            identite
         });
         *place = Some((cle, Arc::clone(&i)));
         Ok(i)
@@ -1431,9 +1462,15 @@ impl Hote for HoteService {
 
     fn pc(&self) -> Value {
         let mut pc = self.coeur.vue_pc();
-        if self.natif.is_some() {
-            // Seulement sur le canal authentifié ; le certificat du moteur est celui du canal.
-            pc["diffusion"] = json!({"moteur":"natif", "protocole":1, "port":self.port_natif});
+        if let Some(moteur) = &self.natif {
+            // L’identité du nouveau transport vient du contrôle local épinglé, jamais d’une découverte.
+            let empreinte: String = moteur
+                .empreinte()
+                .iter()
+                .map(|b| format!("{b:02x}"))
+                .collect();
+            pc["diffusion"] = json!({"moteur":"natif", "protocole":1,
+                "port":self.port_natif, "empreinte":empreinte});
         }
         pc
     }

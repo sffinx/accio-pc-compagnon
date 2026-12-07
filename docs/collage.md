@@ -245,8 +245,21 @@ du certificat refusé. Aucun magasin Windows ni pilote touché. La sélection na
 par le service de production et le parcours de session iOS restent à raccorder.
 
 Le constructeur natif reçoit aussi le port QUIC explicite, non nul. Il ajoute au
-message `pc.etat` le champ `diffusion: {moteur: "natif", protocole: 1, port: …}`.
-Ce message ne circule qu’après TLS mutuel et négociation. Il ne contient pas une
-nouvelle confiance : l’identité du moteur natif est celle déjà épinglée du canal.
-Le test TLS lit et vérifie cette enveloppe. Les profils historiques n’annoncent
-pas ce champ et conservent leurs messages.
+message `pc.etat` le champ `diffusion: {moteur: "natif", protocole: 1, port: …,
+empreinte: …}`. L’empreinte est le SHA-256 du certificat natif, en 64 caractères
+hexadécimaux. Elle vient du contrôle administratif local épinglé, pas du réseau.
+Ce message ne circule qu’après TLS mutuel et négociation. Le client garde le
+certificat du canal et utilise cette empreinte uniquement pour le transport natif.
+Les profils historiques sans moteur natif n’annoncent pas ce champ.
+
+`conserver_identite_historique` permet au constructeur natif de présenter le
+certificat Accio déjà connu des téléphones. Le dossier et son empreinte attendue
+sont explicitement fournis par la migration locale ; aucun fichier présent ne
+déclenche ce choix. Une identité différente est refusée dès la construction et
+à la relecture. L’autorisation des téléphones et la révocation continuent à venir
+du moteur natif. Son registre doit donc avoir reçu les appareils conservés avant
+la bascule ; ce transfert et le service installé restent à raccorder.
+
+Le test Windows à deux identités distinctes vérifie TLS mutuel avec l’ancien
+certificat, annonce du nouveau, révocation, puis remplacement du certificat
+historique refusé. Il ne modifie aucun magasin de certificats Windows.

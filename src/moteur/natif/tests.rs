@@ -237,7 +237,7 @@ fn verifier_canal_apres_flux(
     let etat: serde_json::Value = serde_json::from_str(&client::ligne(&mut flux).unwrap()).unwrap();
     assert_eq!(
         etat["diffusion"],
-        json!({"moteur":"natif","protocole":1,"port":53202})
+        json!({"moteur":"natif","protocole":1,"port":53202,"empreinte":hex(moteur.empreinte())})
     );
     drop(flux);
     moteur.retirer(empreinte).expect("révocation réelle");
@@ -535,6 +535,17 @@ fn autorisation_relit_le_moteur_sans_cache_apres_revocation() {
 #[test]
 #[cfg(windows)]
 fn canal_natif_dpapi_tls_mutuel_et_revocation() {
+    verifier_canal_identite(false);
+}
+
+#[test]
+#[cfg(windows)]
+fn canal_natif_conserve_epinglage_historique_et_annonce_nouvelle_identite() {
+    verifier_canal_identite(true);
+}
+
+#[cfg(windows)]
+fn verifier_canal_identite(historique: bool) {
     use crate::collage::{Evenements, Hote, HoteService, Serveur, client};
     let pc = rcgen::generate_simple_self_signed(vec!["localhost".into()]).unwrap();
     let tel = rcgen::generate_simple_self_signed(vec!["client".into()]).unwrap();
@@ -581,17 +592,33 @@ fn canal_natif_dpapi_tls_mutuel_et_revocation() {
         },
         Box::new(ServiceEssai),
     );
-    let hote = Arc::new(
-        HoteService::nouveau_natif(
-            coeur,
-            crate::presse_papiers::Agent::local(),
-            dossier.clone(),
-            moteur,
-            48998,
-        )
-        .unwrap(),
-    );
-    assert_eq!(hote.identite().unwrap().certificat, cert);
+    let mut hote = HoteService::nouveau_natif(
+        coeur,
+        crate::presse_papiers::Agent::local(),
+        dossier.clone(),
+        moteur.clone(),
+        48998,
+    )
+    .unwrap();
+    let ancien_dossier = dossier.join("historique");
+    let certificat_canal = if historique {
+        let ancien = rcgen::generate_simple_self_signed(vec!["ancien-pc".into()]).unwrap();
+        std::fs::create_dir(&ancien_dossier).unwrap();
+        ecrire_identite_historique(&ancien_dossier, &ancien);
+        let empreinte = ring::digest::digest(&ring::digest::SHA256, ancien.cert.der());
+        hote = hote
+            .conserver_identite_historique(
+                ancien_dossier.clone(),
+                empreinte.as_ref().try_into().unwrap(),
+            )
+            .unwrap();
+        assert_ne!(ancien.cert.der(), &cert);
+        ancien.cert.der().clone()
+    } else {
+        cert.clone()
+    };
+    let hote = Arc::new(hote);
+    assert_eq!(hote.identite().unwrap().certificat, certificat_canal);
     let serveur = Serveur::demarrer(
         hote.clone(),
         Arc::new(Evenements::default()),
@@ -601,7 +628,7 @@ fn canal_natif_dpapi_tls_mutuel_et_revocation() {
     let cle = || PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(tel.signing_key.serialize_der()));
     let mut flux = client::connecter(
         serveur.adresse(),
-        cert.clone(),
+        certificat_canal.clone(),
         tel.cert.der().clone(),
         cle(),
     )
@@ -620,14 +647,19 @@ fn canal_natif_dpapi_tls_mutuel_et_revocation() {
     assert_eq!(etat["type"], "pc.etat");
     assert_eq!(
         etat["diffusion"],
-        json!({"moteur":"natif","protocole":1,"port":48998})
+        json!({"moteur":"natif","protocole":1,"port":48998,"empreinte":hex(moteur.empreinte())})
     );
     client::envoyer(&mut flux, b"{\"type\":\"ping\",\"id\":42}\n").unwrap();
     let pong: serde_json::Value = serde_json::from_str(&client::ligne(&mut flux).unwrap()).unwrap();
     assert_eq!(pong["type"], "pong");
     assert_eq!(pong["id"], 42);
     drop(flux);
-    let refuse = match client::connecter(serveur.adresse(), cert, tel.cert.der().clone(), cle()) {
+    let refuse = match client::connecter(
+        serveur.adresse(),
+        certificat_canal,
+        tel.cert.der().clone(),
+        cle(),
+    ) {
         Err(_) => true,
         Ok(mut flux) => {
             let _ = client::envoyer(&mut flux, b"ACCIO1\n");
@@ -648,8 +680,31 @@ fn canal_natif_dpapi_tls_mutuel_et_revocation() {
         crate::config_moteur::chiffrer_machine(autre.as_bytes(), crate::identite::ENTROPIE_NATIVE)
             .unwrap();
     std::fs::write(dossier.join(crate::identite::FICHIER_NATIF), chiffre).unwrap();
+    if historique {
+        // Le conteneur natif ne change pas l’identité du canal conservé.
+        assert!(hote.identite().is_ok());
+        ecrire_identite_historique(&ancien_dossier, &tel);
+    }
     assert!(hote.identite().is_err());
     std::fs::remove_dir_all(dossier).unwrap();
+}
+
+#[cfg(windows)]
+fn ecrire_identite_historique(
+    dossier: &std::path::Path,
+    identite: &rcgen::CertifiedKey<rcgen::KeyPair>,
+) {
+    std::fs::write(
+        dossier.join(crate::config_moteur::CERTIFICAT),
+        identite.cert.pem(),
+    )
+    .unwrap();
+    let chiffre = crate::config_moteur::chiffrer_machine(
+        identite.signing_key.serialize_pem().as_bytes(),
+        crate::identite::ENTROPIE_CLE,
+    )
+    .unwrap();
+    std::fs::write(dossier.join(crate::config_moteur::CLE), chiffre).unwrap();
 }
 
 #[test]
