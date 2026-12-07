@@ -25,6 +25,7 @@ use crate::code_manuel::CodeManuel;
 use crate::config_moteur::{self, Identifiants};
 use crate::ecran_session::{self, Mode, Possibilite};
 use crate::moteur::Moteur;
+use crate::moteur::natif::Natif;
 use crate::reseau::{Commande, EtatReseau, Pont};
 
 /// Réglages du cœur, donnés par le service
@@ -156,7 +157,7 @@ pub struct Coeur {
     abonnes: Mutex<Vec<Arc<Sortie>>>,
     /// Pont réseau en marche (le fil du service l'y met et l'en retire)
     pub pont: Mutex<Option<Pont>>,
-    moteur: Mutex<Option<Arc<Moteur>>>,
+    moteur: Mutex<Option<ControleMoteur>>,
     generation_moteur: AtomicU64,
     /// Association en cours : drapeau d'annulation
     association: Mutex<Option<Arc<AtomicBool>>>,
@@ -167,6 +168,47 @@ pub struct Coeur {
 
 /// Durée de validité d'une association (le moteur garde une demande 5 minutes)
 const DUREE_ASSOCIATION: Duration = Duration::from_secs(5 * 60);
+
+/// Sélection explicite du service ; une erreur native ne relance jamais l'ancien moteur.
+#[derive(Clone)]
+enum ControleMoteur {
+    Historique(Arc<Moteur>),
+    Natif(Arc<Natif>),
+}
+
+impl ControleMoteur {
+    fn appareils(&self) -> Result<Vec<crate::moteur::Appareil>, String> {
+        match self {
+            Self::Historique(m) => m.appareils(),
+            Self::Natif(m) => {
+                let mut ids = std::collections::HashSet::new();
+                m.appareils()?
+                    .into_iter()
+                    .map(|a| {
+                        let id = a.fingerprint.to_ascii_lowercase();
+                        if id.len() != 64
+                            || !id.bytes().all(|c| c.is_ascii_hexdigit())
+                            || !ids.insert(id.clone())
+                        {
+                            return Err("identifiant d’appareil natif invalide ou dupliqué".into());
+                        }
+                        Ok(crate::moteur::Appareil {
+                            name: a.name,
+                            uuid: id,
+                        })
+                    })
+                    .collect()
+            }
+        }
+    }
+
+    fn retirer(&self, id: &str) -> Result<bool, String> {
+        match self {
+            Self::Historique(m) => m.retirer(id),
+            Self::Natif(m) => m.retirer_identifiant(id).map(|()| true),
+        }
+    }
+}
 
 impl Coeur {
     pub fn nouveau(config: Config, service: Box<dyn Service>) -> Arc<Coeur> {
@@ -293,11 +335,13 @@ impl Coeur {
 
     /// Moteur lancé : prêt dès que son interface répond (90 s au plus)
     pub fn moteur_lance(&self) {
-        let generation = self.generation_moteur.fetch_add(1, Ordering::AcqRel) + 1;
-        if let Ok(mut m) = self.moteur.lock() {
-            *m = None;
-        }
-        self.modifier(|e| e.moteur.etat = "demarrage");
+        let generation = match self.debut_lancement() {
+            Ok(g) => g,
+            Err(e) => {
+                self.journal(&e);
+                return;
+            }
+        };
         let Some(identifiants) = self.config.identifiants.clone() else {
             return;
         };
@@ -320,12 +364,13 @@ impl Coeur {
                 .and_then(|m| m.appareils().map(|a| (m, a)));
                 match essai {
                     Ok((m, appareils)) => {
+                        let Ok(mut place) = moi.moteur.lock() else {
+                            return;
+                        };
                         if moi.generation_moteur.load(Ordering::Acquire) != generation {
                             return;
                         }
-                        if let Ok(mut place) = moi.moteur.lock() {
-                            *place = Some(Arc::new(m));
-                        }
+                        *place = Some(ControleMoteur::Historique(Arc::new(m)));
                         moi.publier_appareils(appareils);
                         moi.modifier(|e| {
                             e.moteur.etat = if e.session.active {
@@ -341,17 +386,61 @@ impl Coeur {
                 }
                 std::thread::sleep(Duration::from_millis(500));
             }
-            moi.journal(&format!("Moteur injoignable après 90 s : {derniere}"));
-            moi.modifier(|e| e.moteur.etat = "erreur");
+            if let Ok(_place) = moi.moteur.lock()
+                && moi.generation_moteur.load(Ordering::Acquire) == generation
+            {
+                moi.journal(&format!("Moteur injoignable après 90 s : {derniere}"));
+                moi.modifier(|e| e.moteur.etat = "erreur");
+            }
         });
+    }
+
+    fn debut_lancement(&self) -> Result<u64, String> {
+        let mut place = self.moteur.lock().map_err(|_| "verrou du moteur")?;
+        let generation = self.generation_moteur.fetch_add(1, Ordering::AcqRel) + 1;
+        *place = None;
+        self.modifier(|e| e.moteur.etat = "demarrage");
+        Ok(generation)
+    }
+
+    /// Le superviseur fournit le contrôle natif déjà épinglé, après son démarrage.
+    /// Même état et mêmes commandes d'appareils pour l'interface existante.
+    pub fn moteur_natif_lance(&self, moteur: Arc<Natif>) -> Result<(), String> {
+        let generation = self.debut_lancement()?;
+        let controle = ControleMoteur::Natif(moteur);
+        let reponse = controle.appareils();
+        let mut place = self.moteur.lock().map_err(|_| "verrou du moteur")?;
+        if self.generation_moteur.load(Ordering::Acquire) != generation {
+            return Err("démarrage natif annulé par le superviseur".into());
+        }
+        let appareils = match reponse {
+            Ok(a) => a,
+            Err(e) => {
+                self.modifier(|etat| etat.moteur.etat = "erreur");
+                return Err(e);
+            }
+        };
+        *place = Some(controle);
+        self.publier_appareils(appareils);
+        self.modifier(|e| {
+            e.moteur.etat = if e.session.active {
+                "en_session"
+            } else {
+                "pret"
+            }
+        });
+        self.journal("Moteur prêt (interface jointe, certificat épinglé)");
+        Ok(())
     }
 
     /// Moteur arrêté (il sera relancé), ou lancement impossible
     pub fn moteur_arrete(&self, erreur: bool) {
+        let Ok(mut place) = self.moteur.lock() else {
+            self.journal("Arrêt du moteur : verrou indisponible");
+            return;
+        };
         self.generation_moteur.fetch_add(1, Ordering::AcqRel);
-        if let Ok(mut m) = self.moteur.lock() {
-            *m = None;
-        }
+        *place = None;
         self.modifier(|e| e.moteur.etat = if erreur { "erreur" } else { "arrete" });
     }
 
@@ -458,6 +547,13 @@ impl Coeur {
     }
 
     fn moteur(&self) -> Option<Arc<Moteur>> {
+        match self.controle_moteur()? {
+            ControleMoteur::Historique(m) => Some(m),
+            ControleMoteur::Natif(_) => None,
+        }
+    }
+
+    fn controle_moteur(&self) -> Option<ControleMoteur> {
         self.moteur.lock().ok().and_then(|m| m.clone())
     }
 
@@ -482,7 +578,7 @@ impl Coeur {
     }
 
     fn rafraichir_appareils(&self) {
-        if let Some(m) = self.moteur() {
+        if let Some(m) = self.controle_moteur() {
             match m.appareils() {
                 Ok(a) => self.publier_appareils(a),
                 Err(e) => self.journal(&format!("Liste des appareils illisible : {e}")),
@@ -811,7 +907,7 @@ impl Coeur {
     fn retirer_appareil(&self, id: Option<&Value>) -> Result<Value, String> {
         let id = id.and_then(Value::as_str).ok_or("Appareil introuvable.")?;
         let moteur = self
-            .moteur()
+            .controle_moteur()
             .ok_or("Le PC se prépare. Réessayez dans un instant.")?;
         let nom = self.etat.lock().ok().and_then(|e| {
             e.appareils

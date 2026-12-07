@@ -187,6 +187,30 @@ fn registre_accepte_par_moteur_reel_et_revocation_persistante() {
         assert_eq!(initialiser(&cible, &source).unwrap(), 1);
         for etape in 0..3 {
             let (mut processus, natif) = demarrer_moteur(&exe, &ecran, &cible);
+            let natif = std::sync::Arc::new(natif);
+            let coeur = crate::coeur::Coeur::nouveau(
+                crate::coeur::Config {
+                    racine: d.clone(),
+                    journal: d.join("service.log"),
+                    moteur: d.clone(),
+                    identifiants: None,
+                    base: 48989,
+                    reseau: false,
+                    essai: false,
+                    autonome: true,
+                },
+                Box::new(SansActionMachine),
+            );
+            coeur.moteur_natif_lance(natif.clone()).unwrap();
+            let canal = crate::coeur::Canal(coeur.clone());
+            let sortie = crate::canal::tests_sortie();
+            use crate::canal::Gestionnaire;
+            let etat = canal.traiter(&json!({"id":1,"demande":"etat"}), &sortie);
+            assert_eq!(etat["donnees"]["moteur"]["etat"], "pret");
+            assert_eq!(
+                etat["donnees"]["appareils"].as_array().unwrap().len(),
+                if etape < 2 { 1 } else { 0 }
+            );
             assert!(!natif.appairage().unwrap().armed);
             assert!(natif.appareil(&refuse).unwrap().is_none());
             if etape < 2 {
@@ -200,10 +224,24 @@ fn registre_accepte_par_moteur_reel_et_revocation_persistante() {
                 assert!(natif.appareils().unwrap().is_empty());
             }
             if etape == 1 {
-                let fp = ring::digest::digest(&ring::digest::SHA256, &cert);
-                natif.retirer(fp.as_ref().try_into().unwrap()).unwrap();
+                assert_eq!(etat["donnees"]["appareils"][0]["nom"], "Téléphone privé");
+                let id = etat["donnees"]["appareils"][0]["id"].clone();
+                let refus = canal.traiter(
+                    &json!({"id":2,"demande":"appareils.retirer","parametres":{"id":"../inconnu"}}),
+                    &sortie,
+                );
+                assert_eq!(refus["ok"], false);
+                let retire = canal.traiter(
+                    &json!({"id":3,"demande":"appareils.retirer","parametres":{"id":id}}),
+                    &sortie,
+                );
+                assert_eq!(retire["ok"], true);
                 assert!(natif.appareil(&cert).unwrap().is_none());
+                let etat = canal.traiter(&json!({"id":4,"demande":"etat"}), &sortie);
+                assert!(etat["donnees"]["appareils"].as_array().unwrap().is_empty());
             }
+            coeur.moteur_arrete(false);
+            assert_eq!(coeur.vue_pc()["moteur"], "arrete");
             processus.arreter();
             assert!(initialiser(&cible, &source).is_err());
         }
@@ -212,6 +250,17 @@ fn registre_accepte_par_moteur_reel_et_revocation_persistante() {
     if let Err(e) = resultat {
         std::panic::resume_unwind(e);
     }
+}
+
+struct SansActionMachine;
+impl crate::coeur::Service for SansActionMachine {
+    fn relever_ecran(&self) -> Result<(), String> {
+        panic!("aucune lecture d’écran dans ce test")
+    }
+    fn relancer_moteur(&self) {
+        panic!("aucune relance par le cœur dans ce test")
+    }
+    fn journal(&self, _: &str) {}
 }
 
 struct Processus(std::process::Child);

@@ -292,6 +292,15 @@ fn serveur_identite(
     tls_refuse: bool,
     c: &rcgen::CertifiedKey<rcgen::KeyPair>,
 ) -> (CertificateDer<'static>, u16, thread::JoinHandle<()>) {
+    serveur_identite_avant_reponse(echanges, tls_refuse, c, None)
+}
+
+fn serveur_identite_avant_reponse(
+    echanges: Vec<Echange>,
+    tls_refuse: bool,
+    c: &rcgen::CertifiedKey<rcgen::KeyPair>,
+    mut avant: Option<Box<dyn FnOnce() + Send>>,
+) -> (CertificateDer<'static>, u16, thread::JoinHandle<()>) {
     let certificat = c.cert.der().clone();
     let cle = PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(c.signing_key.serialize_der()));
     let config =
@@ -364,6 +373,9 @@ fn serveur_identite(
                 assert!(corps.is_empty());
             }
             let flux = flux.get_mut();
+            if let Some(attendre) = avant.take() {
+                attendre();
+            }
             write!(
                 flux,
                 "HTTP/1.1 {} Test\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
@@ -829,4 +841,72 @@ fn jeton_invalide_refuse_sans_reseau() {
         assert!(Natif::ouvrir(c.cert.der().clone(), 1234, &token).is_err());
     }
     assert!(Natif::ouvrir(c.cert.der().clone(), 0, JETON).is_err());
+}
+
+#[test]
+fn retrait_natif_refuse_un_identifiant_injecte_avant_le_reseau() {
+    let c = rcgen::generate_simple_self_signed(vec!["localhost".into()]).unwrap();
+    let moteur = Natif::ouvrir(c.cert.der().clone(), 1, JETON).unwrap();
+    for id in [
+        "".to_owned(),
+        "f".repeat(63),
+        "z".repeat(64),
+        "../session/1".into(),
+        format!("{}\r\nX: test", "a".repeat(64)),
+    ] {
+        assert_eq!(
+            moteur.retirer_identifiant(&id).unwrap_err(),
+            "identifiant d’appareil natif invalide"
+        );
+    }
+}
+
+#[cfg(windows)]
+#[test]
+fn arret_du_coeur_annule_une_reponse_native_en_vol() {
+    let c = rcgen::generate_simple_self_signed(vec!["localhost".into()]).unwrap();
+    let (arrive, attendre) = std::sync::mpsc::channel();
+    let (reprendre, suite) = std::sync::mpsc::channel();
+    let (cert, port, serveur) = serveur_identite_avant_reponse(
+        vec![Echange {
+            route: "GET /api/v1/native/clients".into(),
+            corps: None,
+            statut: 200,
+            reponse: "[]".into(),
+        }],
+        false,
+        &c,
+        Some(Box::new(move || {
+            arrive.send(()).unwrap();
+            suite.recv_timeout(Duration::from_secs(3)).unwrap();
+        })),
+    );
+    let racine =
+        std::env::temp_dir().join(format!("accio-coeur-annulation-{}", std::process::id()));
+    assert!(!racine.exists());
+    let coeur = crate::coeur::Coeur::nouveau(
+        crate::coeur::Config {
+            racine: racine.clone(),
+            journal: racine.join("service.log"),
+            moteur: racine,
+            identifiants: None,
+            base: 48989,
+            reseau: false,
+            essai: false,
+            autonome: true,
+        },
+        Box::new(ServiceEssai),
+    );
+    let m = Arc::new(Natif::ouvrir(cert, port, JETON).unwrap());
+    let autre = coeur.clone();
+    let lancement = thread::spawn(move || autre.moteur_natif_lance(m));
+    attendre.recv_timeout(Duration::from_secs(3)).unwrap();
+    coeur.moteur_arrete(false);
+    reprendre.send(()).unwrap();
+    assert_eq!(
+        lancement.join().unwrap().unwrap_err(),
+        "démarrage natif annulé par le superviseur"
+    );
+    serveur.join().unwrap();
+    assert_eq!(coeur.vue_pc()["moteur"], "arrete");
 }

@@ -257,6 +257,15 @@ renvoie cette source, qui peut appartenir à la carte physique. Une disposition
 incohérente est refusée. Cette commande est en lecture seule et ne prépare pas
 l’écran à la place du parcours de session.
 
+Le superviseur peut ensuite publier le contrôle épinglé par
+`Coeur::moteur_natif_lance`. La liste et `appareils.retirer` gardent le contrat JSON
+de l’interface ; l’identifiant opaque d’un appareil natif est son empreinte stable,
+et son nom conserve les choix d’écran existants. La révocation passe par l’API native
+et la liste est relue. Les réponses d’un lancement annulé ne peuvent pas rétablir
+l’état prêt après l’arrêt. Cette sélection est explicite et ne déclenche aucun repli
+vers le moteur historique. Le superviseur installé et la nouvelle association
+doivent encore être raccordés avant la bascule du produit.
+
 `HoteService::nouveau_natif` sélectionne explicitement l’identité native DPAPI et le
 contrôle administratif HTTPS épinglé. Les messages du canal restent identiques. La
 présence d’un fichier natif sur disque ne provoque aucune bascule. Le certificat du

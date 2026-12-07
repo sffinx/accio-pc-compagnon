@@ -132,10 +132,18 @@ impl Natif {
 
     /// Le moteur révoque le certificat et ferme ses sessions actives.
     pub fn retirer(&self, empreinte: &[u8; 32]) -> Result<(), String> {
+        self.retirer_identifiant(&hex(empreinte))
+    }
+
+    /// Identifiant stable de la liste native, jamais un fragment de route fourni librement.
+    pub fn retirer_identifiant(&self, identifiant: &str) -> Result<(), String> {
+        if identifiant.len() != 64 || !identifiant.bytes().all(|c| c.is_ascii_hexdigit()) {
+            return Err("identifiant d’appareil natif invalide".into());
+        }
         self.controle
             .requete(
                 "DELETE",
-                &format!("/api/v1/native/clients/{}", hex(empreinte)),
+                &format!("/api/v1/native/clients/{identifiant}"),
                 None,
             )
             .map(|_| ())
