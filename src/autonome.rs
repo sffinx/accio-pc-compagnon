@@ -190,12 +190,8 @@ fn profil() -> Result<PathBuf, String> {
     Ok(chemin)
 }
 
-fn ouvrir_journal(chemin: &Path) -> Result<std::fs::File, String> {
-    std::fs::OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(chemin)
-        .map_err(|e| format!("Ouverture du journal autonome : {e}"))
+fn ouvrir_journal(chemin: &Path) -> Result<std::io::PipeWriter, String> {
+    crate::journal::sortie(chemin.to_owned()).map_err(|e| format!("Journal autonome : {e}"))
 }
 struct Local(PathBuf);
 impl coeur::Service for Local {
@@ -204,9 +200,7 @@ impl coeur::Service for Local {
     }
     fn relancer_moteur(&self) {}
     fn journal(&self, ligne: &str) {
-        if let Ok(mut f) = ouvrir_journal(&self.0) {
-            let _ = writeln!(f, "{ligne}");
-        }
+        let _ = crate::journal::ecrire(&self.0, format!("{ligne}\n").as_bytes());
     }
 }
 
