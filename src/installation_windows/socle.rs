@@ -202,8 +202,9 @@ fn execution(
 ) -> Result<(Service, PareFeu), String> {
     let exe = version.join("accio-pc.exe");
     let moteur = version.join("engine");
+    let natif = paquet.manifeste().moteur_natif;
     let canal = crate::service::CanalService {
-        natif: None,
+        natif: natif.then(|| espace.join("Moteur/Punktfunk")),
         identifiants: espace.join("Moteur/identifiants.dpapi"),
         essai: lieux.essai,
     };
@@ -232,13 +233,21 @@ fn execution(
             .push("--coordination-diffusion-v1".into());
     }
     let programmes = crate::pare_feu::Programmes {
-        moteur: moteur.join(crate::config_moteur::EXECUTABLE),
+        moteur: moteur.join(if natif {
+            "punktfunk-host.exe"
+        } else {
+            crate::config_moteur::EXECUTABLE
+        }),
         compagnon: exe,
         pont: version.join("accio-pc-reseau.exe"),
         base,
     };
     let feu = PareFeu {
-        regles: crate::pare_feu::regles_installation(&programmes, lieux.essai)?,
+        regles: if natif {
+            crate::pare_feu::regles_installation_natives(&programmes, lieux.essai)?
+        } else {
+            crate::pare_feu::regles_installation(&programmes, lieux.essai)?
+        },
     };
     Ok((service, feu))
 }

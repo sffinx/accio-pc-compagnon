@@ -125,12 +125,36 @@ pub fn regles(p: &Programmes) -> Result<Vec<Regle>, String> {
 
 /// Règles persistantes d'une installation précise. Le collage gère sa règle pendant l'écoute.
 pub fn regles_installation(p: &Programmes, essai: bool) -> Result<Vec<Regle>, String> {
+    nommer_installation(regles(p)?, p, essai)
+}
+
+/// Punktfunk n’expose que QUIC ; le canal Accio et le pont gardent leurs règles existantes.
+pub fn regles_natives(p: &Programmes) -> Result<Vec<Regle>, String> {
+    let media = crate::ports::port(p.base, 9).ok_or("port média natif invalide")?;
+    let mut liste = regles(p)?;
+    liste.retain(|r| r.programme != p.moteur || r.protocole != Protocole::Tcp);
+    for r in &mut liste {
+        if r.programme == p.moteur {
+            r.ports = Some(media.to_string());
+        }
+    }
+    Ok(liste)
+}
+
+pub fn regles_installation_natives(p: &Programmes, essai: bool) -> Result<Vec<Regle>, String> {
+    nommer_installation(regles_natives(p)?, p, essai)
+}
+
+fn nommer_installation(
+    mut liste: Vec<Regle>,
+    p: &Programmes,
+    essai: bool,
+) -> Result<Vec<Regle>, String> {
     let prefixe = if essai {
         "Accio PC - installation essai"
     } else {
         "Accio PC - socle"
     };
-    let mut liste = regles(p)?;
     liste.retain(|r| r.programme != p.compagnon);
     for (i, regle) in liste.iter_mut().enumerate() {
         regle.nom = format!("{prefixe} - {}", i + 1);
@@ -374,7 +398,14 @@ fn retirer_avec(r: &INetFwRules, programmes: &[&Path]) -> Result<usize, String> 
 /// Pose les règles d'Accio PC (droits d'administrateur). Idempotente. Rend le nombre de
 /// règles posées et le nombre de règles retirées avant.
 pub fn installer(p: &Programmes) -> Result<(usize, usize), String> {
-    let liste = regles(p)?;
+    installer_regles(p, regles(p)?)
+}
+
+pub fn installer_natif(p: &Programmes) -> Result<(usize, usize), String> {
+    installer_regles(p, regles_natives(p)?)
+}
+
+fn installer_regles(p: &Programmes, liste: Vec<Regle>) -> Result<(usize, usize), String> {
     let _com = Com::initialiser()?;
     let politique = politique()?;
     // SAFETY: objet COM valide.
@@ -576,6 +607,23 @@ mod tests {
     fn port_de_base_invalide() {
         assert!(regles(&programmes(2)).is_err());
         assert!(regles(&programmes(65530)).is_err());
+    }
+
+    #[test]
+    fn natif_limite_au_media_et_au_canal_sans_administration() {
+        let p = programmes(48989);
+        let r = regles_natives(&p).unwrap();
+        assert_eq!(r.len(), 3);
+        let media: Vec<_> = r.iter().filter(|r| r.programme == p.moteur).collect();
+        assert_eq!(media.len(), 1);
+        assert_eq!(media[0].protocole, Protocole::Udp);
+        assert_eq!(media[0].ports.as_deref(), Some("48998"));
+        assert!(media[0].local);
+        let canal = r.iter().find(|r| r.programme == p.compagnon).unwrap();
+        assert_eq!(canal.ports.as_deref(), Some("48986"));
+        assert!(canal.local);
+        assert_eq!(regles_installation_natives(&p, true).unwrap().len(), 2);
+        assert!(regles_natives(&programmes(65530)).is_err());
     }
 
     /// Lecture seule : marche sans droits d'administrateur

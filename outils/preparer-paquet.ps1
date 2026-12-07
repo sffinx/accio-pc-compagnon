@@ -31,20 +31,29 @@ if ($avecEditeurs) {
 }
 $profilNvidia = $false
 $coordinationDiffusion = $false
+$moteurNatif = $false
 if ($PSBoundParameters.ContainsKey('ConfigurationMoteur') -or (Test-Path -LiteralPath $ConfigurationMoteur)) {
     $configuration = Get-Item -LiteralPath $ConfigurationMoteur
     if ($configuration.Length -gt 4096) { throw 'Configuration du moteur trop grande.' }
     $options = Get-Content -LiteralPath $configuration.FullName -Raw | ConvertFrom-Json -AsHashtable
     if ($options -isnot [System.Collections.IDictionary] -or
-        @($options.Keys | Where-Object { $_ -cnotin 'profil_nvidia', 'coordination_diffusion' }).Count -or
+        @($options.Keys | Where-Object { $_ -cnotin 'profil_nvidia', 'coordination_diffusion', 'moteur_natif' }).Count -or
         $options.profil_nvidia -isnot [bool] -or
-        ($options.ContainsKey('coordination_diffusion') -and $options.coordination_diffusion -isnot [bool])) {
+        ($options.ContainsKey('coordination_diffusion') -and $options.coordination_diffusion -isnot [bool]) -or
+        ($options.ContainsKey('moteur_natif') -and $options.moteur_natif -isnot [bool])) {
         throw 'Configuration du profil graphique du moteur invalide.'
     }
     $profilNvidia = $options.profil_nvidia
     $coordinationDiffusion = $options.coordination_diffusion -eq $true
+    $moteurNatif = $options.moteur_natif -eq $true
 } elseif ($avecEditeurs) {
     throw 'La configuration du moteur est nécessaire pour préparer une distribution.'
+}
+if ($moteurNatif -and ($profilNvidia -or $coordinationDiffusion)) {
+    throw 'Options historiques incompatibles avec le moteur natif.'
+}
+if ($moteurNatif -and !$PSBoundParameters.ContainsKey('LicencesMoteur')) {
+    throw 'Les licences du moteur natif doivent être fournies explicitement.'
 }
 $fichiers = [ordered]@{
     'accio-pc.exe' = $Compagnon
@@ -84,8 +93,12 @@ if ($PSBoundParameters.ContainsKey('CertificatAlpha')) {
 }
 if ($liste.Length -gt 1MB) { throw 'Inventaire du moteur trop grand.' }
 $relatifs = Get-Content -LiteralPath $liste.FullName -Raw | ConvertFrom-Json -NoEnumerate
-if ($relatifs -isnot [array] -or $relatifs.Count -gt 1024 -or $relatifs -notcontains 'accio-pc-moteur.exe') {
+$executableMoteur = if ($moteurNatif) { 'punktfunk-host.exe' } else { 'accio-pc-moteur.exe' }
+if ($relatifs -isnot [array] -or $relatifs.Count -gt 1024 -or $relatifs -notcontains $executableMoteur) {
     throw 'Inventaire du moteur incomplet ou invalide.'
+}
+if ($moteurNatif -and ($relatifs -notcontains 'punktfunk-capture-worker.exe' -or $relatifs -contains 'accio-pc-moteur.exe')) {
+    throw 'Inventaire du moteur natif incohérent.'
 }
 foreach ($relatif in $relatifs) {
     if ($relatif -isnot [string] -or $relatif.Length -gt 230) { throw 'Chemin de moteur invalide.' }
@@ -142,6 +155,7 @@ try {
         if ($uri.Scheme -ne 'https' -or $uri.UserInfo -or $uri.Query -or $uri.Fragment) { throw 'Adresse HTTPS de publication invalide.' }
         $manifeste.source_mise_a_jour = $SourceMiseAJour
     }
+    if ($moteurNatif) { $manifeste.moteur_natif = $true }
     if ($avecEditeurs) {
         $manifeste.editeurs = [ordered]@{ ecran = $EditeursEcran; manette = $EditeursManette }
     }

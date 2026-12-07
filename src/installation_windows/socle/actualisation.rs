@@ -16,6 +16,7 @@ fn pilotes_compatibles(actif: &Manifeste, futur: &Manifeste) -> bool {
     };
     actif.coordination_diffusion
         && futur.coordination_diffusion
+        && actif.moteur_natif == futur.moteur_natif
         && actif.source_mise_a_jour.is_some() == futur.source_mise_a_jour.is_some()
         && actif.profil_nvidia == futur.profil_nvidia
         && pilotes(actif) == pilotes(futur)

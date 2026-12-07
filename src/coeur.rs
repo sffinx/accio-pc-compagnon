@@ -35,6 +35,7 @@ pub struct Config {
     pub journal: PathBuf,
     /// Dossier du moteur (son exécutable)
     pub moteur: PathBuf,
+    pub moteur_natif: bool,
     pub identifiants: Option<Identifiants>,
     /// Port de base (`ports`) : moteur, pare-feu, QR code
     pub base: u16,
@@ -989,7 +990,11 @@ impl Coeur {
 
     fn programmes(&self) -> Result<crate::pare_feu::Programmes, String> {
         Ok(crate::pare_feu::Programmes {
-            moteur: self.config.moteur.join(config_moteur::EXECUTABLE),
+            moteur: self.config.moteur.join(if self.config.moteur_natif {
+                "punktfunk-host.exe"
+            } else {
+                config_moteur::EXECUTABLE
+            }),
             compagnon: std::env::current_exe().map_err(|e| e.to_string())?,
             pont: crate::reseau::chemin_exe()?,
             base: self.config.base,
@@ -1001,10 +1006,13 @@ impl Coeur {
             return Err("Cette commande nécessite le service.".into());
         }
         let mut problemes = Vec::new();
-        match self
-            .programmes()
-            .and_then(|p| crate::pare_feu::installer(&p))
-        {
+        match self.programmes().and_then(|p| {
+            if self.config.moteur_natif {
+                crate::pare_feu::installer_natif(&p)
+            } else {
+                crate::pare_feu::installer(&p)
+            }
+        }) {
             Ok((posees, retirees)) => self.journal(&format!(
                 "Réparation : pare-feu remis en état ({posees} règles, {retirees} retirées avant)"
             )),
@@ -1254,6 +1262,7 @@ mod tests {
                 racine: racine.to_owned(),
                 journal: racine.join("service.log"),
                 moteur: racine.to_owned(),
+                moteur_natif: false,
                 identifiants: None,
                 base: 48989,
                 reseau: true,

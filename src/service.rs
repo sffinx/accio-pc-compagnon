@@ -127,9 +127,6 @@ pub fn executer(
     canal: CanalService,
     coordination_diffusion: bool,
 ) -> Result<(), String> {
-    if canal.natif.is_some() && !canal.essai {
-        return Err("profil natif du service réservé au laboratoire pendant la migration".into());
-    }
     REGLAGES
         .set(Reglages {
             nom: nom.into(),
@@ -298,6 +295,7 @@ fn boucle(r: &'static Reglages) -> Result<(), String> {
                 .map_or_else(|| PathBuf::from("."), Path::to_path_buf),
             journal: r.journal.clone(),
             moteur: r.moteur.clone(),
+            moteur_natif: r.canal.natif.is_some(),
             base,
             identifiants,
             reseau: r.reseau.is_some(),

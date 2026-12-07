@@ -6,6 +6,16 @@ La CLI installe les composants Windows. Un paquet qui déclare une source HTTPS 
 
 ## Alpha privée sous Windows 11 x64
 
+Le manifeste signé sélectionne le moteur par `moteur_natif` (absent ou faux pour
+les paquets historiques). Un paquet natif exige `punktfunk-host.exe` et son
+processus de capture, interdit le mélange avec l’ancien moteur et désactive les
+options NVIDIA et de coordination propres à celui-ci. Son registre et son identité
+restent sous `Socle/Moteur/Punktfunk`, protégés et retirés avec les données du socle
+uniquement si leur suppression est demandée. Le canal conserve l’identité historique
+lorsqu’elle existe. La réparation du pare-feu respecte aussi cette sélection.
+La bascule à chaud entre moteurs différents est refusée. Le paquet natif reste en
+validation en VM ; cette déclaration ne vaut pas validation du parcours des testeurs.
+
 Le compagnon et l’installateur sont propriétaires. Le budget de signature des exécutables est de 0 €. L’assembleur autosigne l’EXE pour identifier cette livraison dans la politique de la VM administrée. Sur un poste vierge, l’UAC peut afficher « Éditeur inconnu ». Le pilote possède son propre certificat.
 
 Si SmartScreen le propose, le testeur peut accepter « Exécuter quand même ». Si Smart App Control bloque l’application, le testeur peut choisir de le désactiver manuellement. Cette décision réduit la protection de l’ensemble du PC pendant la désactivation. Les versions de Windows 11 disposant des mises à jour correspondantes permettent de le réactiver sans réinstallation. [Paramètres SmartScreen](https://learn.microsoft.com/en-us/windows/security/operating-system-security/virus-and-threat-protection/microsoft-defender-smartscreen/available-settings) · [FAQ Smart App Control](https://support.microsoft.com/fr-fr/windows/security/threat-malware-protection/smart-app-control-frequently-asked-questions)
@@ -95,9 +105,11 @@ ressources de diffusion, les fichiers de licence et les deux pilotes, puis écri
 La compilation du moteur fournit `fichiers-moteur.json` avec les chemins relatifs à distribuer.
 Pour un artefact plus ancien, fournir cette liste explicitement avec `-InventaireMoteur`.
 L'assemblage conserve les sous-dossiers et copie uniquement les entrées déclarées.
-`-LicencesMoteur` désigne le dossier de mentions associé à ce moteur. Le point d'entrée de
-distribution est `engine/accio-pc-moteur.exe`. Une migration vers Punktfunk devra aussi adapter
-les arguments, le protocole de session et la capture d'écran, et les éprouver avec le client.
+`-LicencesMoteur` désigne le dossier de mentions associé à ce moteur. Pour Punktfunk,
+fournir explicitement ses notices, `moteur-natif/fichiers-moteur.json` et
+`moteur-natif/installation-moteur.json`. Le point d’entrée est alors
+`engine/punktfunk-host.exe`, accompagné de `punktfunk-capture-worker.exe`.
+Les paquets historiques conservent `engine/accio-pc-moteur.exe`.
 
 Pour une distribution signée, utiliser les binaires définitifs et le catalogue du pilote signé
 avant de préparer le paquet. Passer `-EditeursEcran` et `-EditeursManette` au script,

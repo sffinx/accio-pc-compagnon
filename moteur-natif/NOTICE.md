@@ -8,11 +8,16 @@ sont fixées dans `source.json`, identiques à celles du client iOS.
 GitHub Actions construit le moteur et son processus de capture avec le runtime
 C statique. Cet artefact de validation n’est pas encore incorporé à l’installateur.
 Le service courant conserve son moteur jusqu’à la validation du parcours complet.
+Le manifeste signé peut sélectionner explicitement `moteur_natif`, avec les deux
+binaires de `fichiers-moteur.json` et les options de `installation-moteur.json`.
+Le socle prépare alors le profil natif et ses règles réseau. L’installateur natif
+doit encore être validé en VM avant toute distribution aux testeurs.
+Le préparateur exige un dossier de licences natif explicite, incluant les dépendances.
 
 Le pont réseau accepte `-natif` : seul UDP `base + 9` transporte les échanges
 natifs chiffrés, avec TCP `base - 3` pour le canal Accio existant. L’hôte natif
 doit être lancé explicitement sur `base + 9`. Son endpoint partage ce socket
 entre QUIC et les médias chiffrés. L’administration reste locale ; aucun port
-historique supplémentaire n’est ouvert en mode natif. Le service ne sélectionne
-pas encore ce mode. Les tests utilisent une coordination Tailscale locale,
+historique supplémentaire n’est ouvert en mode natif. Le service sélectionne
+ce mode lorsqu’il reçoit son dossier natif explicite. Les tests utilisent une coordination Tailscale locale,
 sans compte externe, et vérifient les échanges, les refus et la pause/reprise.

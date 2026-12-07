@@ -236,6 +236,7 @@ pub fn heberger() -> Result<(), String> {
             racine: racine.clone(),
             journal: journal.clone(),
             moteur: moteur.clone(),
+            moteur_natif: false,
             identifiants: Some(config.identifiants),
             base,
             reseau: true,

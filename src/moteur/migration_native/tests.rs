@@ -198,6 +198,7 @@ fn registre_accepte_par_moteur_reel_et_revocation_persistante() {
                     reseau: false,
                     essai: false,
                     autonome: true,
+                    moteur_natif: true,
                 },
                 Box::new(SansActionMachine),
             );

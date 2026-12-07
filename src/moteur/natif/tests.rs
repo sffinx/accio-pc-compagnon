@@ -190,6 +190,7 @@ fn verifier_canal_apres_flux(
             reseau: false,
             essai: false,
             autonome: true,
+            moteur_natif: true,
         },
         Box::new(ServiceEssai),
     );
@@ -601,6 +602,7 @@ fn verifier_canal_identite(historique: bool) {
             reseau: false,
             essai: false,
             autonome: true,
+            moteur_natif: true,
         },
         Box::new(ServiceEssai),
     );
@@ -912,6 +914,7 @@ fn arret_du_coeur_annule_une_reponse_native_en_vol() {
             reseau: false,
             essai: false,
             autonome: true,
+            moteur_natif: true,
         },
         Box::new(ServiceEssai),
     );

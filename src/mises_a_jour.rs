@@ -46,6 +46,8 @@ pub struct Manifeste {
     pub profil_nvidia: bool,
     #[serde(default)]
     pub coordination_diffusion: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub moteur_natif: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub source_mise_a_jour: Option<String>,
     pub fichiers: Vec<Fichier>,
@@ -130,20 +132,46 @@ fn verifier_avec_cle(
     if !noms.contains("accio-pc.exe") {
         return Err("Exécutable du socle absent du manifeste.".into());
     }
+    if m.moteur_natif {
+        if m.profil_nvidia || m.coordination_diffusion {
+            return Err("Options historiques incompatibles avec le moteur natif.".into());
+        }
+        for nom in [
+            "engine/punktfunk-host.exe",
+            "engine/punktfunk-capture-worker.exe",
+        ] {
+            if !noms.contains(nom) {
+                return Err(format!("Composant du moteur natif absent : {nom}."));
+            }
+        }
+        if noms.contains("engine/accio-pc-moteur.exe") {
+            return Err("Deux moteurs différents dans le même paquet.".into());
+        }
+    }
     Ok(m)
 }
 
 /// Contrat du paquet complet installé sur le PC, indépendant du protocole de diffusion.
 fn verifier_contenu_socle(m: &Manifeste) -> Result<(), String> {
+    let moteur: &[&str] = if m.moteur_natif {
+        &[
+            "engine/punktfunk-host.exe",
+            "engine/punktfunk-capture-worker.exe",
+        ]
+    } else {
+        &["engine/accio-pc-moteur.exe"]
+    };
     for requis in [
         "accio-pc.exe",
         "accio-pc-reseau.exe",
-        "engine/accio-pc-moteur.exe",
         "pilotes/ecran/AccioVDD.inf",
         "pilotes/ecran/AccioVDD.cat",
         "pilotes/ecran/AccioVDD.dll",
         "pilotes/manette/ViGEmBus.exe",
-    ] {
+    ]
+    .into_iter()
+    .chain(moteur.iter().copied())
+    {
         if !m
             .fichiers
             .iter()
@@ -418,6 +446,7 @@ pub(crate) mod tests {
             editeurs: None,
             profil_nvidia: false,
             coordination_diffusion: false,
+            moteur_natif: false,
             source_mise_a_jour: None,
             fichiers: vec![Fichier {
                 chemin: "accio-pc.exe".into(),
@@ -436,6 +465,44 @@ pub(crate) mod tests {
             Version(0, 1, 0),
             26100,
         )
+    }
+
+    #[test]
+    fn paquet_natif_exige_ses_deux_binaires_et_refuse_un_melange() {
+        let c = cle();
+        let mut m = manifeste();
+        let ancien = serde_json::to_value(&m).unwrap();
+        assert!(ancien.get("moteur_natif").is_none());
+        assert!(
+            !serde_json::from_value::<Manifeste>(ancien)
+                .unwrap()
+                .moteur_natif
+        );
+        m.moteur_natif = true;
+        assert!(verifier_test(&m, &c).is_err());
+        for chemin in [
+            "engine/punktfunk-host.exe",
+            "engine/punktfunk-capture-worker.exe",
+        ] {
+            m.fichiers.push(Fichier {
+                chemin: chemin.into(),
+                taille: 1,
+                sha256: "00".repeat(32),
+            });
+        }
+        assert!(verifier_test(&m, &c).unwrap().moteur_natif);
+        m.profil_nvidia = true;
+        assert!(verifier_test(&m, &c).is_err());
+        m.profil_nvidia = false;
+        m.coordination_diffusion = true;
+        assert!(verifier_test(&m, &c).is_err());
+        m.coordination_diffusion = false;
+        m.fichiers.push(Fichier {
+            chemin: "engine/accio-pc-moteur.exe".into(),
+            taille: 1,
+            sha256: "00".repeat(32),
+        });
+        assert!(verifier_test(&m, &c).is_err());
     }
 
     #[test]
@@ -542,6 +609,25 @@ pub(crate) mod tests {
             "pilotes/ecran/AccioVDD.cat",
             "pilotes/ecran/AccioVDD.dll",
             "pilotes/manette/ViGEmBus.exe",
+        ] {
+            m.fichiers.push(Fichier {
+                chemin: chemin.into(),
+                ..exemple.clone()
+            });
+        }
+        assert!(verifier_contenu_socle(&m).is_ok());
+        for i in 0..m.fichiers.len() {
+            let mut incomplet = m.clone();
+            incomplet.fichiers.remove(i);
+            assert!(verifier_contenu_socle(&incomplet).is_err());
+        }
+        m.moteur_natif = true;
+        m.fichiers
+            .retain(|f| f.chemin != "engine/accio-pc-moteur.exe");
+        assert!(verifier_contenu_socle(&m).is_err());
+        for chemin in [
+            "engine/punktfunk-host.exe",
+            "engine/punktfunk-capture-worker.exe",
         ] {
             m.fichiers.push(Fichier {
                 chemin: chemin.into(),

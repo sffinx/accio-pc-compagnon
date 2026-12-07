@@ -153,6 +153,7 @@ mod tests {
             editeurs: None,
             profil_nvidia: false,
             coordination_diffusion: false,
+            moteur_natif: false,
             source_mise_a_jour: None,
             fichiers: vec![Fichier {
                 chemin: "accio-pc.exe".into(),
