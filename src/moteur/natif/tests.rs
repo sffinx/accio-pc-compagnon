@@ -38,15 +38,27 @@ fn controle_du_moteur_reel() {
         .expect("port explicite")
         .parse()
         .expect("port valide");
-    let certificat = CertificateDer::from_pem_file(dossier.join("native-cert.pem"))
-        .expect("certificat du moteur isolé");
+    let certificat = match std::env::var("ACCIO_NATIVE_CONTROL_TEST_IDENTITY").as_deref() {
+        Ok("pem") => CertificateDer::from_pem_file(dossier.join("native-cert.pem"))
+            .expect("certificat du moteur isolé"),
+        #[cfg(windows)]
+        Ok("dpapi") => {
+            crate::identite::dechiffrer_natif(
+                &std::fs::read(dossier.join(crate::identite::FICHIER_NATIF))
+                    .expect("conteneur isolé"),
+            )
+            .expect("identité DPAPI du moteur isolé")
+            .certificat
+        }
+        _ => panic!("format d’identité du laboratoire explicite requis : pem ou dpapi"),
+    };
     let fichier =
         std::fs::read_to_string(dossier.join("mgmt-token")).expect("jeton du moteur isolé");
     let jeton = fichier
         .trim()
         .strip_prefix("PUNKTFUNK_MGMT_TOKEN=")
         .expect("format du jeton");
-    let client = Natif::ouvrir(certificat.clone(), port, jeton).expect("contrôle natif");
+    let client = Arc::new(Natif::ouvrir(certificat.clone(), port, jeton).expect("contrôle natif"));
     let avant = client.appairage().expect("état initial");
     assert!(avant.enabled && !avant.armed && avant.paired_clients == 0);
     assert!(client.appareils().expect("liste initiale").is_empty());
@@ -67,12 +79,16 @@ fn controle_du_moteur_reel() {
             .contains("identifiants refusés")
     );
     if let Some(executable) = std::env::var_os("ACCIO_NATIVE_STREAM_TEST_EXE") {
-        verifier_flux_reel(&client, executable);
+        verifier_flux_reel(&client, executable, &dossier);
     }
 }
 
 /// Le client C reçoit ses secrets par stdin ; sa durée et sa révocation sont bornées.
-fn verifier_flux_reel(client: &Natif, executable: std::ffi::OsString) {
+fn verifier_flux_reel(
+    client: &Arc<Natif>,
+    executable: std::ffi::OsString,
+    dossier: &std::path::Path,
+) {
     use std::process::{Command, Stdio};
     let identite = rcgen::generate_simple_self_signed(vec!["accio-test".into()])
         .expect("identité de laboratoire");
@@ -90,6 +106,7 @@ fn verifier_flux_reel(client: &Natif, executable: std::ffi::OsString) {
         .stdin(Stdio::piped())
         .spawn()
         .expect("client natif de laboratoire");
+    let mut revoque = false;
     let resultat = (|| -> Result<(), String> {
         let mut entree = enfant.stdin.take().ok_or("entrée du client absente")?;
         writeln!(
@@ -128,12 +145,21 @@ fn verifier_flux_reel(client: &Natif, executable: std::ffi::OsString) {
         {
             return Err("client associé absent du moteur".into());
         }
+        #[cfg(windows)]
+        {
+            verifier_canal_apres_flux(client, dossier, &identite, &empreinte);
+            revoque = true;
+        }
         Ok(())
     })();
     let _ = enfant.kill();
     let _ = enfant.wait();
     let fermeture = client.fermer_appairage();
-    let retrait = client.retirer(&empreinte);
+    let retrait = if revoque {
+        Ok(())
+    } else {
+        client.retirer(&empreinte)
+    };
     resultat.expect("flux natif complet");
     fermeture.expect("fermeture de l’association");
     retrait.expect("révocation du client C");
@@ -143,6 +169,106 @@ fn verifier_flux_reel(client: &Natif, executable: std::ffi::OsString) {
             .expect("liste après révocation")
             .is_empty()
     );
+}
+
+/// Même identité et même liste réelle que le flux natif, sans toucher à l’affichage.
+#[cfg(windows)]
+fn verifier_canal_apres_flux(
+    moteur: &Arc<Natif>,
+    dossier: &std::path::Path,
+    telephone: &rcgen::CertifiedKey<rcgen::KeyPair>,
+    empreinte: &[u8; 32],
+) {
+    use crate::collage::{Evenements, Hote, HoteService, Serveur, client};
+    let coeur = crate::coeur::Coeur::nouveau(
+        crate::coeur::Config {
+            racine: dossier.into(),
+            journal: dossier.join("canal-test.log"),
+            moteur: dossier.into(),
+            identifiants: None,
+            base: 53193,
+            reseau: false,
+            essai: false,
+            autonome: true,
+        },
+        Box::new(ServiceEssai),
+    );
+    let hote = Arc::new(
+        HoteService::nouveau_natif(
+            coeur,
+            crate::presse_papiers::Agent::local(),
+            dossier.into(),
+            moteur.clone(),
+            53202,
+        )
+        .expect("canal du moteur réel"),
+    );
+    let certificat = hote
+        .identite()
+        .expect("identité DPAPI réelle")
+        .certificat
+        .clone();
+    let serveur = Serveur::demarrer(
+        hote,
+        Arc::new(Evenements::default()),
+        "127.0.0.1:0".parse().unwrap(),
+    )
+    .expect("écoute du canal réel");
+    let cle = || {
+        PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(
+            telephone.signing_key.serialize_der(),
+        ))
+    };
+    let mut flux = client::connecter(
+        serveur.adresse(),
+        certificat.clone(),
+        telephone.cert.der().clone(),
+        cle(),
+    )
+    .expect("client natif reconnu sur ACCIO1");
+    client::envoyer(
+        &mut flux,
+        b"ACCIO1\n{\"type\":\"bonjour\",\"protocole\":1}\n",
+    )
+    .unwrap();
+    let bonjour: serde_json::Value =
+        serde_json::from_str(&client::ligne(&mut flux).unwrap()).unwrap();
+    assert_eq!(bonjour["type"], "bonjour");
+    let etat: serde_json::Value = serde_json::from_str(&client::ligne(&mut flux).unwrap()).unwrap();
+    assert_eq!(
+        etat["diffusion"],
+        json!({"moteur":"natif","protocole":1,"port":53202})
+    );
+    drop(flux);
+    moteur.retirer(empreinte).expect("révocation réelle");
+    let refuse = match client::connecter(
+        serveur.adresse(),
+        certificat,
+        telephone.cert.der().clone(),
+        cle(),
+    ) {
+        Err(_) => true,
+        Ok(mut flux) => {
+            let _ = client::envoyer(&mut flux, b"ACCIO1\n");
+            client::ligne(&mut flux).is_err()
+        }
+    };
+    assert!(refuse, "client révoqué encore accepté par ACCIO1");
+    serveur.arreter();
+    println!("Canal ACCIO1 réel : identité DPAPI, état natif et révocation validés.");
+}
+
+#[cfg(windows)]
+struct ServiceEssai;
+#[cfg(windows)]
+impl crate::coeur::Service for ServiceEssai {
+    fn relever_ecran(&self) -> Result<(), String> {
+        Ok(())
+    }
+    fn relancer_moteur(&self) {
+        panic!("aucune relance dans cet essai");
+    }
+    fn journal(&self, _: &str) {}
 }
 
 struct Echange {
@@ -410,16 +536,6 @@ fn autorisation_relit_le_moteur_sans_cache_apres_revocation() {
 #[cfg(windows)]
 fn canal_natif_dpapi_tls_mutuel_et_revocation() {
     use crate::collage::{Evenements, Hote, HoteService, Serveur, client};
-    struct ServiceEssai;
-    impl crate::coeur::Service for ServiceEssai {
-        fn relever_ecran(&self) -> Result<(), String> {
-            Ok(())
-        }
-        fn relancer_moteur(&self) {
-            panic!("aucune relance dans cet essai");
-        }
-        fn journal(&self, _: &str) {}
-    }
     let pc = rcgen::generate_simple_self_signed(vec!["localhost".into()]).unwrap();
     let tel = rcgen::generate_simple_self_signed(vec!["client".into()]).unwrap();
     let fp = hex(ring::digest::digest(&ring::digest::SHA256, tel.cert.der())
