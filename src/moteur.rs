@@ -21,6 +21,8 @@ use rustls::{ClientConfig, ClientConnection, DigitallySignedStruct, SignatureSch
 use serde::Deserialize;
 use serde_json::{Value, json};
 
+#[cfg(windows)]
+pub mod migration_native;
 pub mod natif;
 
 /// Demande d'appairage d'un appareil, en attente du code

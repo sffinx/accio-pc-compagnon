@@ -225,6 +225,29 @@ Code partagé indépendant : `protocole/`, dépendances Serde et serde_json seul
 
 ## Canal du moteur natif
 
+La reprise locale des associations est implémentée dans `moteur::migration_native`.
+Le service de migration doit arrêter les moteurs et fournir les octets du registre
+historique depuis son dossier de confiance. `initialiser` crée uniquement un nouveau
+dossier natif protégé, puis publie atomiquement le registre et son reçu : nom exact,
+SHA-256 du certificat, droits complets versionnés pour les appareils activés,
+correspondance des UUID et empreinte du registre source. Les appareils désactivés ne
+figurent pas dans la liste native. Le registre historique reste intact.
+
+Un dossier déjà présent est toujours refusé, même si sa liste a été vidée ou supprimée :
+réexécuter la migration ne doit jamais annuler une révocation. Champs inconnus, état
+d’activation ambigu, certificat invalide, doublon d’identité ou nom nécessitant une
+transformation provoquent un refus explicite. Aucun nom n’est tronqué ou renommé.
+Le format antérieur à `named_devices` doit être converti avant cette opération.
+Le reçu et les registres restent locaux et ne doivent pas apparaître dans les diagnostics publics.
+
+Essais : validation du format, publication sans remplacement, stockage protégé,
+absence de réimport après révocation. Un test explicite lance le vrai moteur avec
+des certificats synthétiques et un dossier neuf, vérifie les autorisations après
+redémarrage, révoque un appareil et vérifie le refus après un second redémarrage.
+Il n’ouvre aucun flux et n’installe aucun périphérique. Le parcours du service
+installé doit encore appeler cette migration avant sa bascule ; ce test ne valide
+pas à lui seul une connexion iPhone ni une mise à jour complète.
+
 `HoteService::nouveau_natif` sélectionne explicitement l’identité native DPAPI et le
 contrôle administratif HTTPS épinglé. Les messages du canal restent identiques. La
 présence d’un fichier natif sur disque ne provoque aucune bascule. Le certificat du
