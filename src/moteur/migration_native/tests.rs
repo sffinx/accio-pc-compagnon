@@ -322,16 +322,7 @@ fn demarrer_moteur(
             "arrêt inattendu du moteur"
         );
         let connexion = (|| -> Result<_, String> {
-            let chiffre = std::fs::read(dossier.join(crate::identite::FICHIER_NATIF))
-                .map_err(|e| e.to_string())?;
-            let identite = crate::identite::dechiffrer_natif(&chiffre)?;
-            let jeton =
-                std::fs::read_to_string(dossier.join("mgmt-token")).map_err(|e| e.to_string())?;
-            let jeton = jeton
-                .trim()
-                .strip_prefix("PUNKTFUNK_MGMT_TOKEN=")
-                .ok_or("format du jeton")?;
-            let natif = crate::moteur::natif::Natif::ouvrir(identite.certificat, port, jeton)?;
+            let natif = crate::moteur::natif::Natif::charger(dossier, port)?;
             natif.appareils()?;
             Ok(natif)
         })();

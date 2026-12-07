@@ -37,6 +37,34 @@ pub struct Session {
 }
 
 impl Natif {
+    /// Lit l'identité et le jeton du dossier protégé fourni par le superviseur.
+    /// À appeler après le lancement du moteur ; aucun certificat issu du réseau n'est accepté.
+    #[cfg(windows)]
+    pub fn charger(dossier: &std::path::Path, port: u16) -> Result<Self, String> {
+        use std::io::Read;
+        fn lire(chemin: &std::path::Path, limite: u64) -> Result<Vec<u8>, String> {
+            let mut contenu = Vec::new();
+            std::fs::File::open(chemin)
+                .map_err(|e| format!("identité de contrôle indisponible : {e}"))?
+                .take(limite + 1)
+                .read_to_end(&mut contenu)
+                .map_err(|e| format!("lecture de l’identité de contrôle : {e}"))?;
+            if contenu.len() as u64 > limite {
+                return Err("identité de contrôle trop volumineuse".into());
+            }
+            Ok(contenu)
+        }
+        let chiffre = lire(&dossier.join(crate::identite::FICHIER_NATIF), 128 * 1024)?;
+        let identite = crate::identite::dechiffrer_natif(&chiffre)?;
+        let jeton = lire(&dossier.join("mgmt-token"), 128)?;
+        let jeton = std::str::from_utf8(&jeton).map_err(|_| "jeton de contrôle illisible")?;
+        let jeton = jeton
+            .trim()
+            .strip_prefix("PUNKTFUNK_MGMT_TOKEN=")
+            .ok_or("format du jeton de contrôle incompatible")?;
+        Self::ouvrir(identite.certificat, port, jeton)
+    }
+
     /// Le port est celui de l’administration, sans décalage implicite.
     pub fn ouvrir(
         certificat: CertificateDer<'static>,

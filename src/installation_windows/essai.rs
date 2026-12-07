@@ -62,6 +62,7 @@ pub fn executer(moteur: &Path) -> Result<(), String> {
         base,
     };
     let canal = crate::service::CanalService {
+        natif: None,
         identifiants: lieux.donnees.join("Moteur/identifiants.dpapi"),
         essai: true,
     };

@@ -335,15 +335,47 @@ impl Coeur {
 
     /// Moteur lancé : prêt dès que son interface répond (90 s au plus)
     pub fn moteur_lance(&self) {
+        let Some(identifiants) = self.config.identifiants.clone() else {
+            if let Err(e) = self.debut_lancement() {
+                self.journal(&e);
+            }
+            return;
+        };
+        self.attendre_controle(move || {
+            Moteur::ouvrir(
+                &identifiants.config,
+                identifiants.port,
+                &identifiants.utilisateur,
+                &identifiants.mot_de_passe,
+            )
+            .map(|m| ControleMoteur::Historique(Arc::new(m)))
+        });
+    }
+
+    /// Même supervision que le moteur historique, avec identité native locale protégée.
+    pub fn attendre_moteur_natif(&self, dossier: PathBuf, port: u16) {
+        self.attendre_controle(move || {
+            Natif::charger(&dossier, port).map(|m| ControleMoteur::Natif(Arc::new(m)))
+        });
+    }
+
+    pub fn moteur_natif(&self) -> Option<Arc<Natif>> {
+        match self.controle_moteur()? {
+            ControleMoteur::Natif(m) => Some(m),
+            ControleMoteur::Historique(_) => None,
+        }
+    }
+
+    fn attendre_controle(
+        &self,
+        construire: impl Fn() -> Result<ControleMoteur, String> + Send + 'static,
+    ) {
         let generation = match self.debut_lancement() {
             Ok(g) => g,
             Err(e) => {
                 self.journal(&e);
                 return;
             }
-        };
-        let Some(identifiants) = self.config.identifiants.clone() else {
-            return;
         };
         let Some(moi) = self.moi.upgrade() else {
             return;
@@ -355,13 +387,7 @@ impl Coeur {
                 if moi.generation_moteur.load(Ordering::Acquire) != generation {
                     return;
                 }
-                let essai = Moteur::ouvrir(
-                    &identifiants.config,
-                    identifiants.port,
-                    &identifiants.utilisateur,
-                    &identifiants.mot_de_passe,
-                )
-                .and_then(|m| m.appareils().map(|a| (m, a)));
+                let essai = construire().and_then(|m| m.appareils().map(|a| (m, a)));
                 match essai {
                     Ok((m, appareils)) => {
                         let Ok(mut place) = moi.moteur.lock() else {
@@ -370,7 +396,7 @@ impl Coeur {
                         if moi.generation_moteur.load(Ordering::Acquire) != generation {
                             return;
                         }
-                        *place = Some(ControleMoteur::Historique(Arc::new(m)));
+                        *place = Some(m);
                         moi.publier_appareils(appareils);
                         moi.modifier(|e| {
                             e.moteur.etat = if e.session.active {

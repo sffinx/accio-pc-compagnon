@@ -186,6 +186,7 @@ fn main() -> ExitCode {
                     let canal = service::CanalService {
                         identifiants,
                         essai: args.iter().any(|a| a == "--essai"),
+                        natif: valeur("--natif"),
                     };
                     resultat(service::executer(
                         &nom.to_string_lossy(),
@@ -336,6 +337,7 @@ fn essai_service(action: Option<&str>) -> Result<(), String> {
                 base,
             };
             let canal = service::CanalService {
+                natif: None,
                 identifiants: identifiants_essai()?,
                 essai: true,
             };
@@ -376,12 +378,22 @@ fn session_ecran(args: &[String]) -> Result<(), String> {
     use ecran_session::Mode;
     // Lecture seule pour le lancement natif, sans journal ni changement de session/écran.
     if args.first().map(String::as_str) == Some("cible") {
-        let [_, mode] = args else {
-            return Err("session-ecran cible <mode>".into());
+        let (mode, sortie) = match args {
+            [_, mode] => (mode, None),
+            [_, mode, option, fichier] if option == "--sortie" => (mode, Some(Path::new(fichier))),
+            _ => return Err("session-ecran cible <mode> [--sortie <fichier>]".into()),
         };
         let mode = Mode::depuis(mode).ok_or("mode d’écran inconnu")?;
         let nom = ecran_virtuel::cible_capture(mode)?;
-        println!("{}", serde_json::json!({"moniteur": nom}));
+        let valeur = serde_json::json!({"moniteur": nom});
+        if let Some(fichier) = sortie {
+            if !fichier.is_absolute() {
+                return Err("fichier de cible absolu requis".into());
+            }
+            ecran_session::ecrire_json(fichier, &valeur)?;
+        } else {
+            println!("{valeur}");
+        }
         return Ok(());
     }
     let dossier = dossier_ecran()?;

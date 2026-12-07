@@ -304,3 +304,17 @@ la bascule ; ce transfert et le service installé restent à raccorder.
 Le test Windows à deux identités distinctes vérifie TLS mutuel avec l’ancien
 certificat, annonce du nouveau, révocation, puis remplacement du certificat
 historique refusé. Il ne modifie aucun magasin de certificats Windows.
+
+Le service accepte un profil natif explicite `--natif <dossier>` avec `--essai`
+pendant la migration. Il initialise le registre une seule fois, relève la cible
+actuelle dans la console, lance le moteur sous SYSTEM dans cette session et attend
+son contrôle HTTPS épinglé. Le canal conserve le certificat historique lorsqu'un
+profil est migré ; les autorisations sont relues auprès du moteur natif. Aucun
+réimport après révocation. Les variables de configuration natives héritées du
+compte du service sont écartées, y compris les jetons et options d'association.
+
+Le banc en VM du 7 décembre a validé deux démarrages du véritable service, l'état
+prêt, l'identité stable et l'arrêt sans processus orphelin, avec le moteur Release
+issu de GitHub. Secure Boot, HVCI, Defender et SAC en évaluation sont restés actifs.
+Ce banc ne valide pas encore un flux ni le cycle des modes d'écran : le profil
+standard de l'installateur reste inchangé tant que ce raccordement est incomplet.

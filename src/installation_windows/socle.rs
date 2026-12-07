@@ -203,6 +203,7 @@ fn execution(
     let exe = version.join("accio-pc.exe");
     let moteur = version.join("engine");
     let canal = crate::service::CanalService {
+        natif: None,
         identifiants: espace.join("Moteur/identifiants.dpapi"),
         essai: lieux.essai,
     };

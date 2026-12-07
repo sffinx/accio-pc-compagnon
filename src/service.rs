@@ -85,6 +85,8 @@ pub struct ReseauService {
 pub struct CanalService {
     pub identifiants: PathBuf,
     pub essai: bool,
+    /// Profil natif explicite, isolé du registre historique. Laboratoire pour cette étape.
+    pub natif: Option<PathBuf>,
 }
 
 struct Reglages {
@@ -125,6 +127,9 @@ pub fn executer(
     canal: CanalService,
     coordination_diffusion: bool,
 ) -> Result<(), String> {
+    if canal.natif.is_some() && !canal.essai {
+        return Err("profil natif du service réservé au laboratoire pendant la migration".into());
+    }
     REGLAGES
         .set(Reglages {
             nom: nom.into(),
@@ -274,11 +279,15 @@ fn boucle(r: &'static Reglages) -> Result<(), String> {
         .unwrap_or_else(|| base_des_ports(r));
     // Identifiants de l'interface du moteur, pour le cœur ; la config est réécrite avant chaque
     // lancement (`surveiller`)
-    let identifiants = match preparer_moteur(r, base) {
-        Ok(p) => Some(p.identifiants),
-        Err(e) => {
-            journaliser(r, &format!("Moteur non configuré : {e}"));
-            None
+    let identifiants = if r.canal.natif.is_some() {
+        None
+    } else {
+        match preparer_moteur(r, base) {
+            Ok(p) => Some(p.identifiants),
+            Err(e) => {
+                journaliser(r, &format!("Moteur non configuré : {e}"));
+                None
+            }
         }
     };
     let coeur = crate::coeur::Coeur::nouveau(
@@ -435,8 +444,51 @@ fn superviser_collage(
             return;
         }
     };
-    let hote: Arc<dyn crate::collage::Hote> =
-        Arc::new(crate::collage::HoteService::nouveau(coeur, agent, dossier));
+    let hote = if let Some(natif) = &r.canal.natif {
+        let moteur = loop {
+            if let Some(moteur) = coeur.moteur_natif() {
+                break moteur;
+            }
+            // SAFETY: événement conservé jusqu'à la fin de ce fil.
+            if unsafe { WaitForSingleObject(arret.0, 250) }
+                != windows::Win32::Foundation::WAIT_TIMEOUT
+            {
+                return;
+            }
+        };
+        let resultat = (|| {
+            let media = crate::ports::port(base, 9).ok_or("port média natif invalide")?;
+            let hote = crate::collage::HoteService::nouveau_natif(
+                coeur,
+                agent,
+                natif.clone(),
+                moteur,
+                media,
+            )?;
+            let certificat = dossier.join(crate::config_moteur::CERTIFICAT);
+            if certificat.try_exists().map_err(|e| e.to_string())? {
+                use rustls::pki_types::{CertificateDer, pem::PemObject};
+                let certificat = CertificateDer::from_pem_file(&certificat)
+                    .map_err(|e| format!("certificat historique illisible : {e}"))?;
+                let empreinte = ring::digest::digest(&ring::digest::SHA256, &certificat);
+                let mut epingle = [0; 32];
+                epingle.copy_from_slice(empreinte.as_ref());
+                hote.conserver_identite_historique(dossier, epingle)
+            } else {
+                Ok(hote)
+            }
+        })();
+        match resultat {
+            Ok(hote) => hote,
+            Err(e) => {
+                journaliser(r, &format!("Canal natif indisponible : {e}"));
+                return;
+            }
+        }
+    } else {
+        crate::collage::HoteService::nouveau(coeur, agent, dossier)
+    };
+    let hote: Arc<dyn crate::collage::Hote> = Arc::new(hote);
     let mut signale = false;
     let serveur = loop {
         match crate::collage::Serveur::demarrer(
@@ -505,6 +557,53 @@ fn preparer_moteur(r: &Reglages, base: u16) -> Result<crate::config_moteur::Prep
     })
 }
 
+/// Initialisation unique : ne jamais réimporter un registre natif existant après révocation.
+fn preparer_natif(r: &Reglages, dossier: &Path) -> Result<(), String> {
+    use std::io::Read;
+    if !dossier.is_absolute() {
+        return Err("dossier natif absolu requis".into());
+    }
+    let parent = dossier.parent().ok_or("parent du dossier natif absent")?;
+    crate::dossiers::proteger(parent, crate::dossiers::SYSTEME)?;
+    if dossier
+        .try_exists()
+        .map_err(|e| format!("dossier natif : {e}"))?
+    {
+        return crate::dossiers::proteger(dossier, crate::dossiers::SYSTEME);
+    }
+    let ancien = r
+        .canal
+        .identifiants
+        .parent()
+        .ok_or("dossier historique absent")?;
+    let etat = ancien.join(crate::config_moteur::FICHIER_ETAT);
+    let source = if etat
+        .try_exists()
+        .map_err(|e| format!("registre historique : {e}"))?
+    {
+        crate::dossiers::proteger(ancien, crate::dossiers::SYSTEME)?;
+        let mut source = Vec::new();
+        std::fs::File::open(etat)
+            .map_err(|e| format!("registre historique : {e}"))?
+            .take(8 * 1024 * 1024 + 1)
+            .read_to_end(&mut source)
+            .map_err(|e| format!("lecture du registre historique : {e}"))?;
+        source
+    } else {
+        for fichier in [crate::config_moteur::CERTIFICAT, crate::config_moteur::CLE] {
+            if ancien
+                .join(fichier)
+                .try_exists()
+                .map_err(|e| e.to_string())?
+            {
+                return Err("identité historique présente sans registre des appareils".into());
+            }
+        }
+        br#"{"root":{"named_devices":[]}}"#.to_vec()
+    };
+    crate::moteur::migration_native::initialiser(dossier, &source).map(|_| ())
+}
+
 fn delai_apres_echecs(echecs: u32) -> Option<u32> {
     match echecs {
         0 => Some(0),
@@ -560,7 +659,12 @@ fn surveiller(
             continue;
         }
         // Config réécrite à chaque lancement : carte graphique changée, compagnon déplacé
-        let preparation = match preparer_moteur(r, base) {
+        let preparation = match if let Some(dossier) = &r.canal.natif {
+            preparer_natif(r, dossier)
+                .map(|()| (dossier.clone(), "profil natif de laboratoire".to_owned()))
+        } else {
+            preparer_moteur(r, base).map(|p| (p.config, p.resume))
+        } {
             Ok(p) => p,
             Err(e) => {
                 journaliser(r, &format!("Moteur non configuré : {e}"));
@@ -569,11 +673,11 @@ fn surveiller(
                 continue;
             }
         };
-        if preparation.resume != resume {
-            journaliser(r, &format!("Moteur configuré : {}", preparation.resume));
-            resume = preparation.resume;
+        if preparation.1 != resume {
+            journaliser(r, &format!("Moteur configuré : {}", preparation.1));
+            resume = preparation.1;
         }
-        let lance = match lancer_moteur(r, id_session, &preparation.config) {
+        let lance = match lancer_moteur(r, id_session, &preparation.0) {
             Ok(l) => l,
             Err(e) => {
                 journaliser(r, &format!("Lancement du moteur impossible : {e}"));
@@ -582,7 +686,11 @@ fn surveiller(
                 continue;
             }
         };
-        coeur.moteur_lance();
+        if let Some(dossier) = &r.canal.natif {
+            coeur.attendre_moteur_natif(dossier.clone(), base + 1);
+        } else {
+            coeur.moteur_lance();
+        }
         journaliser(
             r,
             &format!(
@@ -677,7 +785,7 @@ fn superviser_pont(
                 dossier: &reseau.dossier,
                 nom: &nom,
                 base: reseau.base,
-                natif: false,
+                natif: r.canal.natif.is_some(),
             },
             // Journal : résumé seulement (ni lien de connexion, ni adresse, ni compte) ; état
             // complet au canal
@@ -893,6 +1001,18 @@ pub fn envoyer_ctrl_c(pid: u32) -> Result<(), String> {
 
 fn lancer_moteur(r: &Reglages, id_session: u32, config: &Path) -> Result<MoteurLance, String> {
     let jeton = jeton_pour_session(id_session)?;
+    let moniteur = if r.canal.natif.is_some() {
+        match relever_cible_native(jeton, config) {
+            Ok(nom) => Some(nom),
+            Err(e) => {
+                // SAFETY: jeton ouvert ici, aucun processus n'a encore été lancé.
+                let _ = unsafe { CloseHandle(jeton) };
+                return Err(e);
+            }
+        }
+    } else {
+        None
+    };
     let tache = match tache_moteur() {
         Ok(t) => t,
         Err(e) => {
@@ -912,7 +1032,7 @@ fn lancer_moteur(r: &Reglages, id_session: u32, config: &Path) -> Result<MoteurL
             return Err(e);
         }
     };
-    match creer_processus(r, config, jeton, tache, journal) {
+    match creer_processus(r, config, moniteur.as_deref(), jeton, tache, journal) {
         Ok((processus, fil, pid)) => Ok(MoteurLance {
             processus,
             fil,
@@ -931,6 +1051,34 @@ fn lancer_moteur(r: &Reglages, id_session: u32, config: &Path) -> Result<MoteurL
             Err(e)
         }
     }
+}
+
+fn relever_cible_native(jeton: HANDLE, dossier: &Path) -> Result<String, String> {
+    let fichier = dossier.join("capture-session.json");
+    if fichier.try_exists().map_err(|e| e.to_string())? {
+        std::fs::remove_file(&fichier).map_err(|e| format!("ancienne cible native : {e}"))?;
+    }
+    lancer_aide(
+        jeton,
+        &format!(
+            "session-ecran cible telquel --sortie \"{}\"",
+            fichier.display()
+        ),
+        15_000,
+    )?;
+    let texte = std::fs::read(&fichier).map_err(|e| format!("cible native : {e}"))?;
+    let cible: serde_json::Value =
+        serde_json::from_slice(&texte).map_err(|_| "cible native illisible")?;
+    let nom = cible["moniteur"]
+        .as_str()
+        .ok_or("nom de cible native absent")?;
+    if !nom
+        .strip_prefix(r"\\.\DISPLAY")
+        .is_some_and(|s| !s.is_empty() && s.len() <= 10 && s.bytes().all(|b| b.is_ascii_digit()))
+    {
+        return Err("cible native invalide".into());
+    }
+    Ok(nom.to_owned())
 }
 
 /// Jeton du service (compte système) placé dans la session de la console
@@ -1032,15 +1180,54 @@ fn environnement_moteur(
     bloc
 }
 
-/// Le moteur, avec sa config en argument
+/// Environnement intégré explicite : aucune option native héritée du compte du service.
+fn environnement_natif(
+    variables: impl IntoIterator<Item = (OsString, OsString)>,
+    dossier: &Path,
+    moniteur: &str,
+    journal: &Path,
+) -> Vec<u16> {
+    let mut variables: Vec<_> = variables
+        .into_iter()
+        .filter(|(k, _)| {
+            let k = k.to_string_lossy().to_ascii_uppercase();
+            !k.starts_with("PUNKTFUNK_") && !k.starts_with("ACCIO_")
+        })
+        .collect();
+    for (cle, valeur) in [
+        ("ACCIO_EMBEDDED", "1"),
+        ("PUNKTFUNK_CAPTURE_CONTEXT", "session-user"),
+        ("PUNKTFUNK_CAPTURE_MONITOR", moniteur),
+        ("PUNKTFUNK_NO_VIRTUAL_MOUSE", "1"),
+        ("PUNKTFUNK_NO_AUDIO_MINT", "1"),
+        ("PUNKTFUNK_NO_MIC_INSTALL", "1"),
+        ("PUNKTFUNK_PAD_AUDIO", "0"),
+        ("PUNKTFUNK_AUDIO_OUTPUT_MODE", "follow_default"),
+        ("PUNKTFUNK_SOURCE", "virtual"),
+    ] {
+        variables.push((cle.into(), valeur.into()));
+    }
+    variables.push((
+        "PUNKTFUNK_CONFIG_DIR".into(),
+        dossier.as_os_str().to_owned(),
+    ));
+    environnement_moteur(variables, journal)
+}
+
+/// Création dans la session de la console, avec liste stricte de handles hérités.
 fn creer_processus(
     r: &Reglages,
     config: &Path,
+    moniteur: Option<&str>,
     jeton: HANDLE,
     tache: HANDLE,
     journal: HANDLE,
 ) -> Result<(HANDLE, HANDLE, u32), String> {
-    let chemin = r.moteur.join(crate::config_moteur::EXECUTABLE);
+    let chemin = r.moteur.join(if moniteur.is_some() {
+        "punktfunk-host.exe"
+    } else {
+        crate::config_moteur::EXECUTABLE
+    });
     let exe = large(&chemin.to_string_lossy());
     let dossier = large(&r.moteur.to_string_lossy());
     let coordination = if r.coordination_diffusion {
@@ -1048,12 +1235,30 @@ fn creer_processus(
     } else {
         ""
     };
-    let mut ligne = large(&format!(
-        "\"{}\" \"{}\"{coordination}",
-        chemin.display(),
-        config.display()
-    ));
-    let environnement = environnement_moteur(std::env::vars_os(), &r.journal);
+    let mut ligne = if moniteur.is_some() {
+        let base = r
+            .reseau
+            .as_ref()
+            .map(|r| r.base)
+            .unwrap_or_else(|| base_des_ports(r));
+        let admin = crate::ports::port(base, 1).ok_or("port administratif natif invalide")?;
+        let media = crate::ports::port(base, 9).ok_or("port média natif invalide")?;
+        large(&format!(
+            "\"{}\" serve --mgmt-bind 127.0.0.1:{admin} --native-port {media} --no-mdns",
+            chemin.display()
+        ))
+    } else {
+        large(&format!(
+            "\"{}\" \"{}\"{coordination}",
+            chemin.display(),
+            config.display()
+        ))
+    };
+    let environnement = if let Some(moniteur) = moniteur {
+        environnement_natif(std::env::vars_os(), config, moniteur, &r.journal)
+    } else {
+        environnement_moteur(std::env::vars_os(), &r.journal)
+    };
     let mut bureau = large("winsta0\\default");
 
     // Deux attributs : handles hérités (le journal seulement) et objet tâche
@@ -1202,6 +1407,9 @@ pub fn configuration_installation(p: &InstallationService<'_>) -> ServiceInfo {
         ]);
     }
     arguments.extend(["--identifiants".into(), canal.identifiants.clone().into()]);
+    if let Some(dossier) = &canal.natif {
+        arguments.extend(["--natif".into(), dossier.clone().into()]);
+    }
     if canal.essai {
         arguments.push("--essai".into());
     }
@@ -1407,6 +1615,37 @@ mod tests_installation {
         );
         let attendu = "ACCIO_JOURNAL_CONNEXION=C:\\Essai privé\\service.log\0Path=outils\0\0";
         assert_eq!(String::from_utf16(&bloc).unwrap(), attendu);
+    }
+
+    #[test]
+    fn le_service_natif_ignore_les_options_et_secrets_herites() {
+        let bloc = super::environnement_natif(
+            [
+                ("Path".into(), "outils".into()),
+                ("pUnKtFuNk_MGMT_TOKEN".into(), "secret hérité".into()),
+                ("PUNKTFUNK_NO_PAIRING".into(), "1".into()),
+                ("accio_embedded".into(), "0".into()),
+            ],
+            std::path::Path::new(r"C:\Essai privé\natif"),
+            r"\\.\DISPLAY12",
+            std::path::Path::new(r"C:\Essai privé\service.log"),
+        );
+        let texte = String::from_utf16(&bloc).unwrap();
+        assert!(texte.ends_with("\0\0"));
+        let entrees: Vec<_> = texte.split('\0').filter(|e| !e.is_empty()).collect();
+        assert!(entrees.contains(&"Path=outils"));
+        assert!(entrees.contains(&"ACCIO_EMBEDDED=1"));
+        assert!(entrees.contains(&r"PUNKTFUNK_CONFIG_DIR=C:\Essai privé\natif"));
+        assert!(entrees.contains(&r"PUNKTFUNK_CAPTURE_MONITOR=\\.\DISPLAY12"));
+        assert!(entrees.contains(&"PUNKTFUNK_CAPTURE_CONTEXT=session-user"));
+        assert!(!texte.contains("MGMT_TOKEN"));
+        assert!(!texte.contains("NO_PAIRING"));
+        assert!(!texte.contains("secret hérité"));
+        let noms: std::collections::BTreeSet<_> = entrees
+            .iter()
+            .map(|e| e.split_once('=').unwrap().0.to_ascii_uppercase())
+            .collect();
+        assert_eq!(noms.len(), entrees.len());
     }
 
     #[test]
