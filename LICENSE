@@ -16,6 +16,8 @@ Le présent avis remplace la licence GNU GPL-3.0 à partir de la version du dép
 
 Parties sous leur propre licence :
 
+- Portions amont de Punktfunk (`moteur-natif/accio.patch`) : MIT, mentions conservées dans
+  `moteur-natif/LICENSE-MIT`. Le moteur reste un programme distinct du compagnon.
 - Moteur de streaming : `moteur/`, `outils/construire-moteur.ps1` et `licences/moteur/` font
   partie du code source du moteur, programme distinct du compagnon, sous GNU GPL-3.0
   (`licences/moteur/LICENCE-GPL-3.0.txt` ; détail dans `licences/moteur/SOURCE.md`).
@@ -43,6 +45,8 @@ This notice replaces the GNU GPL-3.0 from the repository version that introduces
 
 Parts under their own license:
 
+- Upstream Punktfunk portions (`moteur-natif/accio.patch`): MIT, notices preserved in
+  `moteur-natif/LICENSE-MIT`. The engine remains a program separate from the companion.
 - Streaming engine: `moteur/`, `outils/construire-moteur.ps1` and `licences/moteur/` are part of
   the source code of the engine, a program separate from the companion, under the GNU GPL-3.0
   (`licences/moteur/LICENCE-GPL-3.0.txt`; details in `licences/moteur/SOURCE.md`).

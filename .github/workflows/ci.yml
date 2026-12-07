@@ -9,6 +9,49 @@ permissions:
   contents: read
 
 jobs:
+  punktfunk:
+    name: Moteur natif (Windows)
+    runs-on: windows-latest
+    timeout-minutes: 60
+    env:
+      CARGO_TARGET_DIR: ${{ runner.temp }}/punktfunk-target
+      CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS: -C target-feature=+crt-static
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - name: Préparer le moteur épinglé
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          rustup toolchain install 1.96.0 --profile minimal --component clippy
+          python moteur-natif/prepare.py "$env:RUNNER_TEMP/accio-punktfunk"
+      - name: Tests du transport et du profil intégré
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          $source = "$env:RUNNER_TEMP/accio-punktfunk/Cargo.toml"
+          cargo +1.96.0 test --manifest-path $source --locked --target x86_64-pc-windows-msvc -p punktfunk-ffi --features quic --lib
+          cargo +1.96.0 test --manifest-path $source --locked --target x86_64-pc-windows-msvc -p punktfunk-host --no-default-features --features nvenc --bin punktfunk-host embedded::tests
+      - name: Construire le moteur et la capture
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          $source = "$env:RUNNER_TEMP/accio-punktfunk/Cargo.toml"
+          cargo +1.96.0 build --manifest-path $source --locked --release --target x86_64-pc-windows-msvc -p punktfunk-host --no-default-features --features nvenc --bin punktfunk-host
+          cargo +1.96.0 build --manifest-path $source --locked --release --target x86_64-pc-windows-msvc -p punktfunk-capture-worker
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: moteur-punktfunk
+          path: |
+            ${{ runner.temp }}/punktfunk-target/x86_64-pc-windows-msvc/release/punktfunk-host.exe
+            ${{ runner.temp }}/punktfunk-target/x86_64-pc-windows-msvc/release/punktfunk-capture-worker.exe
+            moteur-natif/source.json
+            moteur-natif/LICENSE-MIT
+            moteur-natif/NOTICE.md
+          if-no-files-found: error
+          retention-days: 14
   rust:
     name: Rust (Windows)
     runs-on: windows-latest

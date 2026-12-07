@@ -1,0 +1,1129 @@
+diff --git a/crates/client/punktfunk-ffi/src/connection/control.rs b/crates/client/punktfunk-ffi/src/connection/control.rs
+index 99ec7f503..9efd72b3f 100644
+--- a/crates/client/punktfunk-ffi/src/connection/control.rs
++++ b/crates/client/punktfunk-ffi/src/connection/control.rs
+@@ -5,6 +5,33 @@
+ #[cfg(feature = "quic")]
+ use crate::*;
+ 
++/// Smoothed QUIC round trip in microseconds, or zero before the first sample.
++/// This numeric measurement is independent of the translated stats overlay.
++///
++/// # Safety
++/// `c` is a valid connection; `rtt_us` is writable (NULL is skipped).
++#[cfg(feature = "quic")]
++#[unsafe(no_mangle)]
++pub unsafe extern "C" fn punktfunk_connection_rtt_us(
++    c: *const PunktfunkConnection,
++    rtt_us: *mut u32,
++) -> PunktfunkStatus {
++    conn_out!(c, rtt_us => c.inner.rtt_us())
++}
++
++/// Complete access units waiting for the embedder, without pulling or changing their order.
++///
++/// # Safety
++/// `c` is a valid connection; `frames` is writable (NULL is skipped).
++#[cfg(feature = "quic")]
++#[unsafe(no_mangle)]
++pub unsafe extern "C" fn punktfunk_connection_pending_video_frames(
++    c: *const PunktfunkConnection,
++    frames: *mut u32,
++) -> PunktfunkStatus {
++    conn_out!(c, frames => c.inner.pending_video_frames())
++}
++
+ /// Compositor the host resolved (`PUNKTFUNK_COMPOSITOR_*`; Welcome echo of
+ /// [`punktfunk_connect_ex`]). `AUTO` = a host that didn't say. Stock gamescope's
+ /// PipeWire node carries no cursor, so the host composites one in.
+diff --git a/crates/client/punktfunk-ffi/src/lib.rs b/crates/client/punktfunk-ffi/src/lib.rs
+index e7edecca7..9e4496b62 100644
+--- a/crates/client/punktfunk-ffi/src/lib.rs
++++ b/crates/client/punktfunk-ffi/src/lib.rs
+@@ -350,8 +350,8 @@ mod abi_version_tests {
+     #[test]
+     fn abi_version_is_pinned() {
+         // Current ABI. A bump must update this pin.
+-        assert_eq!(punktfunk_core::ABI_VERSION, 83);
+-        assert_eq!(super::punktfunk_abi_version(), 83);
++        assert_eq!(punktfunk_core::ABI_VERSION, 85);
++        assert_eq!(super::punktfunk_abi_version(), 85);
+     }
+ 
+     /// The C cap and the wire's are one number.
+diff --git a/crates/core/punktfunk-core/src/client/mod.rs b/crates/core/punktfunk-core/src/client/mod.rs
+index 8d978f8fd..bdc2a8f35 100644
+--- a/crates/core/punktfunk-core/src/client/mod.rs
++++ b/crates/core/punktfunk-core/src/client/mod.rs
+@@ -1729,6 +1729,11 @@ impl NativeClient {
+         }
+     }
+ 
++    /// Complete access units waiting for the embedder's display cadence, without consuming one.
++    pub fn pending_video_frames(&self) -> u32 {
++        self.shared.frames.depth().try_into().unwrap_or(u32::MAX)
++    }
++
+     /// Next FEC-recovered AU. [`PunktfunkError::NoFrame`] on timeout, `Closed` once ended.
+     /// One thread per plane; `&self` is for sharing across planes, not two consumers of one.
+     pub fn next_frame(&self, timeout: Duration) -> Result<Frame> {
+diff --git a/crates/core/punktfunk-core/src/lib.rs b/crates/core/punktfunk-core/src/lib.rs
+index 59b9958d3..d9a168ecb 100644
+--- a/crates/core/punktfunk-core/src/lib.rs
++++ b/crates/core/punktfunk-core/src/lib.rs
+@@ -117,11 +117,11 @@ fn env_value_on(value: &str) -> bool {
+ ///
+ /// The wire is versioned by ALPN, not by this. Pin the integer in `punktfunk-ffi`
+ /// (`abi_version_is_pinned`). Per-bump notes live in `CHANGELOG.md`.
+-pub const ABI_VERSION: u32 = 83;
++pub const ABI_VERSION: u32 = 85;
+ /// FNV-1a of the generated `include/punktfunk_core.h` without comments or the version define.
+ /// `gen-headers`'s `abi_header_hash` test fails on a change; update this beside `ABI_VERSION`.
+ /// cbindgen:ignore
+-pub const ABI_HEADER_HASH: u64 = 0x287a_eedb_c75a_fe44;
++pub const ABI_HEADER_HASH: u64 = 0x8669_4b30_eb50_0c2c;
+ 
+ #[cfg(test)]
+ mod env_tests {
+diff --git a/crates/host/pf-encode-core/src/lib.rs b/crates/host/pf-encode-core/src/lib.rs
+index e23608ee3..a42c3a74f 100644
+--- a/crates/host/pf-encode-core/src/lib.rs
++++ b/crates/host/pf-encode-core/src/lib.rs
+@@ -24,6 +24,8 @@ pub mod nvenc_status;
+ // Shared `nvEncodeAPI` glue (`NvStatusExt`/`nv_ok`, `codec_guid`). Sibling of `nvenc_status`.
+ #[cfg(all(any(target_os = "linux", target_os = "windows"), feature = "nvenc"))]
+ pub mod nvenc_core;
++#[cfg(all(target_os = "windows", feature = "nvenc"))]
++mod nvenc_link;
+ // The direct-NVENC session both backends drive: open ladder, submit, RFI, retrieve.
+ #[cfg(all(any(target_os = "linux", target_os = "windows"), feature = "nvenc"))]
+ pub mod nvenc_session;
+diff --git a/crates/host/pf-encode-core/src/nvenc_link.rs b/crates/host/pf-encode-core/src/nvenc_link.rs
+new file mode 100644
+index 000000000..cb86a3f67
+--- /dev/null
++++ b/crates/host/pf-encode-core/src/nvenc_link.rs
+@@ -0,0 +1,13 @@
++// The SDK's unused safe CUDA wrapper references these static entry points.
++// Reject that path for every Windows consumer; the D3D11 backend resolves the real
++// exports from the system NVENC DLL at runtime. No NVIDIA DLL is imported at load.
++
++#[unsafe(no_mangle)]
++extern "C" fn NvEncodeAPICreateInstance(_list: *mut core::ffi::c_void) -> u32 {
++    1 // NV_ENC_ERR_NO_ENCODE_DEVICE
++}
++
++#[unsafe(no_mangle)]
++extern "C" fn NvEncodeAPIGetMaxSupportedVersion(_version: *mut u32) -> u32 {
++    1 // NV_ENC_ERR_NO_ENCODE_DEVICE
++}
+diff --git a/crates/host/pf-vdisplay/src/lib.rs b/crates/host/pf-vdisplay/src/lib.rs
+index 388f6dfb4..6484402e7 100644
+--- a/crates/host/pf-vdisplay/src/lib.rs
++++ b/crates/host/pf-vdisplay/src/lib.rs
+@@ -677,7 +677,7 @@ pub(crate) fn backend_by_id(id: &str) -> Option<Box<dyn VirtualDisplay>> {
+ /// Mirror backend for an explicit head, bypassing [`open`]'s
+ /// `PUNKTFUNK_CAPTURE_MONITOR` pin. `pf_host_config` snapshots env at
+ /// startup, so a tool cannot set the pin for itself.
+-#[cfg(target_os = "linux")]
++#[cfg(any(target_os = "linux", target_os = "windows", target_os = "macos"))]
+ pub fn open_mirror(compositor: Compositor, connector: &str) -> Result<Box<dyn VirtualDisplay>> {
+     Ok(Box::new(mirror::MirrorDisplay::new(
+         compositor,
+diff --git a/crates/host/punktfunk-host/src/capture.rs b/crates/host/punktfunk-host/src/capture.rs
+index bf8259acd..47a303aaf 100644
+--- a/crates/host/punktfunk-host/src/capture.rs
++++ b/crates/host/punktfunk-host/src/capture.rs
+@@ -8,9 +8,8 @@
+ use anyhow::Result;
+ 
+ pub use pf_frame::{CapturedFrame, OutputFormat};
+-// Named only by the GameStream media path and the Linux modifier plumbing below.
+-// Off both, a native-only Windows build would trip -D warnings.
+-#[cfg(any(target_os = "linux", feature = "gamestream"))]
++// Used by media tests, GameStream and the Linux modifier plumbing.
++#[cfg(any(test, target_os = "linux", feature = "gamestream"))]
+ pub use pf_frame::PixelFormat;
+ // `capturer_supports_hdr` is not re-exported: on Linux that name is the platform
+ // floor and would silently miss the gamescope arm. Use [`capturer_supports_hdr_for`].
+diff --git a/crates/host/punktfunk-host/src/embedded.rs b/crates/host/punktfunk-host/src/embedded.rs
+new file mode 100644
+index 000000000..7b50a11a3
+--- /dev/null
++++ b/crates/host/punktfunk-host/src/embedded.rs
+@@ -0,0 +1,156 @@
++//! Accio owns display topology and device installation. The embedded host only streams
++//! the monitor explicitly selected by the companion; incomplete launch settings are errors.
++
++use anyhow::{bail, Result};
++
++/// Private Accio key flag: the VK names a character under the host layout.
++const ACCIO_KEY_NON_NORMALIZED: u32 = 0x0001_0000;
++
++/// Native keys are positional unless Accio's explicit embedded protocol marks them.
++/// The injector's internal flag is never accepted directly from the wire.
++pub(crate) fn decode_key_flags(event: &mut punktfunk_core::input::InputEvent, accio: bool) {
++    use punktfunk_core::input::InputKind;
++    if matches!(event.kind, InputKind::KeyDown | InputKind::KeyUp) {
++        let semantic = accio && event.flags & ACCIO_KEY_NON_NORMALIZED != 0;
++        let keypad_enter = accio && event.code == 0x0d && event.flags & 0x10 != 0;
++        event.flags &= !(crate::inject::KEY_FLAG_SEMANTIC_VK | ACCIO_KEY_NON_NORMALIZED);
++        if keypad_enter {
++            // Accio distinguishes the two Enter keys by MODIFIER_EXTENDED; Punktfunk by VK.
++            event.code = 0x6c;
++        } else if semantic {
++            event.flags |= crate::inject::KEY_FLAG_SEMANTIC_VK;
++        }
++    }
++}
++
++pub(crate) fn enabled() -> bool {
++    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
++    *ON.get_or_init(|| std::env::var("ACCIO_EMBEDDED").as_deref() == Ok("1"))
++}
++
++pub(crate) fn validate() -> Result<()> {
++    validate_with(|key| std::env::var(key).ok())
++}
++
++fn validate_with(read: impl Fn(&str) -> Option<String>) -> Result<()> {
++    match read("ACCIO_EMBEDDED").as_deref() {
++        None => return Ok(()),
++        Some("1") if cfg!(windows) => {}
++        _ => bail!("mode intégré Accio invalide ou plateforme incompatible"),
++    }
++    let monitor = read("PUNKTFUNK_CAPTURE_MONITOR").unwrap_or_default();
++    let valid_monitor = monitor
++        .strip_prefix(r"\\.\DISPLAY")
++        .is_some_and(|n| !n.is_empty() && n.len() <= 10 && n.bytes().all(|b| b.is_ascii_digit()));
++    if !valid_monitor {
++        bail!("écran explicite requis pour le moteur intégré Accio");
++    }
++    let dir = read("PUNKTFUNK_CONFIG_DIR").unwrap_or_default();
++    if !std::path::Path::new(&dir).is_absolute() {
++        bail!("dossier de configuration absolu requis pour le moteur intégré Accio");
++    }
++    for (key, value) in [
++        ("PUNKTFUNK_NO_VIRTUAL_MOUSE", "1"),
++        ("PUNKTFUNK_NO_AUDIO_MINT", "1"),
++        ("PUNKTFUNK_NO_MIC_INSTALL", "1"),
++        ("PUNKTFUNK_PAD_AUDIO", "0"),
++        ("PUNKTFUNK_AUDIO_OUTPUT_MODE", "follow_default"),
++    ] {
++        if read(key).as_deref() != Some(value) {
++            bail!("paramètre du moteur intégré absent ou incohérent : {key}");
++        }
++    }
++    if !matches!(
++        read("PUNKTFUNK_CAPTURE_CONTEXT").as_deref(),
++        Some("session-user" | "current-user")
++    ) {
++        bail!("contexte de capture explicite requis pour le moteur intégré Accio");
++    }
++    Ok(())
++}
++
++#[cfg(all(test, windows))]
++mod tests {
++    use super::*;
++
++    #[test]
++    fn accio_keys_preserve_layout_semantics_without_accepting_internal_flags() {
++        use punktfunk_core::input::{InputEvent, InputKind};
++        for kind in [InputKind::KeyDown, InputKind::KeyUp] {
++            for accio in [false, true] {
++                for flags in [
++                    0,
++                    ACCIO_KEY_NON_NORMALIZED,
++                    crate::inject::KEY_FLAG_SEMANTIC_VK,
++                ] {
++                    let mut event = InputEvent {
++                        kind,
++                        _pad: [0; 3],
++                        code: 0x41,
++                        x: 0,
++                        y: 0,
++                        flags: flags | 7,
++                    };
++                    decode_key_flags(&mut event, accio);
++                    let expected = if accio && flags == ACCIO_KEY_NON_NORMALIZED {
++                        crate::inject::KEY_FLAG_SEMANTIC_VK | 7
++                    } else {
++                        7
++                    };
++                    assert_eq!(event.flags, expected);
++                }
++            }
++        }
++        let mut pointer = InputEvent {
++            kind: InputKind::MouseMoveAbs,
++            _pad: [0; 3],
++            code: 0,
++            x: 1,
++            y: 2,
++            flags: 0xffff_ffff,
++        };
++        decode_key_flags(&mut pointer, true);
++        assert_eq!(pointer.flags, 0xffff_ffff);
++        for kind in [InputKind::KeyDown, InputKind::KeyUp] {
++            let mut enter = InputEvent {
++                kind,
++                _pad: [0; 3],
++                code: 0x0d,
++                x: 0,
++                y: 0,
++                flags: 0x10,
++            };
++            decode_key_flags(&mut enter, false);
++            assert_eq!(enter.code, 0x0d);
++            decode_key_flags(&mut enter, true);
++            assert_eq!(enter.code, 0x6c);
++        }
++    }
++
++    #[test]
++    fn refuses_incomplete_embedded_launch() {
++        let valid = std::collections::BTreeMap::from([
++            ("ACCIO_EMBEDDED", "1"),
++            ("PUNKTFUNK_CONFIG_DIR", r"C:\AccioTest\config"),
++            ("PUNKTFUNK_CAPTURE_MONITOR", r"\\.\DISPLAY3"),
++            ("PUNKTFUNK_CAPTURE_CONTEXT", "session-user"),
++            ("PUNKTFUNK_NO_VIRTUAL_MOUSE", "1"),
++            ("PUNKTFUNK_NO_AUDIO_MINT", "1"),
++            ("PUNKTFUNK_NO_MIC_INSTALL", "1"),
++            ("PUNKTFUNK_PAD_AUDIO", "0"),
++            ("PUNKTFUNK_AUDIO_OUTPUT_MODE", "follow_default"),
++        ]);
++        assert!(validate_with(|k| valid.get(k).map(|v| v.to_string())).is_ok());
++        for key in valid.keys().filter(|&&k| k != "ACCIO_EMBEDDED") {
++            let mut missing = valid.clone();
++            missing.remove(key);
++            assert!(validate_with(|k| missing.get(k).map(|v| v.to_string())).is_err());
++        }
++        for monitor in ["primary", "", r"\\.\DISPLAY", r"\\.\DISPLAY3\other"] {
++            let mut invalid = valid.clone();
++            invalid.insert("PUNKTFUNK_CAPTURE_MONITOR", monitor);
++            assert!(validate_with(|k| invalid.get(k).map(|v| v.to_string())).is_err());
++        }
++        assert!(validate_with(|_| None).is_ok());
++    }
++}
+diff --git a/crates/host/punktfunk-host/src/host.rs b/crates/host/punktfunk-host/src/host.rs
+index 281edb0dd..504a5da6f 100644
+--- a/crates/host/punktfunk-host/src/host.rs
++++ b/crates/host/punktfunk-host/src/host.rs
+@@ -265,7 +265,9 @@ pub fn serve(
+             if let Err(e) = profiles.ensure_owner(&state.host.hostname) {
+                 tracing::warn!(error = %format!("{e:#}"), "owner profile not created");
+             }
+-            profiles.share_light_seats();
++            if !crate::embedded::enabled() {
++                profiles.share_light_seats();
++            }
+             profiles
+         }
+     };
+@@ -366,7 +368,7 @@ pub fn serve(
+             tokio::spawn(crate::seats::events::relay_to_owner());
+             #[cfg(target_os = "linux")]
+             crate::door::publish_owner_key();
+-        } else {
++        } else if !crate::embedded::enabled() {
+             #[cfg(target_os = "linux")]
+             if pf_paths::seat::role().is_seat_host() {
+                 crate::seats::restart_when_replaced();
+diff --git a/crates/host/punktfunk-host/src/main.rs b/crates/host/punktfunk-host/src/main.rs
+index 9ca7d0026..5d8f5a7c7 100644
+--- a/crates/host/punktfunk-host/src/main.rs
++++ b/crates/host/punktfunk-host/src/main.rs
+@@ -177,6 +177,7 @@ mod session_plan;
+ mod slug;
+ mod spike;
+ // Session status, stats and log capture; the flat names keep `crate::session_status::*`.
++mod embedded;
+ mod telemetry;
+ mod tray_autostart;
+ use telemetry::{
+@@ -508,6 +509,7 @@ fn startup(args: &[String]) {
+ 
+ fn real_main() -> Result<()> {
+     take_env_credentials();
++    embedded::validate()?;
+     let args = launch_args();
+     // `play`'s environment is the game's: no encoder opt-in of the host's in it.
+     #[cfg(target_os = "linux")]
+diff --git a/crates/host/punktfunk-host/src/mgmt.rs b/crates/host/punktfunk-host/src/mgmt.rs
+index 07d49bc62..675484770 100644
+--- a/crates/host/punktfunk-host/src/mgmt.rs
++++ b/crates/host/punktfunk-host/src/mgmt.rs
+@@ -254,15 +254,16 @@ pub async fn run(
+ ) -> Result<()> {
+     // Close a leftover apply-intent from the previous boot (`update/jobs.rs`).
+     // Once per process, before serving.
+-    crate::update::reconcile_at_boot();
+-    crate::plugin_host::channel::remember_runtime();
+-    settings::write_seat_defaults();
+-    #[cfg(target_os = "windows")]
+-    crate::windows::background_input::start();
+-    // HKLM `Run` starts the tray only at sign-in, so without this watch an installer's stop or
+-    // a crash leaves no icon until the next logon.
+-    #[cfg(target_os = "windows")]
+-    crate::tray::supervise();
++    if !crate::embedded::enabled() {
++        crate::update::reconcile_at_boot();
++        crate::plugin_host::channel::remember_runtime();
++        settings::write_seat_defaults();
++        #[cfg(target_os = "windows")]
++        {
++            crate::windows::background_input::start();
++            crate::tray::supervise();
++        }
++    }
+ 
+     // HTTPS + token always, including loopback. `prepare_serve` always supplies
+     // one. Blank is none — fail rather than serve unauthenticated.
+@@ -318,11 +319,13 @@ pub async fn run(
+     crate::webtransport::mgmt::publish_router(app.clone());
+     // Each Windows plugin reaches this same router over a pipe of its own (`mgmt::pipes`).
+     #[cfg(windows)]
+-    tokio::spawn(pipes::serve(
+-        app.clone(),
+-        plugin_tokens,
+-        pf_paths::config_dir(),
+-    ));
++    if !crate::embedded::enabled() {
++        tokio::spawn(pipes::serve(
++            app.clone(),
++            plugin_tokens,
++            pf_paths::config_dir(),
++        ));
++    }
+     #[cfg(not(windows))]
+     drop(plugin_tokens);
+     // Plain HTTP answers only while the plane runs; a host serving no browsers drops plaintext
+@@ -452,8 +455,8 @@ fn app(
+         )
+ }
+ 
+-/// Shared by the live server and the `openapi` subcommand.
+-fn api_router_parts() -> (Router<Arc<MgmtState>>, utoipa::openapi::OpenApi) {
++// Separate builders bound temporary router storage on the Windows main stack.
++fn host_routes() -> OpenApiRouter<Arc<MgmtState>> {
+     let api_v1 = OpenApiRouter::new()
+         .routes(routes!(host::get_health))
+         .routes(routes!(host::get_host_info))
+@@ -506,7 +509,11 @@ fn api_router_parts() -> (Router<Arc<MgmtState>>, utoipa::openapi::OpenApi) {
+     let api_v1 = api_v1
+         .routes(routes!(clients::get_pairing_status))
+         .routes(routes!(clients::submit_pairing_pin));
+-    let api_v1 = api_v1
++    api_v1
++}
++
++fn native_routes(api_v1: OpenApiRouter<Arc<MgmtState>>) -> OpenApiRouter<Arc<MgmtState>> {
++    api_v1
+         .routes(routes!(webtransport::get_webtransport))
+         .routes(routes!(device_auth::post_device_challenge))
+         .routes(routes!(device_auth::post_device_token))
+@@ -554,6 +561,10 @@ fn api_router_parts() -> (Router<Arc<MgmtState>>, utoipa::openapi::OpenApi) {
+         .routes(routes!(session::release_game_hold))
+         .routes(routes!(session::hand_off_game))
+         .routes(routes!(session::report_handoff))
++}
++
++fn library_routes(api_v1: OpenApiRouter<Arc<MgmtState>>) -> OpenApiRouter<Arc<MgmtState>> {
++    api_v1
+         .routes(routes!(steam::list_steam_entries, steam::set_steam_entries))
+         .routes(routes!(library::get_library))
+         .routes(routes!(library::get_library_page))
+@@ -603,6 +614,10 @@ fn api_router_parts() -> (Router<Arc<MgmtState>>, utoipa::openapi::OpenApi) {
+         .routes(routes!(downloads::pause_library_install))
+         .routes(routes!(downloads::cancel_library_install))
+         .routes(routes!(library::get_library_art))
++}
++
++fn diagnostic_routes(api_v1: OpenApiRouter<Arc<MgmtState>>) -> OpenApiRouter<Arc<MgmtState>> {
++    api_v1
+         .routes(routes!(stats::stats_capture_start))
+         .routes(routes!(stats::stats_capture_stop))
+         .routes(routes!(stats::stats_capture_status))
+@@ -652,6 +667,10 @@ fn api_router_parts() -> (Router<Arc<MgmtState>>, utoipa::openapi::OpenApi) {
+                     crate::plugins::netfs::MAX_CHUNK,
+                 )),
+         )
++}
++
++fn catalog_routes(api_v1: OpenApiRouter<Arc<MgmtState>>) -> OpenApiRouter<Arc<MgmtState>> {
++    api_v1
+         .routes(routes!(emulators::get_emulators))
+         .routes(routes!(emulators::get_emulator_registry))
+         .routes(routes!(emulators::install_emulator))
+@@ -673,6 +692,10 @@ fn api_router_parts() -> (Router<Arc<MgmtState>>, utoipa::openapi::OpenApi) {
+         .routes(routes!(store::list_sources))
+         .routes(routes!(store::put_source, store::delete_source))
+         .routes(routes!(store::get_runtime, store::set_runtime))
++}
++
++fn profile_routes(api_v1: OpenApiRouter<Arc<MgmtState>>) -> OpenApiRouter<Arc<MgmtState>> {
++    api_v1
+         .routes(routes!(profiles::enumerate_profiles))
+         .routes(routes!(seating::get_seating, seating::put_seating))
+         .routes(routes!(seating::get_seats_doctor))
+@@ -710,7 +733,47 @@ fn api_router_parts() -> (Router<Arc<MgmtState>>, utoipa::openapi::OpenApi) {
+         .routes(routes!(update::force_update_check))
+         .routes(routes!(update::apply_update))
+         .routes(routes!(actions::list_actions))
+-        .routes(routes!(actions::invoke_action));
++        .routes(routes!(actions::invoke_action))
++}
++
++/// Accio exposes association and stream control, without installers or system configuration.
++fn embedded_api_router_parts() -> (Router<Arc<MgmtState>>, utoipa::openapi::OpenApi) {
++    let routes = OpenApiRouter::new()
++        .routes(routes!(host::get_health))
++        .routes(routes!(host::get_status))
++        .routes(routes!(native::get_native_pairing))
++        .routes(routes!(native::arm_native_pairing))
++        .routes(routes!(native::disarm_native_pairing))
++        .routes(routes!(
++            native::list_native_clients,
++            native::unpair_all_native_clients
++        ))
++        .routes(routes!(
++            native::unpair_native_client,
++            native::update_native_client_access
++        ))
++        .routes(routes!(session::stop_session))
++        .routes(routes!(session::request_idr))
++        .routes(routes!(session::stop_one_session))
++        .routes(routes!(session::request_session_idr));
++    let (router, mut api) = OpenApiRouter::with_openapi(ApiDoc::openapi())
++        .nest("/api/v1", routes)
++        .split_for_parts();
++    scope::stamp(&mut api);
++    (router, api)
++}
++
++/// The live server and OpenAPI use the same table, restricted when Accio owns the host.
++fn api_router_parts() -> (Router<Arc<MgmtState>>, utoipa::openapi::OpenApi) {
++    if crate::embedded::enabled() {
++        return embedded_api_router_parts();
++    }
++    let api_v1 = host_routes();
++    let api_v1 = native_routes(api_v1);
++    let api_v1 = library_routes(api_v1);
++    let api_v1 = diagnostic_routes(api_v1);
++    let api_v1 = catalog_routes(api_v1);
++    let api_v1 = profile_routes(api_v1);
+     let (router, mut api) = OpenApiRouter::with_openapi(ApiDoc::openapi())
+         .nest("/api/v1", api_v1)
+         .split_for_parts();
+diff --git a/crates/host/punktfunk-host/src/mgmt/tests/routes.rs b/crates/host/punktfunk-host/src/mgmt/tests/routes.rs
+index 395e150fb..c06c017d5 100644
+--- a/crates/host/punktfunk-host/src/mgmt/tests/routes.rs
++++ b/crates/host/punktfunk-host/src/mgmt/tests/routes.rs
+@@ -1,5 +1,22 @@
+ //! The route table: every route's lanes, the seat proxy and the checked-in OpenAPI document.
+ 
++#[test]
++fn embedded_api_excludes_system_mutations() {
++    let (_, api) = super::super::embedded_api_router_parts();
++    let document = serde_json::to_value(api).unwrap();
++    let paths = document["paths"].as_object().unwrap();
++    assert!(paths.contains_key("/api/v1/native/pair/arm"));
++    assert!(paths.contains_key("/api/v1/native/clients/{fingerprint}"));
++    for path in paths.keys() {
++        assert!(
++            path.starts_with("/api/v1/native/")
++                || path.starts_with("/api/v1/session")
++                || matches!(path.as_str(), "/api/v1/health" | "/api/v1/status"),
++            "unexpected embedded route: {path}"
++        );
++    }
++}
++
+ use super::*;
+ 
+ /// Every live route has an explicit plugin/cert classification. A new route fails until a
+@@ -636,6 +653,26 @@ fn plugin_allowlist_matches_whole_segments_only() {
+     }
+ }
+ 
++#[test]
++fn openapi_fits_windows_main_stack() {
++    let json = std::thread::Builder::new()
++        .stack_size(1024 * 1024)
++        .spawn(openapi_json)
++        .unwrap()
++        .join()
++        .unwrap();
++    let doc: serde_json::Value = serde_json::from_str(&json).unwrap();
++    for path in [
++        "/api/v1/health",
++        "/api/v1/native/pair",
++        "/api/v1/library",
++        "/api/v1/actions",
++    ] {
++        assert!(doc["paths"][path].is_object(), "missing route: {path}");
++    }
++    assert!(doc["components"]["securitySchemes"]["bearerAuth"].is_object());
++}
++
+ /// Unique operationIds (codegen) and a current checked-in snapshot. `api/openapi.json` is
+ /// the default-features document; a native-only spec (no PIN routes) is intentionally not checked in.
+ #[cfg(feature = "gamestream")]
+diff --git a/crates/host/punktfunk-host/src/native.rs b/crates/host/punktfunk-host/src/native.rs
+index 8dd99c39e..7adb30583 100644
+--- a/crates/host/punktfunk-host/src/native.rs
++++ b/crates/host/punktfunk-host/src/native.rs
+@@ -347,12 +347,12 @@ pub(crate) async fn serve(
+     };
+     // A crashed host's claims left the box's audio defaults on its own nodes. Off-thread: a
+     // sick PipeWire must not hold up serving; a session's claim waits on the same lock.
+-    if !door {
++    if !door && !crate::embedded::enabled() {
+         std::thread::spawn(crate::audio::heal_audio_defaults);
+     }
+     // Host-lifetime virtual mic ([`crate::audio::MicPump`]): 0xCB Opus → a persistent source
+     // games can bind before they launch. Opens eagerly; self-heals if the backend dies.
+-    let mic_service = (!door).then(crate::audio::MicPump::start);
++    let mic_service = (!door && !crate::embedded::enabled()).then(crate::audio::MicPump::start);
+     let mic_sender = || {
+         mic_service
+             .as_ref()
+@@ -363,17 +363,20 @@ pub(crate) async fn serve(
+     // Failure logs once and leaves pads working without pad audio. A seat's pad endpoints come
+     // from its listener's enumerator; the box-wide ones are the console host's.
+     #[cfg(target_os = "windows")]
+-    if !pf_paths::seat::role().is_seat_host() {
++    if !pf_paths::seat::role().is_seat_host() && !crate::embedded::enabled() {
+         crate::audio::pad_endpoint::provision_at_startup(true);
+     }
+     // Windows: mint "Punktfunk Speakers/Microphone" (Valve streaming drivers). Best-effort;
+     // without Steam's drivers the wiring plan keeps its name-based ladder. The Speakers hide
+     // between captures, so Windows never defaults to the silent sink on its own.
+     #[cfg(target_os = "windows")]
+-    crate::audio::minted::provision_at_startup(true);
++    if !crate::embedded::enabled() {
++        crate::audio::minted::provision_at_startup(true);
++    }
+     // Debounced TV-session restore on idle, not per-disconnect. Dropping this stops it.
+-    let _restore_worker = (!door).then(crate::vdisplay::start_restore_worker);
+-    if !door {
++    let _restore_worker =
++        (!door && !crate::embedded::enabled()).then(crate::vdisplay::start_restore_worker);
++    if !door && !crate::embedded::enabled() {
+         // Take back the desk changes a crashed previous instance journaled; its gamescope
+         // takeover is adopted, then swept and handed back by the startup restore.
+         crate::vdisplay::reclaim_topology_journal();
+diff --git a/crates/host/punktfunk-host/src/native/control/mod.rs b/crates/host/punktfunk-host/src/native/control/mod.rs
+index ce796adcd..2b78719ae 100644
+--- a/crates/host/punktfunk-host/src/native/control/mod.rs
++++ b/crates/host/punktfunk-host/src/native/control/mod.rs
+@@ -1044,11 +1044,9 @@ fn clip_offer_permitted(grants: u32, clip_enabled: bool) -> bool {
+     grants & punktfunk_core::quic::GRANT_CLIPBOARD != 0 && clip_enabled
+ }
+ 
+-/// An edge off the control stream joins the datagram plane's queue: the same grant gate
+-/// and count, and a press drops when the input thread is behind. A release and a typed
+-/// character wait up to [`MUST_ARRIVE_WAIT`] for room: a lost release holds the key down,
+-/// a lost character is missing text, and this lane exists so neither is lost. The lane
+-/// keeps its order; the queue keeps it too.
++/// Reliable edges use the datagram plane's grant gate, key decoding and queue.
++/// Presses drop on overflow; releases and text wait up to [`MUST_ARRIVE_WAIT`].
++/// The queue preserves the control stream's order.
+ async fn offer_edge(
+     ev: InputEvent,
+     grants: &AtomicU32,
+@@ -1063,10 +1061,7 @@ async fn offer_edge(
+     }
+     counters.input_events.fetch_add(1, Ordering::Relaxed);
+     let mut ev = ev;
+-    // KEY_FLAG_SEMANTIC_VK is in-process (GameStream ingest). Strip it from the wire.
+-    if matches!(ev.kind, InputKind::KeyDown | InputKind::KeyUp) {
+-        ev.flags &= !crate::inject::KEY_FLAG_SEMANTIC_VK;
+-    }
++    crate::embedded::decode_key_flags(&mut ev, crate::embedded::enabled());
+     let must_arrive = matches!(
+         ev.kind,
+         InputKind::KeyUp | InputKind::MouseButtonUp | InputKind::TouchUp | InputKind::TextInput
+diff --git a/crates/host/punktfunk-host/src/native/input.rs b/crates/host/punktfunk-host/src/native/input.rs
+index 3bf665ed3..85d078414 100644
+--- a/crates/host/punktfunk-host/src/native/input.rs
++++ b/crates/host/punktfunk-host/src/native/input.rs
+@@ -1260,11 +1260,9 @@ fn declare_pad(
+     }
+ }
+ 
+-/// The session's one `read_datagram` loop (two would race): 0xCB mic, 0xCC rich, pen and
+-/// touchpad, 0xC8 input, magics disjoint. Each is tested against the live grant mask before it
+-/// is offered, and a full queue drops rather than block the mic and this reader. The client's
+-/// feedback goes to the control task. A 0xCC datagram no decoder takes warns once with its
+-/// bytes and is counted at the end. Ends with the connection.
++/// One reader per session dispatches mic, rich input, pointer and keyboard by their tags.
++/// The live grant mask gates every input before key decoding. Full queues drop datagrams;
++/// reliable edges use the control stream. Ends with the connection.
+ pub(super) fn spawn_datagram_reader(
+     conn: super::link::SessionLink,
+     grants: Arc<AtomicU32>,
+@@ -1348,14 +1346,7 @@ pub(super) fn spawn_datagram_reader(
+                 if matches!(ev.kind, InputKind::MouseMove | InputKind::MouseMoveAbs) {
+                     n.pointer_moves.fetch_add(1, Ordering::Relaxed);
+                 }
+-                // KEY_FLAG_SEMANTIC_VK is in-process (GameStream ingest). Strip it from the wire.
+-                if matches!(
+-                    ev.kind,
+-                    punktfunk_core::input::InputKind::KeyDown
+-                        | punktfunk_core::input::InputKind::KeyUp
+-                ) {
+-                    ev.flags &= !crate::inject::KEY_FLAG_SEMANTIC_VK;
+-                }
++                crate::embedded::decode_key_flags(&mut ev, crate::embedded::enabled());
+                 if !offer(&input_tx, ClientInput::Event(ev)) {
+                     break;
+                 }
+diff --git a/crates/host/punktfunk-host/src/serve_cli.rs b/crates/host/punktfunk-host/src/serve_cli.rs
+index 88e0b4bc9..447463d9e 100644
+--- a/crates/host/punktfunk-host/src/serve_cli.rs
++++ b/crates/host/punktfunk-host/src/serve_cli.rs
+@@ -186,14 +186,23 @@ pub(crate) fn parse_serve_args(args: &[String]) -> Result<ServeArgs> {
+     })
+ }
+ 
+-/// Everything `serve` writes before the planes start: the management, tray, person and plugin
+-/// tokens, the plugin ACLs and grants, the endpoint file and the flag pins. Returns
+-/// `(mgmt, native, gamestream)`.
+-///
+-/// The token exists before the endpoint file names it, and the config-dir ACLs converge before
+-/// any runner grant. A first mint of the runner's token, or a moved endpoint, marks the runner
+-/// for a restart. A moved endpoint also restarts a running console, which reads it only at start.
++/// Prepare credentials before serving. Accio publishes only its authenticated loopback
++/// endpoint; the standalone host also configures its tray, plugins and account services.
++/// Returns `(mgmt, native, gamestream)`.
+ pub(crate) fn prepare_serve(args: ServeArgs) -> Result<(mgmt::Options, native::NativeServe, bool)> {
++    if crate::embedded::enabled()
++        && (!args.mgmt_bind.ip().is_loopback()
++            || !args.native.require_pairing
++            || args.gamestream
++            || args.webtransport
++            || pf_host_config::config().gamestream
++            || pf_host_config::config().webtransport
++            || pf_paths::seat::role() != HostRole::Plain)
++    {
++        bail!(
++            "le moteur intégré exige un contrôle local, une association et aucune autre interface"
++        );
++    }
+     let mut opts = mgmt::Options {
+         bind: args.mgmt_bind,
+         ..Default::default()
+@@ -202,6 +211,10 @@ pub(crate) fn prepare_serve(args: ServeArgs) -> Result<(mgmt::Options, native::N
+     if opts.token.is_none() {
+         opts.token = Some(crate::mgmt_token::load_or_generate()?);
+     }
++    if crate::embedded::enabled() {
++        mgmt::publish_endpoint(opts.bind);
++        return Ok((opts, args.native, false));
++    }
+     // An older install may still grant every local account read on the config tree; this strips it.
+     #[cfg(windows)]
+     crate::plugins::converge_config_dir_acls();
+diff --git a/crates/host/punktfunk-host/src/vdisplay.rs b/crates/host/punktfunk-host/src/vdisplay.rs
+index b9efaad55..aad59d641 100644
+--- a/crates/host/punktfunk-host/src/vdisplay.rs
++++ b/crates/host/punktfunk-host/src/vdisplay.rs
+@@ -20,13 +20,18 @@ pub(crate) fn resolve_screen(
+     pick(None, policy::fp_hex(client).as_deref(), wanted)
+ }
+ 
+-/// Open the display `client` gets on `compositor` ([`resolve_screen`]), and anchor absolute
+-/// input at it: the monitor it mirrors, or no monitor for its own screen.
++/// Accio opens only its explicit external monitor, without display creation or fallback.
++/// Other hosts resolve the device's screen and anchor absolute input at it.
+ pub(crate) fn open_for(
+     compositor: Compositor,
+     client: Option<[u8; 32]>,
+     wanted: Option<DisplayTarget>,
+ ) -> anyhow::Result<Box<dyn VirtualDisplay>> {
++    if crate::embedded::enabled() {
++        let monitor = pf_vdisplay::capture_monitor()
++            .ok_or_else(|| anyhow::anyhow!("écran Accio absent de la configuration"))?;
++        return pf_vdisplay::open_mirror(compositor, &monitor);
++    }
+     let pick = pick(Some(compositor), policy::fp_hex(client).as_deref(), wanted);
+     let vd = pf_vdisplay::open_for(compositor, pick.target.clone())?;
+     #[cfg(target_os = "linux")]
+diff --git a/crates/host/punktfunk-host/src/windows/capture_worker.rs b/crates/host/punktfunk-host/src/windows/capture_worker.rs
+index 031080f01..8e5241cfb 100644
+--- a/crates/host/punktfunk-host/src/windows/capture_worker.rs
++++ b/crates/host/punktfunk-host/src/windows/capture_worker.rs
+@@ -13,17 +13,67 @@ use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
+ use std::path::PathBuf;
+ use windows::core::{HSTRING, PCWSTR, PWSTR};
+ use windows::Win32::Foundation::{SetHandleInformation, HANDLE, HANDLE_FLAGS, HANDLE_FLAG_INHERIT};
+-use windows::Win32::Security::SECURITY_ATTRIBUTES;
++use windows::Win32::Security::{
++    GetTokenInformation, TokenElevation, SECURITY_ATTRIBUTES, TOKEN_ELEVATION, TOKEN_QUERY,
++};
+ use windows::Win32::System::Pipes::CreatePipe;
++use windows::Win32::System::RemoteDesktop::WTSGetActiveConsoleSessionId;
+ use windows::Win32::System::Threading::{
+-    CreateProcessAsUserW, DeleteProcThreadAttributeList, InitializeProcThreadAttributeList,
+-    UpdateProcThreadAttribute, CREATE_NO_WINDOW, CREATE_UNICODE_ENVIRONMENT,
+-    EXTENDED_STARTUPINFO_PRESENT, LPPROC_THREAD_ATTRIBUTE_LIST, PROCESS_INFORMATION,
+-    PROC_THREAD_ATTRIBUTE_HANDLE_LIST, STARTF_USESTDHANDLES, STARTUPINFOEXW,
++    CreateProcessAsUserW, CreateProcessW, DeleteProcThreadAttributeList, GetCurrentProcess,
++    InitializeProcThreadAttributeList, OpenProcessToken, UpdateProcThreadAttribute,
++    CREATE_NO_WINDOW, CREATE_UNICODE_ENVIRONMENT, EXTENDED_STARTUPINFO_PRESENT,
++    LPPROC_THREAD_ATTRIBUTE_LIST, PROCESS_INFORMATION, PROC_THREAD_ATTRIBUTE_HANDLE_LIST,
++    STARTF_USESTDHANDLES, STARTUPINFOEXW,
+ };
+ 
+ const WORKER_EXE: &str = "punktfunk-capture-worker.exe";
+ 
++fn validate_current_user(session: u32, console: u32, elevated: bool) -> Result<()> {
++    anyhow::ensure!(
++        session != 0 && session == console,
++        "la capture exige la session de console"
++    );
++    anyhow::ensure!(!elevated, "la capture autonome exige un moteur non élevé");
++    Ok(())
++}
++
++/// Explicit standalone mode never retries a failed service-token launch as another identity.
++fn current_user_mode() -> Result<bool> {
++    match std::env::var("PUNKTFUNK_CAPTURE_CONTEXT") {
++        Err(std::env::VarError::NotPresent) => return Ok(false),
++        Ok(value) if value == "session-user" => return Ok(false),
++        Ok(value) if value == "current-user" => {}
++        _ => anyhow::bail!("valeur de PUNKTFUNK_CAPTURE_CONTEXT invalide"),
++    }
++    let mut raw = HANDLE::default();
++    // SAFETY: the pseudo process handle is live and `raw` is a writable out-parameter.
++    unsafe { OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut raw) }
++        .context("ouverture du jeton de capture")?;
++    // SAFETY: OpenProcessToken succeeded; this scope owns the returned handle.
++    let token = unsafe { OwnedHandle::from_raw_handle(raw.0) };
++    let mut elevation = TOKEN_ELEVATION::default();
++    let mut len = 0;
++    // SAFETY: the token is live; the buffer is exactly one TOKEN_ELEVATION.
++    unsafe {
++        GetTokenInformation(
++            HANDLE(token.as_raw_handle()),
++            TokenElevation,
++            Some((&mut elevation as *mut TOKEN_ELEVATION).cast()),
++            size_of::<TOKEN_ELEVATION>() as u32,
++            &mut len,
++        )
++    }
++    .context("lecture de l’élévation du jeton de capture")?;
++    // SAFETY: this query has no arguments or ownership requirements.
++    let console = unsafe { WTSGetActiveConsoleSessionId() };
++    validate_current_user(
++        super::interactive::current_process_session_id()?,
++        console,
++        elevation.TokenIsElevated != 0,
++    )?;
++    Ok(true)
++}
++
+ /// The worker's image: beside this one, where the installer puts both. The directory is one
+ /// the user cannot write, which is what makes running it with their token safe.
+ fn worker_exe() -> Result<PathBuf> {
+@@ -66,12 +116,17 @@ fn keep(end: &OwnedHandle) -> Result<()> {
+     .context("SetHandleInformation")
+ }
+ 
+-/// Start a capture worker as the signed-in user of this process's session. Fails when nobody
+-/// is signed in: there is then no desktop a worker could capture.
++/// Start as the session user, or the explicitly selected unelevated console user.
+ pub(crate) fn spawn() -> Result<pf_capture::WorkerProcess> {
+     let exe = worker_exe()?;
+-    let primary = super::interactive::session_user_token()?;
+-    let env = super::interactive::user_env_block(&primary, &[]);
++    let primary = if current_user_mode()? {
++        None
++    } else {
++        Some(super::interactive::session_user_token()?)
++    };
++    let env = primary
++        .as_ref()
++        .map(|token| super::interactive::user_env_block(token, &[]));
+ 
+     // (child reads, host writes), (host reads, child writes), (host reads, child's stderr).
+     let (requests_child, requests) = pipe()?;
+@@ -124,27 +179,42 @@ pub(crate) fn spawn() -> Result<pf_capture::WorkerProcess> {
+     .collect();
+     let cwd = exe.parent().map(|d| HSTRING::from(d.as_os_str()));
+     let mut pi = PROCESS_INFORMATION::default();
+-    // SAFETY: `primary` is the live primary token; `cmd`, `desktop`, `cwd` and `env` are
++    // SAFETY: the optional primary token is live; `cmd`, `desktop`, `cwd` and `env` are
+     // NUL-terminated locals that outlive the call (`env` doubly so); `si` is a whole
+     // STARTUPINFOEXW whose list is initialised above; `pi` is a live out-param.
+     let created = listed.and_then(|()| unsafe {
+-        CreateProcessAsUserW(
+-            Some(*primary),
+-            None,
+-            Some(PWSTR(cmd.as_mut_ptr())),
+-            None,
+-            None,
+-            true,
+-            CREATE_UNICODE_ENVIRONMENT | CREATE_NO_WINDOW | EXTENDED_STARTUPINFO_PRESENT,
+-            Some(env.as_ptr().cast()),
+-            cwd.as_ref().map_or(PCWSTR::null(), |d| PCWSTR(d.as_ptr())),
+-            &si.StartupInfo,
+-            &mut pi,
+-        )
++        if let Some(primary) = primary.as_ref() {
++            CreateProcessAsUserW(
++                Some(**primary),
++                None,
++                Some(PWSTR(cmd.as_mut_ptr())),
++                None,
++                None,
++                true,
++                CREATE_UNICODE_ENVIRONMENT | CREATE_NO_WINDOW | EXTENDED_STARTUPINFO_PRESENT,
++                env.as_ref().map(|env| env.as_ptr().cast()),
++                cwd.as_ref().map_or(PCWSTR::null(), |d| PCWSTR(d.as_ptr())),
++                &si.StartupInfo,
++                &mut pi,
++            )
++        } else {
++            CreateProcessW(
++                None,
++                Some(PWSTR(cmd.as_mut_ptr())),
++                None,
++                None,
++                true,
++                CREATE_UNICODE_ENVIRONMENT | CREATE_NO_WINDOW | EXTENDED_STARTUPINFO_PRESENT,
++                None,
++                cwd.as_ref().map_or(PCWSTR::null(), |d| PCWSTR(d.as_ptr())),
++                &si.StartupInfo,
++                &mut pi,
++            )
++        }
+     });
+     // SAFETY: `list` was initialised above and is not used after this.
+     unsafe { DeleteProcThreadAttributeList(list) };
+-    created.context("CreateProcessAsUserW (capture worker)")?;
++    created.context("lancement de la capture dans le contexte choisi")?;
+     // SAFETY: the launch succeeded, so both handles in `pi` are this frame's alone.
+     let (process, _thread) = unsafe {
+         (
+@@ -162,3 +232,136 @@ pub(crate) fn spawn() -> Result<pf_capture::WorkerProcess> {
+         log: File::from(log),
+     })
+ }
++
++#[cfg(test)]
++mod tests {
++    use super::validate_current_user;
++
++    #[test]
++    #[ignore = "requires an explicitly selected console monitor and NVIDIA encoder"]
++    fn standalone_capture_encodes_console_display() {
++        use pf_driver_proto::encode::backend;
++        use std::time::{Duration, Instant};
++        assert_eq!(
++            std::env::var("ACCIO_CONSOLE_CAPTURE_TEST").as_deref(),
++            Ok("1")
++        );
++        assert_eq!(
++            std::env::var("PUNKTFUNK_CAPTURE_CONTEXT").as_deref(),
++            Ok("current-user")
++        );
++        let _ = tracing_subscriber::fmt()
++            .with_test_writer()
++            .with_ansi(false)
++            .try_init();
++        let gdi_name = std::env::var("ACCIO_TEST_GDI").expect("explicit monitor");
++        let side = |name| {
++            std::env::var(name)
++                .expect("explicit monitor size")
++                .parse::<u32>()
++                .expect("monitor pixels")
++        };
++        let size = (side("ACCIO_TEST_WIDTH"), side("ACCIO_TEST_HEIGHT"));
++        assert!(size.0 >= 2 && size.1 >= 2);
++        for codec in [crate::encode::Codec::H264, crate::encode::Codec::H265] {
++            let worker = super::spawn().expect("unelevated capture worker");
++            let source = pf_capture::WgcSource {
++                gdi_name: gdi_name.clone(),
++                target_id: 0,
++                hdr: false,
++            };
++            let capture = pf_capture::open_wgc(worker, source, false, 30, false, Box::new(()))
++                .expect("monitor capture");
++            let mut params =
++                pf_capture::DriverEncodeParams::for_session(pf_capture::SessionFacts {
++                    codec,
++                    chroma: crate::encode::ChromaFormat::Yuv420,
++                    backend: Some(backend::NVENC),
++                    hdr: false,
++                    bit_depth: 8,
++                    full_range: true,
++                    colour: capture.colour(),
++                    client_hdr: None,
++                    size,
++                    crop: [0, 0, size.0, size.1],
++                    out: (1280, 720),
++                    fps: 30,
++                    bitrate_bps: 5_000_000,
++                    peak_bitrate_bps: 5_000_000,
++                    slices: 1,
++                    wire_chunk: None,
++                    wire_seq_base: 0,
++                })
++                .expect("encode parameters");
++            // This probe must prove NVENC, never an automatic Media Foundation substitute.
++            params.backends = [backend::NVENC, 0, 0, 0];
++            let mut encoder = capture
++                .remote_encoder()
++                .expect("remote encoder")
++                .open(&params)
++                .expect("NVENC open");
++            assert_eq!(encoder.telemetry().map(|t| t.backend), Some("nvenc"));
++            let deadline = Instant::now() + Duration::from_secs(10);
++            let mut received = None;
++            while Instant::now() < deadline {
++                if encoder.ready_aus(deadline).unwrap_or(0) > 0 {
++                    received = encoder.poll().expect("encoded frame");
++                    if received.is_some() {
++                        break;
++                    }
++                }
++            }
++            let frame = received.expect("encoded access unit within deadline");
++            assert!(frame.keyframe && frame.data.len() > 5);
++            assert!(frame.data.starts_with(&[0, 0, 0, 1]) || frame.data.starts_with(&[0, 0, 1]));
++            eprintln!(
++                "{codec:?}: NVENC, 1280x720, {} octets, image clé reçue",
++                frame.data.len()
++            );
++            drop(encoder);
++            drop(capture);
++        }
++    }
++
++    #[test]
++    fn standalone_capture_rejects_elevation_and_other_sessions() {
++        assert!(validate_current_user(1, 1, false).is_ok());
++        assert!(validate_current_user(1, 1, true).is_err());
++        assert!(validate_current_user(0, 0, false).is_err());
++        assert!(validate_current_user(2, 1, false).is_err());
++        assert!(validate_current_user(1, u32::MAX, false).is_err());
++    }
++
++    #[test]
++    #[ignore = "requires an explicitly configured disposable Windows VM console"]
++    fn standalone_capture_opens_and_releases_vm_display() {
++        use std::os::windows::io::AsRawHandle;
++        use windows::Win32::Foundation::{HANDLE, WAIT_OBJECT_0};
++        use windows::Win32::System::Threading::WaitForSingleObject;
++        assert_eq!(std::env::var("ACCIO_VM_CAPTURE_TEST").as_deref(), Ok("1"));
++        assert_eq!(
++            std::env::var("PUNKTFUNK_CAPTURE_CONTEXT").as_deref(),
++            Ok("current-user")
++        );
++        let gdi_name = std::env::var("ACCIO_TEST_GDI").expect("VM monitor explicitly selected");
++        for _ in 0..2 {
++            let worker = super::spawn().expect("unelevated capture worker");
++            let process = worker
++                .process
++                .try_clone()
++                .expect("retain process for exit check");
++            let source = pf_capture::WgcSource {
++                gdi_name: gdi_name.clone(),
++                target_id: 0,
++                hdr: false,
++            };
++            let capture = pf_capture::open_wgc(worker, source, false, 30, false, Box::new(()))
++                .expect("open the existing VM monitor");
++            assert!(capture.is_alive());
++            drop(capture);
++            // SAFETY: this test owns a live process handle; the wait is bounded.
++            let exited = unsafe { WaitForSingleObject(HANDLE(process.as_raw_handle()), 3000) };
++            assert_eq!(exited, WAIT_OBJECT_0);
++        }
++    }
++}
+diff --git a/crates/host/punktfunk-host/src/windows/entry.rs b/crates/host/punktfunk-host/src/windows/entry.rs
+index f52dd49f5..5518ebea8 100644
+--- a/crates/host/punktfunk-host/src/windows/entry.rs
++++ b/crates/host/punktfunk-host/src/windows/entry.rs
+@@ -32,8 +32,12 @@ pub(crate) fn preflight(management_cli: bool) {
+     }
+ }
+ 
+-/// Undo what a prior host left on the display stack, before any session touches it.
++/// Observe displays in Accio; the standalone host also recovers its own prior display state.
+ pub(crate) fn serve_startup_recover() {
++    if crate::embedded::enabled() {
++        pf_win_display::display_events::spawn_once();
++        return;
++    }
+     // First-comer-wins: claim before any client, or an idle service loses the driver to a stray host.
+     crate::vdisplay::manager::claim_instance_eagerly();
+     // Re-enable PnP monitors a prior Exclusive session disabled and never restored.
+diff --git a/include/punktfunk_core.h b/include/punktfunk_core.h
+index 28f3777a3..5503e6594 100644
+--- a/include/punktfunk_core.h
++++ b/include/punktfunk_core.h
+@@ -492,7 +492,7 @@
+ //
+ // The wire is versioned by ALPN, not by this. Pin the integer in `punktfunk-ffi`
+ // (`abi_version_is_pinned`). Per-bump notes live in `CHANGELOG.md`.
+-#define PUNKTFUNK_ABI_VERSION 83
++#define PUNKTFUNK_ABI_VERSION 85
+ 
+ // This client silenced its own speakers (`client::NativeClient::set_audio_muted`). The host
+ // keeps sending, so a session joined to the same sink still hears the game.
+@@ -4154,6 +4154,24 @@ PunktfunkStatus punktfunk_connection_next_clipboard(PunktfunkConnection *c,
+                                                     uint32_t timeout_ms);
+ #endif
+ 
++#if defined(PUNKTFUNK_FEATURE_QUIC)
++// Smoothed QUIC round trip in microseconds, or zero before the first sample.
++// This numeric measurement is independent of the translated stats overlay.
++//
++// # Safety
++// `c` is a valid connection; `rtt_us` is writable (NULL is skipped).
++PunktfunkStatus punktfunk_connection_rtt_us(const PunktfunkConnection *c, uint32_t *rtt_us);
++#endif
++
++#if defined(PUNKTFUNK_FEATURE_QUIC)
++// Complete access units waiting for the embedder, without pulling or changing their order.
++//
++// # Safety
++// `c` is a valid connection; `frames` is writable (NULL is skipped).
++PunktfunkStatus punktfunk_connection_pending_video_frames(const PunktfunkConnection *c,
++                                                          uint32_t *frames);
++#endif
++
+ #if defined(PUNKTFUNK_FEATURE_QUIC)
+ // Compositor the host resolved (`PUNKTFUNK_COMPOSITOR_*`; Welcome echo of
+ // [`punktfunk_connect_ex`]). `AUTO` = a host that didn't say. Stock gamescope's
+diff --git a/packaging/windows/drivers/pf-vdisplay/src/encode/mod.rs b/packaging/windows/drivers/pf-vdisplay/src/encode/mod.rs
+index 3504f2a5c..5f132665f 100644
+--- a/packaging/windows/drivers/pf-vdisplay/src/encode/mod.rs
++++ b/packaging/windows/drivers/pf-vdisplay/src/encode/mod.rs
+@@ -250,19 +250,3 @@ fn reset(monitor: &Arc<Monitor>, session: &Arc<EncodeSession>, wire_seq_base: u3
+         }
+     }
+ }
+-
+-// `nvidia-video-codec-sdk` (feature `ci-check`) links no import library, and the DLL still pulls
+-// its `EncodeAPI` object, which names these two entry points. The NVENC backend resolves both
+-// from `nvEncodeAPI64.dll` at runtime and never calls these; they only satisfy the linker.
+-// Not `pub`: internal linkage only, nothing is exported from the DLL.
+-#[unsafe(no_mangle)]
+-extern "C" fn NvEncodeAPICreateInstance(_list: *mut core::ffi::c_void) -> u32 {
+-    // NV_ENC_ERR_NO_ENCODE_DEVICE
+-    1
+-}
+-
+-#[unsafe(no_mangle)]
+-extern "C" fn NvEncodeAPIGetMaxSupportedVersion(_version: *mut u32) -> u32 {
+-    // NV_ENC_ERR_NO_ENCODE_DEVICE
+-    1
+-}
