@@ -15,6 +15,7 @@ jobs:
     timeout-minutes: 60
     env:
       CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS: -C target-feature=+crt-static
+      LIBCLANG_PATH: C:\Program Files\LLVM\bin
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
       - name: Préparer le moteur épinglé
@@ -32,14 +33,14 @@ jobs:
           $PSNativeCommandUseErrorActionPreference = $true
           $source = "$env:RUNNER_TEMP/accio-punktfunk/Cargo.toml"
           cargo +1.96.0 test --manifest-path $source --locked --target x86_64-pc-windows-msvc -p punktfunk-ffi --features quic --lib
-          cargo +1.96.0 test --manifest-path $source --locked --target x86_64-pc-windows-msvc -p punktfunk-host --no-default-features --features nvenc --bin punktfunk-host embedded::tests
+          cargo +1.96.0 test --manifest-path $source --locked --target x86_64-pc-windows-msvc -p punktfunk-host --no-default-features --features nvenc,qsv --bin punktfunk-host embedded::tests
       - name: Construire le moteur et la capture
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
           $PSNativeCommandUseErrorActionPreference = $true
           $source = "$env:RUNNER_TEMP/accio-punktfunk/Cargo.toml"
-          cargo +1.96.0 build --manifest-path $source --locked --release --target x86_64-pc-windows-msvc -p punktfunk-host --no-default-features --features nvenc --bin punktfunk-host
+          cargo +1.96.0 build --manifest-path $source --locked --release --target x86_64-pc-windows-msvc -p punktfunk-host --no-default-features --features nvenc,qsv --bin punktfunk-host
           cargo +1.96.0 build --manifest-path $source --locked --release --target x86_64-pc-windows-msvc -p punktfunk-capture-worker
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:

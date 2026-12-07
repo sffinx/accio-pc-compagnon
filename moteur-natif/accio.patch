@@ -78,6 +78,19 @@ index 002f1b627..887b3b0d9 100644
                      };
                  }
                  PunktfunkStatus::Ok
+diff --git a/crates/client/punktfunk-ffi/src/demo_host.rs b/crates/client/punktfunk-ffi/src/demo_host.rs
+index d4ed9ee38..7764771bc 100644
+--- a/crates/client/punktfunk-ffi/src/demo_host.rs
++++ b/crates/client/punktfunk-ffi/src/demo_host.rs
+@@ -292,7 +292,7 @@ async fn serve(
+         chroma_format: quic::CHROMA_IDC_420,
+         audio_channels: 2,
+         codec,
+-        host_caps: quic::HOST_CAP_GAMEPAD_STATE,
++        host_caps: quic::HOST_CAP_GAMEPAD_STATE | quic::HOST_CAP_TEXT_INPUT,
+         mgmt_port: 0,
+         grants: quic::GRANT_ALL,
+         expires_in_secs: 0,
 diff --git a/crates/client/punktfunk-ffi/src/lib.rs b/crates/client/punktfunk-ffi/src/lib.rs
 index e7edecca7..e73ca36eb 100644
 --- a/crates/client/punktfunk-ffi/src/lib.rs
