@@ -39,10 +39,16 @@ demande inconnue ou refusée ferme la connexion sans réponse.
 | `MBCLIP1 <octets>\n` + texte UTF-8 | `OK\n` : texte mis dans le presse-papiers de Windows, fins de ligne en CRLF |
 | `MBCOPY1\n` | `MBTEXT <octets>\n` + texte du presse-papiers en UTF-8, fins de ligne en LF (vide s'il n'y a pas de texte) |
 | `MBSEQ1\n` | `MBSEQ <n>\n` : compteur de modifications du presse-papiers |
+| `MBQUIT1\n` | `OK\n` après fermeture native et restauration ; `ERREUR\n` si incomplète ; `HISTORIQUE\n` si le compagnon utilise le moteur historique |
 | `MBDIAG1 <octets>\n` + rapport JSON | `OK\n` ; le PC enregistre le rapport complété par le sien (`Diagnostics\appli-<date>.json`, lisible par l'utilisateur de la console, 5 gardés) |
 
 Le presse-papiers est celui de la session ouverte à la console : le service (session 0) passe par
 un processus d'aide qu'il lance dans cette session (`accio-pc presse-papiers`).
+
+La fermeture relit l’autorisation de l’appareil juste avant l’action. Le contrôle natif ferme le
+flux, puis le compagnon attend la libération du verrou de capture avant de restaurer l’écran.
+Le client conserve sa session après une coupure de transport ; seule une fermeture explicite
+demande cette restauration. Une erreur native ne déclenche pas une commande historique.
 
 Journal : nom de l'appareil dans le moteur et nombre de caractères seulement. Jamais de texte
 collé ni d'adresse.

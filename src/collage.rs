@@ -81,6 +81,10 @@ pub trait Hote: Send + Sync + 'static {
     /// Nom dans le moteur de l'appareil appairé et activé qui présente ce certificat
     fn appareil(&self, certificat: &[u8]) -> Result<Option<String>, String>;
     fn presse_papiers(&self) -> &dyn PressePapiers;
+    /// Vrai après fermeture native ; faux lorsque cet hôte utilise le protocole historique.
+    fn fermer_bureau(&self) -> Result<bool, String> {
+        Ok(false)
+    }
     fn session_presse_papiers(&self) -> Result<u32, String> {
         Ok(0)
     }
@@ -631,7 +635,7 @@ fn lire_corps(lecteur: &mut impl Read, taille: usize) -> Result<Vec<u8>, String>
 
 fn decoder_entete(entete: &str) -> Result<(&str, Option<usize>), String> {
     match entete.split_once(' ') {
-        None if matches!(entete, "MBCOPY1" | "MBSEQ1" | "ACCIO1") => Ok((entete, None)),
+        None if matches!(entete, "MBCOPY1" | "MBSEQ1" | "MBQUIT1" | "ACCIO1") => Ok((entete, None)),
         Some((nom @ ("MBCLIP1" | "MBDIAG1"), taille))
             if !taille.is_empty() && taille.bytes().all(|b| b.is_ascii_digit()) =>
         {
@@ -701,6 +705,20 @@ fn demande(
             verifier_session()?;
             let n = hote.presse_papiers().sequence()?;
             envoyer(lecteur, format!("MBSEQ {n}\n").as_bytes())?;
+        }
+        ("MBQUIT1", None) => {
+            // Relire la révocation immédiatement avant cette action, après la poignée TLS.
+            if hote.appareil(certificat)?.is_none() {
+                return Err("appareil révoqué".into());
+            }
+            match hote.fermer_bureau() {
+                Ok(true) => envoyer(lecteur, b"OK\n")?,
+                Ok(false) => envoyer(lecteur, b"HISTORIQUE\n")?,
+                Err(e) => {
+                    hote.journal(&format!("Fermeture de session incomplète : {e}"));
+                    envoyer(lecteur, b"ERREUR\n")?;
+                }
+            }
         }
         ("MBDIAG1", Some(n)) => {
             if !hote
@@ -1387,6 +1405,14 @@ fn signature(chemin: &std::path::Path) -> Signature {
 
 #[cfg(windows)]
 impl Hote for HoteService {
+    fn fermer_bureau(&self) -> Result<bool, String> {
+        let Some(moteur) = &self.natif else {
+            return Ok(false);
+        };
+        moteur.fermer_bureau()?;
+        crate::service::terminer_session_native()?;
+        Ok(true)
+    }
     fn offre(&self) -> Offre {
         self.coeur.offre()
     }
@@ -1591,11 +1617,15 @@ mod tests {
         choix: Mutex<HashMap<String, Mode>>,
         code: Mutex<Option<Arc<CodeManuel>>>,
         annule: AtomicBool,
+        fermeture: Mutex<Result<bool, String>>,
         rapports: Mutex<Vec<(String, Vec<u8>)>>,
         journal: Mutex<Vec<String>>,
     }
 
     impl Hote for FauxHote {
+        fn fermer_bureau(&self) -> Result<bool, String> {
+            self.fermeture.lock().unwrap().clone()
+        }
         fn identite(&self) -> Result<Arc<Identite>, String> {
             Ok(Arc::new(Identite {
                 certificat: self.pc.certificat.clone(),
@@ -1668,6 +1698,7 @@ mod tests {
                 choix: Mutex::new(HashMap::new()),
                 code: Mutex::new(None),
                 annule: AtomicBool::new(false),
+                fermeture: Mutex::new(Ok(false)),
                 rapports: Mutex::new(Vec::new()),
                 journal: Mutex::new(Vec::new()),
             });
@@ -1713,6 +1744,23 @@ mod tests {
     }
 
     #[test]
+    fn fermeture_native_authentifiee_et_retour_historique_explicite() {
+        let b = Banc::nouveau();
+        for (resultat, attendu) in [
+            (Ok(false), "HISTORIQUE"),
+            (Ok(true), "OK"),
+            (Err("restauration refusée".into()), "ERREUR"),
+        ] {
+            *b.hote.fermeture.lock().unwrap() = resultat;
+            let mut f = b.client(&b.iphone).unwrap();
+            client::envoyer(&mut f, b"MBQUIT1\n").unwrap();
+            assert_eq!(client::ligne(&mut f).unwrap(), attendu);
+        }
+        b.hote.appareils.lock().unwrap().clear();
+        assert!(b.refuse(&b.iphone));
+    }
+
+    #[test]
     fn collage_interrompu_par_verrouillage() {
         let b = Banc::nouveau();
         let mut f = b.client(&b.iphone).expect("connexion");
@@ -1741,10 +1789,10 @@ mod tests {
             let lire = |octets: &[u8]| lire_ligne(&mut &octets[..], ENTETE_MAX)
                 .and_then(|ligne| decoder_entete(&ligne.ok_or("fin")?).map(|(n,t)| (n.to_owned(),t)));
             if let Ok((nom, n)) = lire(&donnees) {
-                prop_assert!(["ACCIO1","MBCLIP1","MBCOPY1","MBSEQ1","MBDIAG1"].contains(&nom.as_str()));
+                prop_assert!(["ACCIO1","MBCLIP1","MBCOPY1","MBSEQ1","MBQUIT1","MBDIAG1"].contains(&nom.as_str()));
                 prop_assert!(n.is_none_or(|t| t <= TEXTE_MAX));
             }
-            for (prefixe, corps) in [("ACCIO",false), ("MBCLIP",true), ("MBCOPY",false), ("MBSEQ",false), ("MBDIAG",true)] {
+            for (prefixe, corps) in [("ACCIO",false), ("MBCLIP",true), ("MBCOPY",false), ("MBSEQ",false), ("MBQUIT",false), ("MBDIAG",true)] {
                 let nom = format!("{prefixe}1");
                 let argument = if corps { format!(" {taille}") } else { String::new() };
                 let valide = format!("{nom}{argument}\n");

@@ -720,7 +720,14 @@ fn surveiller(
 /// désactivation directe.
 fn retirer_ecran_virtuel(r: &Reglages, quand: &str) {
     match crate::ecran_virtuel::virtuel_actif() {
-        Ok(false) => return,
+        Ok(false) => {
+            let session_native = r.canal.natif.is_some()
+                && crate::ecran_session::dossier()
+                    .is_ok_and(|d| crate::ecran_session::lire_session(&d).active);
+            if !session_native {
+                return;
+            }
+        }
         Ok(true) => {}
         Err(e) => {
             journaliser(
@@ -736,7 +743,12 @@ fn retirer_ecran_virtuel(r: &Reglages, quand: &str) {
         crate::ecran_virtuel::retirer_sans_session().map(|_| ())
     } else {
         jeton_pour_session(id_session).and_then(|jeton| {
-            let fin = lancer_aide(jeton, "session-ecran fin", 30_000);
+            let commande = if r.canal.natif.is_some() {
+                "session-ecran natif-restaurer"
+            } else {
+                "session-ecran fin"
+            };
+            let fin = lancer_aide(jeton, commande, 30_000);
             // SAFETY: jeton ouvert ci-dessus, fermé une fois.
             let _ = unsafe { CloseHandle(jeton) };
             fin
@@ -749,6 +761,26 @@ fn retirer_ecran_virtuel(r: &Reglages, quand: &str) {
             &format!("Écran virtuel retiré {quand} avec un problème (voir session.log) : {e}"),
         ),
     }
+}
+
+/// Attend la libération de la capture puis restaure le bureau dans sa session Windows.
+pub fn terminer_session_native() -> Result<(), String> {
+    let r = REGLAGES.get().ok_or("service natif indisponible")?;
+    let dossier = r.canal.natif.as_ref().ok_or("profil natif absent")?;
+    // SAFETY: fonction sans argument.
+    let session = unsafe { WTSGetActiveConsoleSessionId() };
+    if session == u32::MAX {
+        return Err("aucune session de console".into());
+    }
+    let jeton = jeton_pour_session(session)?;
+    let resultat = lancer_aide(
+        jeton,
+        &format!("session-ecran natif-fin \"{}\"", dossier.display()),
+        30_000,
+    );
+    // SAFETY: handle possédé, fermé après la fin du processus d'aide.
+    let _ = unsafe { CloseHandle(jeton) };
+    resultat
 }
 
 /// Pont réseau : lancé avec le service, relancé s'il s'arrête, arrêté par l'événement `arret`.
@@ -1186,6 +1218,8 @@ fn environnement_natif(
     dossier: &Path,
     moniteur: &str,
     journal: &Path,
+    compagnon: &Path,
+    administration: u16,
 ) -> Vec<u16> {
     let mut variables: Vec<_> = variables
         .into_iter()
@@ -1210,6 +1244,14 @@ fn environnement_natif(
     variables.push((
         "PUNKTFUNK_CONFIG_DIR".into(),
         dossier.as_os_str().to_owned(),
+    ));
+    variables.push((
+        "ACCIO_SESSION_HELPER".into(),
+        compagnon.as_os_str().to_owned(),
+    ));
+    variables.push((
+        "ACCIO_NATIVE_ADMIN_PORT".into(),
+        administration.to_string().into(),
     ));
     environnement_moteur(variables, journal)
 }
@@ -1255,7 +1297,21 @@ fn creer_processus(
         ))
     };
     let environnement = if let Some(moniteur) = moniteur {
-        environnement_natif(std::env::vars_os(), config, moniteur, &r.journal)
+        let base = r
+            .reseau
+            .as_ref()
+            .map(|r| r.base)
+            .unwrap_or_else(|| base_des_ports(r));
+        let administration =
+            crate::ports::port(base, 1).ok_or("port administratif natif invalide")?;
+        environnement_natif(
+            std::env::vars_os(),
+            config,
+            moniteur,
+            &r.journal,
+            &std::env::current_exe().map_err(|e| e.to_string())?,
+            administration,
+        )
     } else {
         environnement_moteur(std::env::vars_os(), &r.journal)
     };
@@ -1629,6 +1685,8 @@ mod tests_installation {
             std::path::Path::new(r"C:\Essai privé\natif"),
             r"\\.\DISPLAY12",
             std::path::Path::new(r"C:\Essai privé\service.log"),
+            std::path::Path::new(r"C:\Essai privé\accio-pc.exe"),
+            48990,
         );
         let texte = String::from_utf16(&bloc).unwrap();
         assert!(texte.ends_with("\0\0"));

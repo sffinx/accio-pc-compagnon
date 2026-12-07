@@ -375,6 +375,78 @@ fn dossier_ecran() -> Result<PathBuf, String> {
 /// session est écrite dans `session.json`, et le service prévenu.
 #[cfg(windows)]
 fn session_ecran(args: &[String]) -> Result<(), String> {
+    if let [action, dossier] = args
+        && action == "natif-fin"
+    {
+        let dossier = PathBuf::from(dossier);
+        if !dossier.is_absolute() {
+            return Err("dossier natif absolu requis".into());
+        }
+        let garde = std::fs::OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .read(true)
+            .write(true)
+            .open(dossier.join("accio-session.lock"))
+            .map_err(|e| e.to_string())?;
+        garde.lock().map_err(|e| e.to_string())?;
+        ecran_virtuel::preparer_fin_native()?;
+        return session_ecran_pour(&["fin".into()], None);
+    }
+    if args == ["natif-restaurer"] {
+        ecran_virtuel::preparer_fin_native()?;
+        return session_ecran_pour(&["fin".into()], None);
+    }
+    if args.first().is_some_and(|a| a == "natif-debut") {
+        return session_ecran_natif(args);
+    }
+    session_ecran_pour(args, None)
+}
+
+/// Même préparation que le moteur historique, avec le nom du registre natif authentifié.
+#[cfg(windows)]
+fn session_ecran_natif(args: &[String]) -> Result<(), String> {
+    let [_, empreinte, largeur, hauteur, hz, sortie] = args else {
+        return Err("paramètres de session native incomplets".into());
+    };
+    let dossier = std::env::var_os("PUNKTFUNK_CONFIG_DIR")
+        .map(PathBuf::from)
+        .ok_or("dossier natif absent")?;
+    let sortie = PathBuf::from(sortie);
+    if !dossier.is_absolute() || sortie.parent() != Some(dossier.as_path()) {
+        return Err("sortie de session hors du dossier natif".into());
+    }
+    let port = std::env::var("ACCIO_NATIVE_ADMIN_PORT")
+        .ok()
+        .and_then(|p| p.parse::<u16>().ok())
+        .ok_or("port de contrôle natif absent")?;
+    let moteur = accio_pc::moteur::natif::Natif::charger(&dossier, port)?;
+    let nom = moteur
+        .appareil_de_session(empreinte)?
+        .ok_or("appareil de session non autorisé")?;
+    let ecran = dossier_ecran()?;
+    let session = ecran_session::lire_session(&ecran);
+    let definition = format!("{largeur} × {hauteur} à {hz} Hz");
+    let reprise = session.active
+        && session.appareil.as_deref() == Some(&nom)
+        && session.definition.as_deref() == Some(&definition)
+        && session.mode == Some(ecran_session::choix_de(&ecran, Some(&nom)));
+    if reprise {
+        let moniteur = ecran_virtuel::cible_capture(session.mode.ok_or("mode absent")?)?;
+        return ecran_session::ecrire_json(&sortie, &serde_json::json!({"moniteur": moniteur}));
+    }
+    session_ecran_pour(
+        &["debut".into(), largeur.clone(), hauteur.clone(), hz.clone()],
+        Some(&nom),
+    )?;
+    let session = ecran_session::lire_session(&dossier_ecran()?);
+    let mode = session.mode.ok_or("mode de session absent")?;
+    let moniteur = ecran_virtuel::cible_capture(mode)?;
+    ecran_session::ecrire_json(&sortie, &serde_json::json!({"moniteur": moniteur}))
+}
+
+#[cfg(windows)]
+fn session_ecran_pour(args: &[String], appareil_natif: Option<&str>) -> Result<(), String> {
     use ecran_session::Mode;
     // Lecture seule pour le lancement natif, sans journal ni changement de session/écran.
     if args.first().map(String::as_str) == Some("cible") {
@@ -412,8 +484,9 @@ fn session_ecran(args: &[String]) -> Result<(), String> {
                 nombre(2, "ACCIO_CLIENT_HEIGHT")?,
                 nombre(3, "ACCIO_CLIENT_FPS")?,
             );
-            let appareil = std::env::var("ACCIO_CLIENT_NAME")
-                .ok()
+            let appareil = appareil_natif
+                .map(str::to_owned)
+                .or_else(|| std::env::var("ACCIO_CLIENT_NAME").ok())
                 .filter(|n| !n.trim().is_empty());
             let precedent = ecran_session::lire_etat_ecran(&dossier);
             let mut etat = ecran_virtuel::relever(&precedent, false);

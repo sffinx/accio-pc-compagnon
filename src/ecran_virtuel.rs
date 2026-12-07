@@ -938,6 +938,35 @@ pub fn fin_session() -> Result<String, String> {
     ))
 }
 
+/// Capture native déjà arrêtée : rend un écran au bureau avant de retirer son unique sortie.
+/// Sans écran physique branché, le retrait conserve le parcours sans écran du compagnon.
+pub fn preparer_fin_native() -> Result<(), String> {
+    let Some(nom) = ecran_branche() else {
+        return Ok(());
+    };
+    let autres = |d: &Disposition| {
+        d.chemins
+            .iter()
+            .any(|c| nom_source(c).as_deref() != Some(&nom))
+    };
+    if autres(&disposition_active()?) || ecrans_du_pc()?.0 == 0 {
+        return Ok(());
+    }
+    // SAFETY: drapeaux seuls ; la capture est arrêtée avant toute modification de topologie.
+    let r = unsafe { SetDisplayConfig(None, None, SDC_APPLY | SDC_TOPOLOGY_EXTEND) };
+    if r != 0 {
+        return Err(format!("restauration du bureau avant retrait : code {r}"));
+    }
+    let fin = Instant::now() + Duration::from_secs(3);
+    while !autres(&disposition_active()?) {
+        if Instant::now() >= fin {
+            return Err("aucun écran du PC actif avant retrait de l’écran virtuel".into());
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    Ok(())
+}
+
 /// Vrai si un périphérique de l'écran virtuel est actif (pas désactivé)
 pub fn virtuel_actif() -> Result<bool, String> {
     Ok(noeuds()?.into_iter().any(|noeud| {

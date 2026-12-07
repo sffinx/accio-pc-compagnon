@@ -789,6 +789,24 @@ fn commandes_limitees_a_la_session_lue_sur_le_moteur() {
 }
 
 #[test]
+fn fermeture_du_bureau_par_controle_local_epingle() {
+    let (cert, port, fil) = serveur(
+        vec![Echange {
+            route: "DELETE /api/v1/session".into(),
+            corps: None,
+            statut: 204,
+            reponse: String::new(),
+        }],
+        false,
+    );
+    Natif::ouvrir(cert, port, JETON)
+        .unwrap()
+        .fermer_bureau()
+        .unwrap();
+    fil.join().unwrap();
+}
+
+#[test]
 fn certificat_different_refuse_avant_envoi_du_jeton() {
     let (cert, port, fil) = serveur(
         vec![Echange {

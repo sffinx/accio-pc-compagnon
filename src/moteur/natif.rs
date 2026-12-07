@@ -107,6 +107,13 @@ impl Natif {
             .map(|_| ())
     }
 
+    /// La commande Accio ferme le bureau du PC, comme la fermeture d'application historique.
+    pub fn fermer_bureau(&self) -> Result<(), String> {
+        self.controle
+            .requete("DELETE", "/api/v1/session", None)
+            .map(|_| ())
+    }
+
     pub fn demander_image_complete(&self, id: u64) -> Result<(), String> {
         if id == 0 {
             return Err("session du moteur invalide".into());
@@ -158,6 +165,14 @@ impl Natif {
         appareil_autorise(&appareils, certificat, maintenant)
     }
 
+    /// Résout une identité déjà authentifiée par le moteur, pour sa commande locale de session.
+    /// Ce contrôle ne remplace jamais la preuve TLS sur un canal réseau.
+    pub fn appareil_de_session(&self, empreinte: &str) -> Result<Option<String>, String> {
+        let appareils = self.appareils()?;
+        let maintenant = crate::ecran_session::maintenant();
+        appareil_par_empreinte(&appareils, empreinte, maintenant)
+    }
+
     /// Le moteur révoque le certificat et ferme ses sessions actives.
     pub fn retirer(&self, empreinte: &[u8; 32]) -> Result<(), String> {
         self.retirer_identifiant(&hex(empreinte))
@@ -192,6 +207,17 @@ fn appareil_autorise(
         .try_into()
         .map_err(|_| "empreinte du certificat invalide")?;
     let empreinte = hex(empreinte);
+    appareil_par_empreinte(appareils, &empreinte, maintenant)
+}
+
+fn appareil_par_empreinte(
+    appareils: &[Appareil],
+    empreinte: &str,
+    maintenant: i64,
+) -> Result<Option<String>, String> {
+    if empreinte.len() != 64 || !empreinte.bytes().all(|c| c.is_ascii_hexdigit()) {
+        return Err("empreinte de session invalide".into());
+    }
     let mut nom = None;
     for appareil in appareils {
         // Ces empreintes sont publiques ; la preuve de possession reste la signature TLS.
@@ -200,11 +226,11 @@ fn appareil_autorise(
                 return Err("empreinte d’un appareil natif invalide".into());
             }
         }
-        let correspond = appareil.credential.eq_ignore_ascii_case(&empreinte)
+        let correspond = appareil.credential.eq_ignore_ascii_case(empreinte)
             || appareil
                 .next_credential
                 .as_ref()
-                .is_some_and(|p| p.eq_ignore_ascii_case(&empreinte));
+                .is_some_and(|p| p.eq_ignore_ascii_case(empreinte));
         if !correspond {
             continue;
         }

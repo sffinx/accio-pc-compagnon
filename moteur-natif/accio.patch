@@ -475,6 +475,31 @@ index 388f6dfb4..6484402e7 100644
  pub fn open_mirror(compositor: Compositor, connector: &str) -> Result<Box<dyn VirtualDisplay>> {
      Ok(Box::new(mirror::MirrorDisplay::new(
          compositor,
+diff --git a/crates/host/pf-vdisplay/src/vdisplay/mirror.rs b/crates/host/pf-vdisplay/src/vdisplay/mirror.rs
+index 065a3a4d7..2d5712fd6 100644
+--- a/crates/host/pf-vdisplay/src/vdisplay/mirror.rs
++++ b/crates/host/pf-vdisplay/src/vdisplay/mirror.rs
+@@ -144,14 +144,14 @@ impl VirtualDisplay for MirrorDisplay {
+ }
+ 
+ impl MirrorDisplay {
+-    /// Windows: the monitor itself is the output. Nothing is created; the keepalive holds only
+-    /// the head's [`Streaming`] claim. The capture worker opens the monitor by the name resolved
+-    /// here, and the target carries no driver process because no driver is involved.
++    /// Windows resolves the live inventory at capture creation, after any external preparation.
++    /// The keepalive holds only the head's claim; this backend creates no monitor or driver.
+     #[cfg(target_os = "windows")]
+     fn create_windows(&mut self) -> Result<VirtualOutput> {
+-        let inventory = pf_win_display::display_events::snapshot_or_query()
+-            .targets
+-            .to_vec();
++        let inventory =
++            pf_win_display::win_display::target_inventory_checked().map_err(|error| {
++                anyhow::anyhow!("relever l'écran préparé avant la capture : {error:?}")
++            })?;
+         let monitors = monitors::from_inventory(inventory.clone());
+         let target = monitors::resolve(&monitors, &self.connector)?;
+         check_mirrorable(target, self.compositor)?;
 diff --git a/crates/host/punktfunk-host/src/capture.rs b/crates/host/punktfunk-host/src/capture.rs
 index bf8259acd..47a303aaf 100644
 --- a/crates/host/punktfunk-host/src/capture.rs
@@ -493,14 +518,23 @@ index bf8259acd..47a303aaf 100644
  // floor and would silently miss the gamescope arm. Use [`capturer_supports_hdr_for`].
 diff --git a/crates/host/punktfunk-host/src/embedded.rs b/crates/host/punktfunk-host/src/embedded.rs
 new file mode 100644
-index 000000000..7b50a11a3
+index 000000000..578a3c15f
 --- /dev/null
 +++ b/crates/host/punktfunk-host/src/embedded.rs
-@@ -0,0 +1,156 @@
+@@ -0,0 +1,163 @@
 +//! Accio owns display topology and device installation. The embedded host only streams
 +//! the monitor explicitly selected by the companion; incomplete launch settings are errors.
 +
 +use anyhow::{bail, Result};
++
++#[cfg(windows)]
++pub(crate) mod display;
++
++pub(crate) fn valid_monitor(monitor: &str) -> bool {
++    monitor
++        .strip_prefix(r"\\.\DISPLAY")
++        .is_some_and(|n| !n.is_empty() && n.len() <= 10 && n.bytes().all(|b| b.is_ascii_digit()))
++}
 +
 +/// Private Accio key flag: the VK names a character under the host layout.
 +const ACCIO_KEY_NON_NORMALIZED: u32 = 0x0001_0000;
@@ -531,6 +565,7 @@ index 000000000..7b50a11a3
 +    validate_with(|key| std::env::var(key).ok())
 +}
 +
++/// Embedded launch settings remain explicit, including the selected console monitor.
 +fn validate_with(read: impl Fn(&str) -> Option<String>) -> Result<()> {
 +    match read("ACCIO_EMBEDDED").as_deref() {
 +        None => return Ok(()),
@@ -538,10 +573,7 @@ index 000000000..7b50a11a3
 +        _ => bail!("mode intégré Accio invalide ou plateforme incompatible"),
 +    }
 +    let monitor = read("PUNKTFUNK_CAPTURE_MONITOR").unwrap_or_default();
-+    let valid_monitor = monitor
-+        .strip_prefix(r"\\.\DISPLAY")
-+        .is_some_and(|n| !n.is_empty() && n.len() <= 10 && n.bytes().all(|b| b.is_ascii_digit()));
-+    if !valid_monitor {
++    if !valid_monitor(&monitor) {
 +        bail!("écran explicite requis pour le moteur intégré Accio");
 +    }
 +    let dir = read("PUNKTFUNK_CONFIG_DIR").unwrap_or_default();
@@ -651,6 +683,245 @@ index 000000000..7b50a11a3
 +            assert!(validate_with(|k| invalid.get(k).map(|v| v.to_string())).is_err());
 +        }
 +        assert!(validate_with(|_| None).is_ok());
++    }
++}
+diff --git a/crates/host/punktfunk-host/src/embedded/display.rs b/crates/host/punktfunk-host/src/embedded/display.rs
+new file mode 100644
+index 000000000..fafa1273f
+--- /dev/null
++++ b/crates/host/punktfunk-host/src/embedded/display.rs
+@@ -0,0 +1,233 @@
++//! Accio prepares its own screen before capture and restores it after capture is dropped.
++//! The companion resolves the authenticated device's saved mode; the engine owns no driver.
++
++use anyhow::{bail, Context, Result};
++use pf_vdisplay::{Compositor, DisplayOwnership, Mode, VirtualDisplay, VirtualOutput};
++use std::path::PathBuf;
++use std::process::{Command, Stdio};
++use std::sync::atomic::{AtomicBool, Ordering};
++use std::sync::Arc;
++use std::time::{Duration, Instant};
++use std::{io::Read, os::windows::process::CommandExt};
++
++pub(crate) struct Display {
++    compositor: Compositor,
++    helper: PathBuf,
++    result: PathBuf,
++    client: [u8; 32],
++    inner: Option<Box<dyn VirtualDisplay>>,
++    mode: Option<Mode>,
++    started: bool,
++    cursor: bool,
++    quit: Arc<AtomicBool>,
++    _lease: std::fs::File,
++}
++
++impl Display {
++    /// One Accio desktop session owns preparation and restoration until its capture has ended.
++    pub(crate) fn open(
++        compositor: Compositor,
++        client: Option<[u8; 32]>,
++        helper: PathBuf,
++    ) -> Result<Self> {
++        if !helper.is_absolute() || !helper.is_file() {
++            bail!("compagnon de session absent ou chemin relatif");
++        }
++        let client = client.context("identité de session Accio absente")?;
++        let lease = std::fs::OpenOptions::new()
++            .create(true)
++            .truncate(false)
++            .read(true)
++            .write(true)
++            .open(pf_paths::config_dir().join("accio-session.lock"))?;
++        lease.try_lock().context("session Accio encore utilisée")?;
++        let result = pf_paths::config_dir().join(format!(
++            "accio-session-{}-{:016x}.json",
++            std::process::id(),
++            rand::random::<u64>()
++        ));
++        Ok(Self {
++            compositor,
++            helper,
++            result,
++            client,
++            inner: None,
++            mode: None,
++            started: false,
++            cursor: false,
++            quit: Arc::new(AtomicBool::new(false)),
++            _lease: lease,
++        })
++    }
++
++    /// Child arguments stay separate; the bounded helper inherits the console session, no window.
++    fn run(&self, args: &[String]) -> Result<()> {
++        let mut child = Command::new(&self.helper)
++            .args(args)
++            .stdin(Stdio::null())
++            .creation_flags(0x0800_0000)
++            .spawn()
++            .context("lancer la préparation de session Accio")?;
++        let deadline = Instant::now() + Duration::from_secs(35);
++        loop {
++            if let Some(status) = child.try_wait()? {
++                if !status.success() {
++                    bail!("commande de session Accio : {status}");
++                }
++                return Ok(());
++            }
++            if Instant::now() >= deadline {
++                let _ = child.kill();
++                let _ = child.wait();
++                bail!("délai de commande de session Accio dépassé");
++            }
++            std::thread::sleep(Duration::from_millis(20));
++        }
++    }
++
++    /// Restoration runs once, after capture release; callers can observe a failed cleanup.
++    fn restore(&mut self) -> Result<()> {
++        self.inner.take();
++        if self.started && (self.mode.is_none() || self.quit.load(Ordering::Acquire)) {
++            self.started = false;
++            self.run(&["session-ecran".into(), "natif-restaurer".into()])?;
++        }
++        Ok(())
++    }
++}
++
++impl VirtualDisplay for Display {
++    fn name(&self) -> &'static str {
++        "mirror"
++    }
++    fn producer(&self) -> &'static str {
++        self.compositor.id()
++    }
++    fn ownership(&self) -> DisplayOwnership {
++        DisplayOwnership::External
++    }
++    fn set_hw_cursor(&mut self, on: bool) {
++        self.cursor = on;
++    }
++    fn hw_cursor(&self) -> bool {
++        self.cursor
++    }
++    fn client_identity(&self) -> Option<[u8; 32]> {
++        Some(self.client)
++    }
++    fn set_quit_flag(&mut self, quit: Arc<AtomicBool>) {
++        self.quit = quit;
++    }
++
++    /// Rebuilds at the same mode reuse preparation, while a size change reuses Accio's mode logic.
++    fn create(&mut self, mode: Mode) -> Result<VirtualOutput> {
++        if self.mode != Some(mode) {
++            self.mode = None;
++            self.started = true;
++            self.run(&[
++                "session-ecran".into(),
++                "natif-debut".into(),
++                hex::encode(self.client),
++                mode.width.to_string(),
++                mode.height.to_string(),
++                mode.refresh_hz.to_string(),
++                self.result.to_string_lossy().into_owned(),
++            ])?;
++            let mut bytes = Vec::new();
++            std::fs::File::open(&self.result)?
++                .take(1025)
++                .read_to_end(&mut bytes)?;
++            if bytes.len() > 1024 {
++                bail!("réponse de session Accio trop volumineuse");
++            }
++            let result: serde_json::Value = serde_json::from_slice(&bytes)?;
++            let monitor = result["moniteur"]
++                .as_str()
++                .context("cible de session Accio absente")?;
++            if !super::valid_monitor(monitor) {
++                bail!("cible de session Accio invalide");
++            }
++            let mut inner = pf_vdisplay::open_mirror(self.compositor, monitor)?;
++            inner.set_client_identity(Some(self.client));
++            self.inner = Some(inner);
++        }
++        let inner = self.inner.as_mut().context("écran Accio non préparé")?;
++        inner.set_hw_cursor(self.cursor);
++        match inner.create(mode) {
++            Ok(output) => {
++                self.mode = Some(mode);
++                Ok(output)
++            }
++            Err(error) => {
++                self.mode = None;
++                Err(error)
++            }
++        }
++    }
++}
++
++impl Drop for Display {
++    /// The caller drops capture before this backend, including an abandoned Welcome-time prep.
++    fn drop(&mut self) {
++        if let Err(error) = self.restore() {
++            tracing::error!(%error, "restauration de l'écran Accio incomplète");
++        }
++        if let Err(error) = std::fs::remove_file(&self.result) {
++            if error.kind() != std::io::ErrorKind::NotFound {
++                tracing::warn!(%error, "retrait de la réponse de session Accio");
++            }
++        }
++    }
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    #[test]
++    #[ignore = "VM Accio avec compagnon et moteur isolés explicitement configurés"]
++    fn cycle_du_compagnon_en_vm() {
++        assert_eq!(
++            std::env::var("COMPUTERNAME").as_deref(),
++            Ok("ACCIO-ALPHA-T2")
++        );
++        let helper = PathBuf::from(std::env::var_os("ACCIO_SESSION_HELPER").expect("compagnon"));
++        let client: [u8; 32] =
++            hex::decode(std::env::var("ACCIO_TEST_CLIENT_FP").expect("appareil"))
++                .expect("empreinte")
++                .try_into()
++                .expect("SHA-256");
++        let mut display =
++            Display::open(Compositor::Windows, Some(client), helper.clone()).expect("session");
++        assert!(Display::open(Compositor::Windows, Some(client), helper.clone()).is_err());
++        let mode = Mode {
++            width: 1280,
++            height: 720,
++            refresh_hz: 60,
++            refresh_mhz: 0,
++        };
++        let output = display.create(mode).expect("préparation");
++        let target = output.win_capture.as_ref().expect("cible Windows");
++        assert!(super::super::valid_monitor(&target.gdi_name));
++        assert_eq!(target.wudf_pid, 0, "aucun pilote du moteur créé");
++        drop(output);
++        let response = display.result.clone();
++        let changed = std::fs::metadata(&response).unwrap().modified().unwrap();
++        drop(
++            display
++                .create(mode)
++                .expect("reconstruction sans nouvelle préparation"),
++        );
++        assert_eq!(
++            changed,
++            std::fs::metadata(&response).unwrap().modified().unwrap()
++        );
++        display.set_quit_flag(Arc::new(AtomicBool::new(true)));
++        display.restore().expect("restauration complète");
++        drop(display);
++        assert!(!response.exists());
++        let again =
++            Display::open(Compositor::Windows, Some(client), helper).expect("verrou libéré");
++        drop(again);
 +    }
 +}
 diff --git a/crates/host/punktfunk-host/src/host.rs b/crates/host/punktfunk-host/src/host.rs
@@ -1159,6 +1430,23 @@ index 3bf665ed3..85d078414 100644
                  if !offer(&input_tx, ClientInput::Event(ev)) {
                      break;
                  }
+diff --git a/crates/host/punktfunk-host/src/native/stream/pipeline.rs b/crates/host/punktfunk-host/src/native/stream/pipeline.rs
+index bfbc049ba..7e15763fd 100644
+--- a/crates/host/punktfunk-host/src/native/stream/pipeline.rs
++++ b/crates/host/punktfunk-host/src/native/stream/pipeline.rs
+@@ -24,10 +24,10 @@ pub(in crate::native) struct Pipeline {
+     pub(super) lease: Option<OutputLease>,
+ }
+ 
+-/// Display + pipeline built on the prep thread while the Start round trip is in flight.
++/// Prepared capture drops before its display restores the desktop, even if Start never arrives.
+ pub(in crate::native) struct PreparedDisplay {
+-    pub(super) vd: Box<dyn crate::vdisplay::VirtualDisplay>,
+     pub(super) pipeline: Pipeline,
++    pub(super) vd: Box<dyn crate::vdisplay::VirtualDisplay>,
+ }
+ 
+ /// Prep thread: sender delivers [`SessionContext`]; drop un-received aborts into keep-alive.
 diff --git a/crates/host/punktfunk-host/src/serve_cli.rs b/crates/host/punktfunk-host/src/serve_cli.rs
 index 88e0b4bc9..447463d9e 100644
 --- a/crates/host/punktfunk-host/src/serve_cli.rs
@@ -1206,16 +1494,16 @@ index 88e0b4bc9..447463d9e 100644
      #[cfg(windows)]
      crate::plugins::converge_config_dir_acls();
 diff --git a/crates/host/punktfunk-host/src/vdisplay.rs b/crates/host/punktfunk-host/src/vdisplay.rs
-index b9efaad55..aad59d641 100644
+index b9efaad55..06dea7c79 100644
 --- a/crates/host/punktfunk-host/src/vdisplay.rs
 +++ b/crates/host/punktfunk-host/src/vdisplay.rs
-@@ -20,13 +20,18 @@ pub(crate) fn resolve_screen(
+@@ -20,13 +20,26 @@ pub(crate) fn resolve_screen(
      pick(None, policy::fp_hex(client).as_deref(), wanted)
  }
  
 -/// Open the display `client` gets on `compositor` ([`resolve_screen`]), and anchor absolute
 -/// input at it: the monitor it mirrors, or no monitor for its own screen.
-+/// Accio opens only its explicit external monitor, without display creation or fallback.
++/// Accio delegates its session screen to the companion, or opens its explicit laboratory monitor.
 +/// Other hosts resolve the device's screen and anchor absolute input at it.
  pub(crate) fn open_for(
      compositor: Compositor,
@@ -1223,6 +1511,14 @@ index b9efaad55..aad59d641 100644
      wanted: Option<DisplayTarget>,
  ) -> anyhow::Result<Box<dyn VirtualDisplay>> {
 +    if crate::embedded::enabled() {
++        #[cfg(windows)]
++        if let Some(helper) = std::env::var_os("ACCIO_SESSION_HELPER") {
++            return Ok(Box::new(crate::embedded::display::Display::open(
++                compositor,
++                client,
++                helper.into(),
++            )?));
++        }
 +        let monitor = pf_vdisplay::capture_monitor()
 +            .ok_or_else(|| anyhow::anyhow!("écran Accio absent de la configuration"))?;
 +        return pf_vdisplay::open_mirror(compositor, &monitor);
