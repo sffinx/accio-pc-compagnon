@@ -1,0 +1,148 @@
+--- a/third-party/Simple-Web-Server/server_http.hpp
++++ b/third-party/Simple-Web-Server/server_http.hpp
+@@ -251,6 +251,12 @@
+       /// The time point when the request header was fully read.
+       std::chrono::system_clock::time_point header_read_time;
+
++      auto transport_times() const noexcept {
++        if(auto c = connection.lock())
++          return c->transport_times;
++        return decltype(Connection::transport_times){};
++      }
++
+       asio::ip::tcp::endpoint remote_endpoint() const noexcept {
+         try {
+           if(auto connection = this->connection.lock())
+@@ -305,6 +311,7 @@
+       template <typename... Args>
+       Connection(std::shared_ptr<ScopeRunner> handler_runner_, Args &&...args) noexcept : handler_runner(std::move(handler_runner_)), socket(new socket_type(std::forward<Args>(args)...)), write_strand(get_executor(socket->lowest_layer())) {}
+
++      std::pair<std::chrono::system_clock::time_point, std::chrono::system_clock::time_point> transport_times;
+       std::shared_ptr<ScopeRunner> handler_runner;
+
+       std::unique_ptr<socket_type> socket; // Socket must be unique_ptr since asio::ssl::stream<asio::ip::tcp::socket> is not movable
+--- /dev/null
++++ b/src/trace_connexion.h
+@@ -0,0 +1,29 @@
++#pragma once
++#include <chrono>
++#include <cstdlib>
++#include <format>
++#include <string_view>
++#include <windows.h>
++#include "logging.h"
++
++namespace trace_connexion {
++  using horloge = std::chrono::system_clock;
++  // Only service children receive this path. Open for each event so rotation can rename the file.
++  inline void noter(std::uint32_t session, std::string_view phase, horloge::time_point instant = horloge::now()) {
++    const auto chemin = _wgetenv(L"ACCIO_JOURNAL_CONNEXION");
++    if (!chemin || !*chemin || instant == horloge::time_point{}) return;
++    const auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(instant.time_since_epoch()).count();
++    const auto ligne = std::format("Connexion {} {} unix_ms={}\n", session, phase, ms);
++    HANDLE f = CreateFileW(chemin, FILE_APPEND_DATA, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
++                          nullptr, OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
++    if (f == INVALID_HANDLE_VALUE) {
++      BOOST_LOG(warning) << "Journal de connexion inaccessible";
++      return;
++    }
++    DWORD n = 0;
++    if (!WriteFile(f, ligne.data(), static_cast<DWORD>(ligne.size()), &n, nullptr) || n != ligne.size()) {
++      BOOST_LOG(warning) << "Journal de connexion incomplet";
++    }
++    CloseHandle(f);
++  }
++}
+--- a/src/nvhttp.cpp
++++ b/src/nvhttp.cpp
+@@ -24,6 +24,7 @@
+
+ // local includes
+ #include "config.h"
++#include "trace_connexion.h"
+ #include "display_device.h"
+ #include "file_handler.h"
+ #include "globals.h"
+@@ -147,6 +148,7 @@
+         auto session = std::make_shared<Session>(config.max_request_streambuf_size, connection);
+
+         if (!ec) {
++          connection->transport_times.first = trace_connexion::horloge::now();
+           boost::asio::ip::tcp::no_delay option(true);
+           SimpleWeb::error_code ec;
+           session->connection->socket->lowest_layer().set_option(option, ec);
+@@ -162,6 +164,7 @@
+               if (verify && !verify(session->connection->socket->native_handle())) {
+                 this->write(session, on_verify_failed);
+               } else {
++                session->connection->transport_times.second = trace_connexion::horloge::now();
+                 this->read(session);
+               }
+             } else if (this->on_error) {
+@@ -1408,6 +1411,10 @@
+     host_audio = util::from_view(get_arg(args, "localAudioPlayMode"));
+     auto launch_session = make_launch_session(host_audio, args);
+     launch_session->update_lock = std::move(update_lock);
++    const auto [connexion, verification] = request->transport_times();
++    trace_connexion::noter(launch_session->id, "transport_accepte", connexion);
++    trace_connexion::noter(launch_session->id, "appairage_verifie", verification);
++    trace_connexion::noter(launch_session->id, "demande", request->header_read_time);
+
+     if (rtsp_stream::session_count() == 0) {
+       // The display should be restored in case something fails as there are no other sessions.
+@@ -1465,6 +1472,7 @@
+     );
+     tree.put("root.gamesession", 1);
+
++    trace_connexion::noter(launch_session->id, "ecran_pret");
+     rtsp_stream::launch_session_raise(launch_session);
+
+     // Stream was started successfully, we will revert the config when the app or session terminates
+@@ -1528,6 +1536,10 @@
+     }
+     const auto launch_session = make_launch_session(host_audio, args);
+     launch_session->update_lock = std::move(update_lock);
++    const auto [connexion, verification] = request->transport_times();
++    trace_connexion::noter(launch_session->id, "transport_accepte", connexion);
++    trace_connexion::noter(launch_session->id, "appairage_verifie", verification);
++    trace_connexion::noter(launch_session->id, "demande", request->header_read_time);
+
+     if (no_active_sessions) {
+       // We want to prepare display only if there are no active sessions at
+@@ -1571,6 +1583,7 @@
+     );
+     tree.put("root.resume", 1);
+
++    trace_connexion::noter(launch_session->id, "ecran_pret");
+     rtsp_stream::launch_session_raise(launch_session);
+   }
+
+--- a/src/stream.cpp
++++ b/src/stream.cpp
+@@ -24,6 +24,7 @@
+
+ // local includes
+ #include "config.h"
++#include "trace_connexion.h"
+ #include "display_device.h"
+ #include "globals.h"
+ #include "input.h"
+@@ -550,6 +551,7 @@
+       safe::mail_raw_t::event_t<video::hdr_info_t> hdr_queue;  ///< Queue of HDR metadata awaiting control-channel delivery.
+     } control;  ///< Runtime state for the encrypted GameStream control channel.
+
++    bool premiere_image_signalee = false;  // Accessed only by the video broadcast thread.
+     std::shared_ptr<void> update_lock;  ///< Also held by the pending RTSP launch session.
+     std::uint32_t launch_session_id;  ///< RTSP launch-session ID associated with this stream.
+     std::string client_cert;  ///< PEM certificate for the paired client owning the stream.
+@@ -1554,6 +1556,10 @@
+       frame_network_latency_logger.first_point_now();
+
+       auto session = (session_t *) packet->channel_data;
++      if (!session->premiere_image_signalee) {
++        session->premiere_image_signalee = true;
++        trace_connexion::noter(session->launch_session_id, "premiere_image_encodee");
++      }
+       auto lowseq = session->video.lowseq;
+
+       std::string_view payload {(char *) packet->data(), packet->data_size()};
