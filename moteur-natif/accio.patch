@@ -921,6 +921,80 @@ index 07d49bc62..675484770 100644
      let (router, mut api) = OpenApiRouter::with_openapi(ApiDoc::openapi())
          .nest("/api/v1", api_v1)
          .split_for_parts();
+diff --git a/crates/host/punktfunk-host/src/mgmt/native.rs b/crates/host/punktfunk-host/src/mgmt/native.rs
+index 9c709df26..0a97c4f51 100644
+--- a/crates/host/punktfunk-host/src/mgmt/native.rs
++++ b/crates/host/punktfunk-host/src/mgmt/native.rs
+@@ -132,6 +132,10 @@ pub(crate) struct NativeClient {
+     name: String,
+     /// Hex SHA-256 of the client certificate — the stable id.
+     fingerprint: String,
++    /// SHA-256 of the current credential. The stable fingerprint is not a credential after rotation.
++    credential: String,
++    /// A credential offered over an authenticated session, awaiting its first proof.
++    next_credential: Option<String>,
+     /// `GRANT_*` bits 0–8 (`0x100` is choosing its screen), as this host reads the record: an
+     /// older host's Full reads `0x1FF`, and `0xFF` is everything but the screen choice. `null`
+     /// is a pre-grants record, which means full.
+@@ -180,14 +184,15 @@ fn key_algorithm(c: &PairedClient) -> crate::https::KeyAlgorithm {
+ }
+ 
+ impl NativeClient {
+-    /// One place derives `grants` and `access_level` ([`stored_grants`]), so list / approve /
+-    /// PATCH never disagree.
++    /// Administrative readers receive effective grants and live credentials, not retired keys.
+     fn from_record(c: PairedClient) -> NativeClient {
+         let grants = c.grants.map(|_| stored_grants(&c));
+         NativeClient {
+             key_algorithm: key_algorithm(&c),
+             access_level: Some(access_level(grants).to_string()),
+             name: c.name,
++            credential: c.pin.unwrap_or_else(|| c.fingerprint.clone()),
++            next_credential: c.next_pin,
+             fingerprint: c.fingerprint,
+             grants,
+             expires_unix: c.expires_unix,
+diff --git a/crates/host/punktfunk-host/src/mgmt/tests/native_pairing.rs b/crates/host/punktfunk-host/src/mgmt/tests/native_pairing.rs
+index 13dcb80eb..bdecb340f 100644
+--- a/crates/host/punktfunk-host/src/mgmt/tests/native_pairing.rs
++++ b/crates/host/punktfunk-host/src/mgmt/tests/native_pairing.rs
+@@ -2,6 +2,36 @@
+ 
+ use super::*;
+ 
++/// A companion never authenticates the stable record id after the device rotates its key.
++#[tokio::test]
++async fn native_clients_expose_current_and_pending_credentials() {
++    let np = Arc::new(
++        crate::native_pairing::NativePairing::load_with(
++            Some(crate::test_support::scratch().join("pf-mgmt-credentials.json")),
++            None,
++            false,
++        )
++        .unwrap(),
++    );
++    let old = [0x11; 32];
++    let next = [0x22; 32];
++    np.add("Phone", &hex::encode(old)).unwrap();
++    let app = test_app_native(test_state(), np.clone());
++    let (_, b) = send(&app, get_req("/api/v1/native/clients")).await;
++    assert_eq!(b[0]["credential"], hex::encode(old));
++    assert!(b[0]["next_credential"].is_null());
++    assert!(np.hold_pin(&old, &next));
++    let (_, b) = send(&app, get_req("/api/v1/native/clients")).await;
++    assert_eq!(b[0]["credential"], hex::encode(old));
++    assert_eq!(b[0]["next_credential"], hex::encode(next));
++    assert_eq!(np.device_name(&next), Some(old));
++    let (_, b) = send(&app, get_req("/api/v1/native/clients")).await;
++    assert_eq!(b[0]["fingerprint"], hex::encode(old));
++    assert_eq!(b[0]["credential"], hex::encode(next));
++    assert!(b[0]["next_credential"].is_null());
++    assert_eq!(np.device_name(&old), None);
++}
++
+ #[tokio::test]
+ async fn native_pairing_arm_show_and_unpair() {
+     let np = Arc::new(
 diff --git a/crates/host/punktfunk-host/src/mgmt/tests/routes.rs b/crates/host/punktfunk-host/src/mgmt/tests/routes.rs
 index 395e150fb..c06c017d5 100644
 --- a/crates/host/punktfunk-host/src/mgmt/tests/routes.rs

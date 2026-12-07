@@ -21,6 +21,8 @@ pub struct Appairage {
 pub struct Appareil {
     pub name: String,
     pub fingerprint: String,
+    pub credential: String,
+    pub next_credential: Option<String>,
     pub grants: Option<u32>,
     pub expires_unix: Option<i64>,
 }
@@ -116,6 +118,18 @@ impl Natif {
         .map_err(|e| format!("liste des appareils du moteur invalide : {e}"))
     }
 
+    /// Le canal Accio donne tous les contrôles : seuls les appareils pleinement autorisés
+    /// y entrent. Relire le moteur à chaque vérification respecte révocation et rotation.
+    pub fn appareil(&self, certificat: &[u8]) -> Result<Option<String>, String> {
+        let appareils = self.appareils()?;
+        let maintenant = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_err(|_| "horloge du PC invalide")?
+            .as_secs();
+        let maintenant = i64::try_from(maintenant).map_err(|_| "horloge du PC invalide")?;
+        appareil_autorise(&appareils, certificat, maintenant)
+    }
+
     /// Le moteur révoque le certificat et ferme ses sessions actives.
     pub fn retirer(&self, empreinte: &[u8; 32]) -> Result<(), String> {
         self.controle
@@ -126,6 +140,49 @@ impl Natif {
             )
             .map(|_| ())
     }
+}
+
+fn appareil_autorise(
+    appareils: &[Appareil],
+    certificat: &[u8],
+    maintenant: i64,
+) -> Result<Option<String>, String> {
+    if certificat.is_empty() {
+        return Ok(None);
+    }
+    let empreinte = ring::digest::digest(&ring::digest::SHA256, certificat);
+    let empreinte: &[u8; 32] = empreinte
+        .as_ref()
+        .try_into()
+        .map_err(|_| "empreinte du certificat invalide")?;
+    let empreinte = hex(empreinte);
+    let mut nom = None;
+    for appareil in appareils {
+        // Ces empreintes sont publiques ; la preuve de possession reste la signature TLS.
+        for valeur in std::iter::once(&appareil.credential).chain(appareil.next_credential.iter()) {
+            if valeur.len() != 64 || !valeur.bytes().all(|c| c.is_ascii_hexdigit()) {
+                return Err("empreinte d’un appareil natif invalide".into());
+            }
+        }
+        let correspond = appareil.credential.eq_ignore_ascii_case(&empreinte)
+            || appareil
+                .next_credential
+                .as_ref()
+                .is_some_and(|p| p.eq_ignore_ascii_case(&empreinte));
+        if !correspond {
+            continue;
+        }
+        if nom.is_some() {
+            return Err("identité native attribuée à plusieurs appareils".into());
+        }
+        if appareil.grants.unwrap_or(0x1ff) != 0x1ff
+            || appareil.expires_unix.is_some_and(|fin| maintenant >= fin)
+        {
+            return Ok(None);
+        }
+        nom = Some(appareil.name.clone());
+    }
+    Ok(nom)
 }
 
 fn hex(octets: &[u8; 32]) -> String {

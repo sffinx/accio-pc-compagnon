@@ -222,3 +222,24 @@ sans modifier le choix. Un minimum plus récent que le PC reçoit `mise_a_jour` 
 connexion se ferme. Ancien bonjour : réponse et comportement v1 inchangés.
 Contrat complet, catalogue, exemples et coexistence avec le tube : `docs/canal.md`.
 Code partagé indépendant : `protocole/`, dépendances Serde et serde_json seulement.
+
+## Canal du moteur natif
+
+`HoteService::nouveau_natif` sélectionne explicitement l’identité native DPAPI et le
+contrôle administratif HTTPS épinglé. Les messages du canal restent identiques. La
+présence d’un fichier natif sur disque ne provoque aucune bascule. Le certificat du
+conteneur doit être celui du moteur épinglé ; un remplacement ne change jamais cette
+confiance. La migration des profils existants doit préserver leur épinglage.
+
+À chaque contrôle TLS, puis toutes les cinq secondes sur ACCIO1, le compagnon relit
+les autorisations du moteur. Seuls les appareils avec tous les droits natifs connus
+(`0x1ff`), non expirés, accèdent à ce canal qui donne tous les contrôles Accio. Une
+autorisation partielle n’est pas élargie. Les champs administratifs `credential` et
+`next_credential` sont les empreintes des certificats actuels et en cours de rotation.
+Le `fingerprint` stable du dossier ne suffit plus après rotation. Un moteur sans ces
+champs est refusé pour l’authentification, sans repli sur la liste historique.
+
+Essai Windows `canal_natif_dpapi_tls_mutuel_et_revocation` : conteneur synthétique,
+TLS mutuel sur boucle locale, bonjour, état et ping, révocation, puis remplacement
+du certificat refusé. Aucun magasin Windows ni pilote touché. La sélection native
+par le service de production et le parcours de session iOS restent à raccorder.

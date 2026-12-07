@@ -158,6 +158,14 @@ fn serveur(
     tls_refuse: bool,
 ) -> (CertificateDer<'static>, u16, thread::JoinHandle<()>) {
     let c = rcgen::generate_simple_self_signed(vec!["localhost".into()]).expect("certificat");
+    serveur_identite(echanges, tls_refuse, &c)
+}
+
+fn serveur_identite(
+    echanges: Vec<Echange>,
+    tls_refuse: bool,
+    c: &rcgen::CertifiedKey<rcgen::KeyPair>,
+) -> (CertificateDer<'static>, u16, thread::JoinHandle<()>) {
     let certificat = c.cert.der().clone();
     let cle = PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(c.signing_key.serialize_der()));
     let config =
@@ -267,7 +275,7 @@ fn controle_natif_epingle_et_appairage_cible() {
             corps: None,
             statut: 200,
             reponse:
-                json!([{"name":"Téléphone","fingerprint":id,"grants":511,"expires_unix":null}])
+                json!([{"name":"Téléphone","fingerprint":id,"credential":id,"grants":511,"expires_unix":null}])
                     .to_string(),
         },
         Echange {
@@ -301,6 +309,223 @@ fn controle_natif_epingle_et_appairage_cible() {
     client.retirer(&empreinte).expect("révocation");
     client.fermer_appairage().expect("fermeture");
     fil.join().expect("serveur");
+}
+
+#[test]
+fn autorisation_suit_rotation_expiration_et_droits() {
+    let c = rcgen::generate_simple_self_signed(vec!["client".into()]).expect("identité");
+    let der = c.cert.der();
+    let fp = hex(ring::digest::digest(&ring::digest::SHA256, der)
+        .as_ref()
+        .try_into()
+        .unwrap());
+    let appareil = |credential: &str, next: Option<&str>, grants, fin| -> Appareil {
+        serde_json::from_value(json!({"name":"Téléphone","fingerprint":fp,
+            "credential":credential,"next_credential":next,"grants":grants,"expires_unix":fin}))
+        .expect("appareil")
+    };
+    assert_eq!(
+        appareil_autorise(&[appareil(&fp, None, Some(511), None)], der, 100).unwrap(),
+        Some("Téléphone".into())
+    );
+    assert_eq!(
+        appareil_autorise(&[appareil(&fp.to_uppercase(), None, None, None)], der, 100).unwrap(),
+        Some("Téléphone".into())
+    );
+    let nouvelle = "22".repeat(32);
+    // L’ancien identifiant reste dans fingerprint après rotation, mais ne prouve plus rien.
+    assert_eq!(
+        appareil_autorise(&[appareil(&nouvelle, None, Some(511), None)], der, 100).unwrap(),
+        None
+    );
+    assert_eq!(
+        appareil_autorise(&[appareil(&nouvelle, Some(&fp), Some(511), None)], der, 100).unwrap(),
+        Some("Téléphone".into())
+    );
+    for droits in [0, 1, 0xff, 0x3f, 0x7f, 0x3ff] {
+        assert_eq!(
+            appareil_autorise(&[appareil(&fp, None, Some(droits), None)], der, 100).unwrap(),
+            None
+        );
+    }
+    assert_eq!(
+        appareil_autorise(&[appareil(&fp, None, None, Some(100))], der, 100).unwrap(),
+        None
+    );
+    assert!(
+        appareil_autorise(&[appareil(&fp, None, None, Some(101))], der, 100)
+            .unwrap()
+            .is_some()
+    );
+    assert_eq!(appareil_autorise(&[], der, 100).unwrap(), None);
+    assert!(appareil_autorise(&[appareil("", None, None, None)], der, 100).is_err());
+    assert!(
+        appareil_autorise(
+            &[
+                appareil(&fp, None, None, None),
+                appareil(&fp, None, None, None)
+            ],
+            der,
+            100
+        )
+        .is_err()
+    );
+    // Un ancien moteur qui ne fournit pas les clés actuelles ne peut pas autoriser le canal.
+    assert!(
+        serde_json::from_value::<Appareil>(json!({"name":"Téléphone","fingerprint":fp})).is_err()
+    );
+}
+
+#[test]
+fn autorisation_relit_le_moteur_sans_cache_apres_revocation() {
+    let c = rcgen::generate_simple_self_signed(vec!["client".into()]).expect("identité");
+    let der = c.cert.der();
+    let fp = hex(ring::digest::digest(&ring::digest::SHA256, der)
+        .as_ref()
+        .try_into()
+        .unwrap());
+    let reponses = [
+        json!([{"name":"Téléphone","fingerprint":fp,"credential":fp}]),
+        json!([]),
+    ];
+    let (cert, port, fil) = serveur(
+        reponses
+            .into_iter()
+            .map(|r| Echange {
+                route: "GET /api/v1/native/clients".into(),
+                corps: None,
+                statut: 200,
+                reponse: r.to_string(),
+            })
+            .collect(),
+        false,
+    );
+    let moteur = Natif::ouvrir(cert, port, JETON).expect("moteur");
+    assert_eq!(moteur.appareil(der).unwrap(), Some("Téléphone".into()));
+    assert_eq!(moteur.appareil(der).unwrap(), None);
+    fil.join().expect("serveur");
+}
+
+#[test]
+#[cfg(windows)]
+fn canal_natif_dpapi_tls_mutuel_et_revocation() {
+    use crate::collage::{Evenements, Hote, HoteService, Serveur, client};
+    struct ServiceEssai;
+    impl crate::coeur::Service for ServiceEssai {
+        fn relever_ecran(&self) -> Result<(), String> {
+            Ok(())
+        }
+        fn relancer_moteur(&self) {
+            panic!("aucune relance dans cet essai");
+        }
+        fn journal(&self, _: &str) {}
+    }
+    let pc = rcgen::generate_simple_self_signed(vec!["localhost".into()]).unwrap();
+    let tel = rcgen::generate_simple_self_signed(vec!["client".into()]).unwrap();
+    let fp = hex(ring::digest::digest(&ring::digest::SHA256, tel.cert.der())
+        .as_ref()
+        .try_into()
+        .unwrap());
+    let connu = json!([{"name":"Téléphone","fingerprint":fp,"credential":fp}]);
+    let reponses = [connu.clone(), connu, json!([])];
+    let (cert, port, fil) = serveur_identite(
+        reponses
+            .into_iter()
+            .map(|r| Echange {
+                route: "GET /api/v1/native/clients".into(),
+                corps: None,
+                statut: 200,
+                reponse: r.to_string(),
+            })
+            .collect(),
+        false,
+        &pc,
+    );
+    let moteur = Arc::new(Natif::ouvrir(cert.clone(), port, JETON).unwrap());
+    let dossier =
+        std::env::temp_dir().join(format!("accio-canal-natif-{}-{port}", std::process::id()));
+    std::fs::create_dir(&dossier).unwrap();
+    let clair = json!({"version":1,"identity":{"cert_pem":pc.cert.pem(),
+        "key_pem":pc.signing_key.serialize_pem()}})
+    .to_string();
+    let chiffre =
+        crate::config_moteur::chiffrer_machine(clair.as_bytes(), crate::identite::ENTROPIE_NATIVE)
+            .unwrap();
+    std::fs::write(dossier.join(crate::identite::FICHIER_NATIF), &chiffre).unwrap();
+    let coeur = crate::coeur::Coeur::nouveau(
+        crate::coeur::Config {
+            racine: dossier.clone(),
+            journal: dossier.join("service.log"),
+            moteur: dossier.clone(),
+            identifiants: None,
+            base: 48989,
+            reseau: false,
+            essai: false,
+            autonome: true,
+        },
+        Box::new(ServiceEssai),
+    );
+    let hote = Arc::new(HoteService::nouveau_natif(
+        coeur,
+        crate::presse_papiers::Agent::local(),
+        dossier.clone(),
+        moteur,
+    ));
+    assert_eq!(hote.identite().unwrap().certificat, cert);
+    let serveur = Serveur::demarrer(
+        hote.clone(),
+        Arc::new(Evenements::default()),
+        "127.0.0.1:0".parse().unwrap(),
+    )
+    .unwrap();
+    let cle = || PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(tel.signing_key.serialize_der()));
+    let mut flux = client::connecter(
+        serveur.adresse(),
+        cert.clone(),
+        tel.cert.der().clone(),
+        cle(),
+    )
+    .unwrap();
+    // Même bonjour que l’appli ; le cœur autonome ne lit ni ne modifie l’affichage réel.
+    client::envoyer(
+        &mut flux,
+        b"ACCIO1\n{\"type\":\"bonjour\",\"protocole\":1}\n",
+    )
+    .unwrap();
+    let reponse: serde_json::Value =
+        serde_json::from_str(&client::ligne(&mut flux).unwrap()).unwrap();
+    assert_eq!(reponse["type"], "bonjour");
+    assert_eq!(reponse["appareil"], "Téléphone");
+    let etat: serde_json::Value = serde_json::from_str(&client::ligne(&mut flux).unwrap()).unwrap();
+    assert_eq!(etat["type"], "pc.etat");
+    client::envoyer(&mut flux, b"{\"type\":\"ping\",\"id\":42}\n").unwrap();
+    let pong: serde_json::Value = serde_json::from_str(&client::ligne(&mut flux).unwrap()).unwrap();
+    assert_eq!(pong["type"], "pong");
+    assert_eq!(pong["id"], 42);
+    drop(flux);
+    let refuse = match client::connecter(serveur.adresse(), cert, tel.cert.der().clone(), cle()) {
+        Err(_) => true,
+        Ok(mut flux) => {
+            let _ = client::envoyer(&mut flux, b"ACCIO1\n");
+            client::ligne(&mut flux).is_err()
+        }
+    };
+    assert!(
+        refuse,
+        "un certificat révoqué ne doit plus entrer sur le canal"
+    );
+    serveur.arreter();
+    fil.join().unwrap();
+    // Un remplacement de fichier ne change jamais silencieusement le certificat épinglé.
+    let autre = json!({"version":1,"identity":{"cert_pem":tel.cert.pem(),
+        "key_pem":tel.signing_key.serialize_pem()}})
+    .to_string();
+    let chiffre =
+        crate::config_moteur::chiffrer_machine(autre.as_bytes(), crate::identite::ENTROPIE_NATIVE)
+            .unwrap();
+    std::fs::write(dossier.join(crate::identite::FICHIER_NATIF), chiffre).unwrap();
+    assert!(hote.identite().is_err());
+    std::fs::remove_dir_all(dossier).unwrap();
 }
 
 #[test]

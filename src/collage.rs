@@ -1311,6 +1311,8 @@ pub struct HoteService {
     presse_papiers: crate::presse_papiers::Agent,
     /// Dossier de config du moteur (certificat, clé, état)
     dossier: std::path::PathBuf,
+    /// Sélection explicite : aucune déduction depuis les fichiers présents sur le disque.
+    natif: Option<Arc<crate::moteur::natif::Natif>>,
     /// Identité lue, avec la taille et la date de ses fichiers
     identite: Mutex<Option<(Vec<Signature>, Arc<Identite>)>>,
     ecran: Mutex<Option<(Option<std::time::SystemTime>, EtatEcran)>>,
@@ -1327,9 +1329,23 @@ impl HoteService {
             coeur,
             presse_papiers,
             dossier,
+            natif: None,
             identite: Mutex::new(None),
             ecran: Mutex::new(None),
         }
+    }
+
+    /// Le service fournit l’identité native déjà épinglée et son dossier protégé.
+    /// Un profil existant doit conserver son identité tant que sa migration n’est pas approuvée.
+    pub fn nouveau_natif(
+        coeur: Arc<crate::coeur::Coeur>,
+        presse_papiers: crate::presse_papiers::Agent,
+        dossier: std::path::PathBuf,
+        moteur: Arc<crate::moteur::natif::Natif>,
+    ) -> Self {
+        let mut hote = Self::nouveau(coeur, presse_papiers, dossier);
+        hote.natif = Some(moteur);
+        hote
     }
 }
 
@@ -1350,23 +1366,47 @@ impl Hote for HoteService {
 
     fn identite(&self) -> Result<Arc<Identite>, String> {
         use crate::config_moteur::{CERTIFICAT, CLE};
-        // Relue si le moteur l'a recréée (fichiers changés)
-        let cle = vec![
-            signature(&self.dossier.join(CERTIFICAT)),
-            signature(&self.dossier.join(CLE)),
-        ];
+        let cle = if self.natif.is_some() {
+            vec![signature(
+                &self.dossier.join(crate::identite::FICHIER_NATIF),
+            )]
+        } else {
+            vec![
+                signature(&self.dossier.join(CERTIFICAT)),
+                signature(&self.dossier.join(CLE)),
+            ]
+        };
         let mut place = self.identite.lock().map_err(|_| "verrou de l'identité")?;
         if let Some((c, i)) = place.as_ref()
             && *c == cle
         {
             return Ok(Arc::clone(i));
         }
-        let i = Arc::new(crate::identite::charger(&self.dossier)?);
+        let i = Arc::new(if let Some(moteur) = &self.natif {
+            let fichier = std::fs::File::open(self.dossier.join(crate::identite::FICHIER_NATIF))
+                .map_err(|e| format!("identité native illisible : {e}"))?;
+            let mut chiffre = Vec::new();
+            fichier
+                .take(128 * 1024 + 1)
+                .read_to_end(&mut chiffre)
+                .map_err(|e| format!("identité native illisible : {e}"))?;
+            let identite = crate::identite::dechiffrer_natif(&chiffre)?;
+            let empreinte = ring::digest::digest(&ring::digest::SHA256, &identite.certificat);
+            if empreinte.as_ref() != moteur.empreinte() {
+                return Err("identité native différente du moteur épinglé".into());
+            }
+            identite
+        } else {
+            crate::identite::charger(&self.dossier)?
+        });
         *place = Some((cle, Arc::clone(&i)));
         Ok(i)
     }
 
     fn appareil(&self, certificat: &[u8]) -> Result<Option<String>, String> {
+        if let Some(moteur) = &self.natif {
+            return moteur.appareil(certificat);
+        }
         crate::identite::appareil(
             &self.dossier.join(crate::config_moteur::FICHIER_ETAT),
             certificat,

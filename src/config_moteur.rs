@@ -280,6 +280,9 @@ pub use windows_impl::{
     Parametres, Preparation, dechiffrer_machine, lire_identifiants, preparer, preparer_autonome,
 };
 
+#[cfg(all(windows, test))]
+pub(crate) use windows_impl::chiffrer_machine;
+
 #[cfg(windows)]
 mod windows_impl {
     use std::os::windows::process::CommandExt as _;
