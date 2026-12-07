@@ -1,11 +1,24 @@
 diff --git a/crates/client/punktfunk-ffi/src/connection/control.rs b/crates/client/punktfunk-ffi/src/connection/control.rs
-index 99ec7f503..9efd72b3f 100644
+index 99ec7f503..93018e5e5 100644
 --- a/crates/client/punktfunk-ffi/src/connection/control.rs
 +++ b/crates/client/punktfunk-ffi/src/connection/control.rs
-@@ -5,6 +5,33 @@
+@@ -5,6 +5,46 @@
  #[cfg(feature = "quic")]
  use crate::*;
  
++/// Pending encoded audio in milliseconds, at the negotiated frame length.
++///
++/// # Safety
++/// `c` is a valid connection; `milliseconds` is writable (NULL is skipped).
++#[cfg(feature = "quic")]
++#[unsafe(no_mangle)]
++pub unsafe extern "C" fn punktfunk_connection_pending_audio_ms(
++    c: *const PunktfunkConnection,
++    milliseconds: *mut u32,
++) -> PunktfunkStatus {
++    conn_out!(c, milliseconds => c.inner.pending_audio_ms())
++}
++
 +/// Smoothed QUIC round trip in microseconds, or zero before the first sample.
 +/// This numeric measurement is independent of the translated stats overlay.
 +///
@@ -36,8 +49,37 @@ index 99ec7f503..9efd72b3f 100644
  /// Compositor the host resolved (`PUNKTFUNK_COMPOSITOR_*`; Welcome echo of
  /// [`punktfunk_connect_ex`]). `AUTO` = a host that didn't say. Stock gamescope's
  /// PipeWire node carries no cursor, so the host composites one in.
+diff --git a/crates/client/punktfunk-ffi/src/connection/planes.rs b/crates/client/punktfunk-ffi/src/connection/planes.rs
+index 002f1b627..887b3b0d9 100644
+--- a/crates/client/punktfunk-ffi/src/connection/planes.rs
++++ b/crates/client/punktfunk-ffi/src/connection/planes.rs
+@@ -416,6 +416,8 @@ pub struct PunktfunkAudioPcm {
+     pub seq: u32,
+     /// Capture presentation timestamp (ns).
+     pub pts_ns: u64,
++    /// Encoded payload bytes consumed for this frame; zero for local concealment.
++    pub encoded_bytes: usize,
+ }
+ 
+ /// Decode the next audio frame in-core to interleaved f32. Both planes share this
+@@ -467,6 +469,7 @@ pub unsafe extern "C" fn punktfunk_connection_next_audio_pcm(
+                         channels,
+                         seq: pkt.seq,
+                         pts_ns: pkt.pts_ns,
++                        encoded_bytes: pkt.data.len(),
+                     };
+                 }
+                 PunktfunkStatus::Ok
+@@ -508,6 +511,7 @@ pub unsafe extern "C" fn punktfunk_connection_audio_plc(
+                         channels,
+                         seq: 0,
+                         pts_ns: 0,
++                        encoded_bytes: 0,
+                     };
+                 }
+                 PunktfunkStatus::Ok
 diff --git a/crates/client/punktfunk-ffi/src/lib.rs b/crates/client/punktfunk-ffi/src/lib.rs
-index e7edecca7..9e4496b62 100644
+index e7edecca7..e73ca36eb 100644
 --- a/crates/client/punktfunk-ffi/src/lib.rs
 +++ b/crates/client/punktfunk-ffi/src/lib.rs
 @@ -350,8 +350,8 @@ mod abi_version_tests {
@@ -46,13 +88,13 @@ index e7edecca7..9e4496b62 100644
          // Current ABI. A bump must update this pin.
 -        assert_eq!(punktfunk_core::ABI_VERSION, 83);
 -        assert_eq!(super::punktfunk_abi_version(), 83);
-+        assert_eq!(punktfunk_core::ABI_VERSION, 85);
-+        assert_eq!(super::punktfunk_abi_version(), 85);
++        assert_eq!(punktfunk_core::ABI_VERSION, 86);
++        assert_eq!(super::punktfunk_abi_version(), 86);
      }
  
      /// The C cap and the wire's are one number.
 diff --git a/crates/core/punktfunk-core/src/client/mod.rs b/crates/core/punktfunk-core/src/client/mod.rs
-index 8d978f8fd..bdc2a8f35 100644
+index 8d978f8fd..8e705cc6f 100644
 --- a/crates/core/punktfunk-core/src/client/mod.rs
 +++ b/crates/core/punktfunk-core/src/client/mod.rs
 @@ -1729,6 +1729,11 @@ impl NativeClient {
@@ -67,8 +109,140 @@ index 8d978f8fd..bdc2a8f35 100644
      /// Next FEC-recovered AU. [`PunktfunkError::NoFrame`] on timeout, `Closed` once ended.
      /// One thread per plane; `&self` is for sharing across planes, not two consumers of one.
      pub fn next_frame(&self, timeout: Duration) -> Result<Frame> {
+@@ -1813,15 +1818,23 @@ impl NativeClient {
+             .map_err(|_| PunktfunkError::Closed)
+     }
+ 
+-    /// Next audio packet. Drain on a dedicated thread — Opus packets arrive every 5 ms.
++    /// Next audio packet, removed from the pending count before returning it.
+     pub fn next_audio(&self, timeout: Duration) -> Result<AudioPacket> {
+         let pkt = pull(&self.planes.audio, timeout)?;
++        self.planes.audio_pending.fetch_sub(1, Ordering::Relaxed);
+         if let Some(format) = pkt.new_format {
+             *self.shared.audio_out.lock().unwrap() = Some(format);
+         }
+         Ok(pkt)
+     }
+ 
++    /// Pending audio duration at the current negotiated frame length, rounded down to ms.
++    /// An offer being enqueued can count as one extra packet until its send completes.
++    pub fn pending_audio_ms(&self) -> u32 {
++        let count = self.planes.audio_pending.load(Ordering::Relaxed);
++        count.saturating_mul(self.audio_format().frame_us) / 1000
++    }
++
+     /// Mute this client's own speakers. Nothing leaves for the host: it keeps encoding, and a
+     /// session joined to the same sink keeps hearing the game. Packets keep arriving and keep
+     /// decoding — the embedder zeroes only what it queues for the device — so the decoder never
+diff --git a/crates/core/punktfunk-core/src/client/planes.rs b/crates/core/punktfunk-core/src/client/planes.rs
+index f759807f1..048d9e471 100644
+--- a/crates/core/punktfunk-core/src/client/planes.rs
++++ b/crates/core/punktfunk-core/src/client/planes.rs
+@@ -4,12 +4,33 @@
+ use crate::clipboard::ClipEventCore;
+ use crate::quic::{AccessUpdate, CursorState, HdrMeta, HidOutput, HostTiming, PadAudioFrame};
+ use crate::rumble::{RumbleFeed, RumbleShared};
++use std::sync::atomic::{AtomicU32, Ordering};
+ use std::sync::mpsc::{sync_channel, Receiver, SyncSender};
+ use std::sync::{Arc, Mutex};
+ 
++/// Counts queued packets before the consumer takes one, including an in-flight offer.
++pub(crate) struct AudioSender {
++    tx: SyncSender<AudioPacket>,
++    pending: Arc<AtomicU32>,
++}
++
++impl AudioSender {
++    pub(crate) fn try_send(
++        &self,
++        packet: AudioPacket,
++    ) -> Result<(), std::sync::mpsc::TrySendError<AudioPacket>> {
++        self.pending.fetch_add(1, Ordering::Relaxed);
++        let result = self.tx.try_send(packet);
++        if result.is_err() {
++            self.pending.fetch_sub(1, Ordering::Relaxed);
++        }
++        result
++    }
++}
++
+ /// What the datagram demux fills.
+ pub(crate) struct DatagramTx {
+-    pub(crate) audio: SyncSender<AudioPacket>,
++    pub(crate) audio: AudioSender,
+     pub(crate) rumble: SyncSender<RawRumble>,
+     /// Feed half of the rumble policy engine. Its `Drop` (demux task end) marks the
+     /// engine closed, so the command API always sees teardown.
+@@ -39,6 +60,7 @@ pub(crate) struct PlaneTx {
+ /// threads racing one plane serialize instead of UB.
+ pub(crate) struct PlaneRx {
+     pub(crate) audio: Mutex<Receiver<AudioPacket>>,
++    pub(crate) audio_pending: Arc<AtomicU32>,
+     pub(crate) rumble: Mutex<Receiver<RawRumble>>,
+     /// Policy engine in parallel with the raw `rumble` queue. Consume ONE of the two APIs
+     /// ([`NativeClient::next_rumble_command`](super::NativeClient::next_rumble_command)).
+@@ -62,13 +84,18 @@ pub(crate) struct PlaneRx {
+     pub(crate) access: Mutex<Receiver<AccessUpdate>>,
+ }
+ 
+-/// Every side plane, each at its depth below.
++/// Every side plane at its bounded depth; audio also exposes pending packet count.
+ pub(crate) fn channels() -> (PlaneTx, PlaneRx) {
+     fn plane<T>(depth: usize) -> (SyncSender<T>, Mutex<Receiver<T>>) {
+         let (tx, rx) = sync_channel(depth);
+         (tx, Mutex::new(rx))
+     }
+     let (audio, audio_rx) = plane(AUDIO_QUEUE);
++    let audio_pending = Arc::new(AtomicU32::new(0));
++    let audio = AudioSender {
++        tx: audio,
++        pending: audio_pending.clone(),
++    };
+     let (rumble, rumble_rx) = plane(RUMBLE_QUEUE);
+     let rumble_sched = Arc::new(RumbleShared::new());
+     let (hidout, hidout_rx) = plane(HIDOUT_QUEUE);
+@@ -96,6 +123,7 @@ pub(crate) fn channels() -> (PlaneTx, PlaneRx) {
+     };
+     let rx = PlaneRx {
+         audio: audio_rx,
++        audio_pending,
+         rumble: rumble_rx,
+         rumble_sched,
+         hidout: hidout_rx,
+@@ -254,6 +282,31 @@ pub struct AudioPacket {
+ #[cfg(test)]
+ mod tests {
+     use super::*;
++
++    #[test]
++    fn audio_count_excludes_rejected_packets() {
++        let (tx, rx) = channels();
++        let packet = || AudioPacket {
++            seq: 1,
++            pts_ns: 0,
++            data: vec![1],
++            new_format: None,
++        };
++        for _ in 0..AUDIO_QUEUE {
++            tx.datagram.audio.try_send(packet()).unwrap();
++        }
++        assert!(tx.datagram.audio.try_send(packet()).is_err());
++        assert_eq!(rx.audio_pending.load(Ordering::Relaxed), AUDIO_QUEUE as u32);
++        for _ in 0..AUDIO_QUEUE {
++            rx.audio.lock().unwrap().try_recv().unwrap();
++            rx.audio_pending.fetch_sub(1, Ordering::Relaxed);
++        }
++        assert_eq!(rx.audio_pending.load(Ordering::Relaxed), 0);
++        let count = rx.audio_pending.clone();
++        drop(rx);
++        assert!(tx.datagram.audio.try_send(packet()).is_err());
++        assert_eq!(count.load(Ordering::Relaxed), 0);
++    }
+     use std::sync::mpsc::RecvTimeoutError;
+     use std::time::Duration;
+ 
 diff --git a/crates/core/punktfunk-core/src/lib.rs b/crates/core/punktfunk-core/src/lib.rs
-index 59b9958d3..d9a168ecb 100644
+index 59b9958d3..f0182574e 100644
 --- a/crates/core/punktfunk-core/src/lib.rs
 +++ b/crates/core/punktfunk-core/src/lib.rs
 @@ -117,11 +117,11 @@ fn env_value_on(value: &str) -> bool {
@@ -76,12 +250,12 @@ index 59b9958d3..d9a168ecb 100644
  /// The wire is versioned by ALPN, not by this. Pin the integer in `punktfunk-ffi`
  /// (`abi_version_is_pinned`). Per-bump notes live in `CHANGELOG.md`.
 -pub const ABI_VERSION: u32 = 83;
-+pub const ABI_VERSION: u32 = 85;
++pub const ABI_VERSION: u32 = 86;
  /// FNV-1a of the generated `include/punktfunk_core.h` without comments or the version define.
  /// `gen-headers`'s `abi_header_hash` test fails on a change; update this beside `ABI_VERSION`.
  /// cbindgen:ignore
 -pub const ABI_HEADER_HASH: u64 = 0x287a_eedb_c75a_fe44;
-+pub const ABI_HEADER_HASH: u64 = 0x8669_4b30_eb50_0c2c;
++pub const ABI_HEADER_HASH: u64 = 0xa442_38a4_e6c9_9470;
  
  #[cfg(test)]
  mod env_tests {
@@ -1066,7 +1240,7 @@ index f52dd49f5..5518ebea8 100644
      crate::vdisplay::manager::claim_instance_eagerly();
      // Re-enable PnP monitors a prior Exclusive session disabled and never restored.
 diff --git a/include/punktfunk_core.h b/include/punktfunk_core.h
-index 28f3777a3..5503e6594 100644
+index 28f3777a3..32f3ba181 100644
 --- a/include/punktfunk_core.h
 +++ b/include/punktfunk_core.h
 @@ -492,7 +492,7 @@
@@ -1074,14 +1248,32 @@ index 28f3777a3..5503e6594 100644
  // The wire is versioned by ALPN, not by this. Pin the integer in `punktfunk-ffi`
  // (`abi_version_is_pinned`). Per-bump notes live in `CHANGELOG.md`.
 -#define PUNKTFUNK_ABI_VERSION 83
-+#define PUNKTFUNK_ABI_VERSION 85
++#define PUNKTFUNK_ABI_VERSION 86
  
  // This client silenced its own speakers (`client::NativeClient::set_audio_muted`). The host
  // keeps sending, so a session joined to the same sink still hears the game.
-@@ -4154,6 +4154,24 @@ PunktfunkStatus punktfunk_connection_next_clipboard(PunktfunkConnection *c,
+@@ -2025,6 +2025,8 @@ typedef struct {
+     uint32_t seq;
+     // Capture presentation timestamp (ns).
+     uint64_t pts_ns;
++    // Encoded payload bytes consumed for this frame; zero for local concealment.
++    uintptr_t encoded_bytes;
+ } PunktfunkAudioPcm;
+ #endif
+ 
+@@ -4154,6 +4156,33 @@ PunktfunkStatus punktfunk_connection_next_clipboard(PunktfunkConnection *c,
                                                      uint32_t timeout_ms);
  #endif
  
++#if defined(PUNKTFUNK_FEATURE_QUIC)
++// Pending encoded audio in milliseconds, at the negotiated frame length.
++//
++// # Safety
++// `c` is a valid connection; `milliseconds` is writable (NULL is skipped).
++PunktfunkStatus punktfunk_connection_pending_audio_ms(const PunktfunkConnection *c,
++                                                      uint32_t *milliseconds);
++#endif
++
 +#if defined(PUNKTFUNK_FEATURE_QUIC)
 +// Smoothed QUIC round trip in microseconds, or zero before the first sample.
 +// This numeric measurement is independent of the translated stats overlay.
