@@ -254,6 +254,164 @@ index f759807f1..048d9e471 100644
      use std::sync::mpsc::RecvTimeoutError;
      use std::time::Duration;
  
+diff --git a/crates/core/punktfunk-core/src/client/pump/input_task.rs b/crates/core/punktfunk-core/src/client/pump/input_task.rs
+index 3f2408838..77a400c5d 100644
+--- a/crates/core/punktfunk-core/src/client/pump/input_task.rs
++++ b/crates/core/punktfunk-core/src/client/pump/input_task.rs
+@@ -234,6 +234,7 @@ fn flush_dirty(
+     }
+ }
+ 
++/// Sequence complete reports and transitions in one per-pad space, including removal.
+ pub(super) async fn run(
+     conn: ClientConn,
+     mut input_rx: tokio::sync::mpsc::UnboundedReceiver<InputEvent>,
+@@ -304,6 +305,20 @@ pub(super) async fn run(
+                 let Some(first) = ev else { break };
+                 let mut pending = Some(first);
+                 while let Some(ev) = pending.take().or_else(|| input_rx.try_recv().ok()) {
++                    if gamepad_snapshots && ev.kind == InputKind::GamepadState {
++                        let snap = GamepadSnapshot::from_event(&ev).unwrap();
++                        let idx = usize::from(snap.pad);
++                        if idx >= MAX_PADS {
++                            continue;
++                        }
++                        // Complete reports are atomic. Flush the prior report so a queued
++                        // press/release pair keeps both edges; this pump owns their sequence.
++                        flush_dirty(&conn, &mouse_args.client.access_grants, &mut pads, &mut seq, &mut dirty, &mut repeats);
++                        remove_owed[idx] = 0;
++                        pads[idx] = Some(snap);
++                        dirty[idx] = true;
++                        continue;
++                    }
+                     let idx = ev.flags as usize;
+                     if ev.kind == InputKind::GamepadButton
+                         && ev.code == BTN_TOUCHPAD
+@@ -766,8 +781,7 @@ mod tests {
+         task.abort();
+     }
+ 
+-    /// A newer snapshot of the pad ends the copies owed of the one before, and a stick-only
+-    /// change owes none: after it, neither seq goes out again.
++    /// A stick change ends the prior edge copies. Refreshes can precede the change under load.
+     #[tokio::test]
+     async fn a_newer_snapshot_ends_the_copies_owed() {
+         let (_server, _client, client_conn, host_conn) = loopback().await;
+@@ -792,17 +806,16 @@ mod tests {
+             ..button(0, 0)
+         })
+         .unwrap();
+-        // A copy that left before the stick moved arrives ahead of it.
++        // Copies and a fresh-sequence periodic refresh may precede the stick change.
+         let moved = loop {
+             let (_, s) = next_snapshot(&host_conn, 2000).await.expect("the stick");
+-            if s.seq != press.seq {
++            if s.ls_x == 1_000 {
+                 break s;
+             }
++            assert_eq!((s.buttons, s.ls_x), (gamepad::BTN_A, 0));
+         };
+-        assert_eq!(
+-            (moved.seq, moved.buttons, moved.ls_x),
+-            (press.seq.wrapping_add(1), gamepad::BTN_A, 1_000)
+-        );
++        assert!(GamepadSnapshot::seq_newer(moved.seq, Some(press.seq)));
++        assert_eq!(moved.buttons, gamepad::BTN_A);
+         while let Some((_, s)) = next_snapshot(&host_conn, 50).await {
+             assert!(
+                 s.seq != press.seq && s.seq != moved.seq,
+@@ -1026,4 +1039,91 @@ mod tests {
+         );
+         task.abort();
+     }
++
++    /// Complete reports preserve queued edges, refresh after loss and share removal's sequence.
++    #[tokio::test]
++    async fn complete_reports_share_refresh_and_removal_sequence() {
++        let (_server, _client, client_conn, host_conn) = loopback().await;
++        let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
++        let client = client(crate::quic::GRANT_ALL);
++        let task = tokio::spawn(run(
++            client_conn,
++            rx,
++            no_touch(),
++            true,
++            false,
++            mouse_args(&client),
++        ));
++        let press = GamepadSnapshot {
++            pad: 3,
++            seq: 200,
++            buttons: gamepad::BTN_A | gamepad::BTN_PADDLE4,
++            ls_x: i16::MIN,
++            ls_y: i16::MAX,
++            rs_x: -1,
++            rs_y: 1,
++            left_trigger: 255,
++            right_trigger: 123,
++        };
++        tx.send(press.to_event()).unwrap();
++        let (_, first) = next_snapshot(&host_conn, 2000).await.unwrap();
++        assert_eq!(first, GamepadSnapshot { seq: 1, ..press });
++        let (_, repeated) = next_snapshot(&host_conn, 2000).await.unwrap();
++        assert_eq!(repeated.buttons, first.buttons);
++        assert_eq!((repeated.ls_x, repeated.right_trigger), (i16::MIN, 123));
++
++        tx.send(
++            GamepadSnapshot {
++                buttons: 0,
++                ..press
++            }
++            .to_event(),
++        )
++        .unwrap();
++        tx.send(press.to_event()).unwrap();
++        let mut edges = Vec::new();
++        while edges.len() < 2 {
++            let (_, snap) = next_snapshot(&host_conn, 2000).await.unwrap();
++            if snap.buttons == 0 || !edges.is_empty() {
++                if edges.last().map(|s: &GamepadSnapshot| s.seq) != Some(snap.seq) {
++                    edges.push(snap);
++                }
++            }
++        }
++        assert_eq!((edges[0].buttons, edges[1].buttons), (0, press.buttons));
++        assert_eq!(edges[1].seq, edges[0].seq.wrapping_add(1));
++        tx.send(InputEvent {
++            kind: InputKind::GamepadRemove,
++            flags: 3,
++            ..press.to_event()
++        })
++        .unwrap();
++        let removed = loop {
++            let dg = tokio::time::timeout(Duration::from_secs(2), host_conn.read_datagram())
++                .await
++                .unwrap()
++                .unwrap();
++            let ev = InputEvent::decode(&input_payload(&dg)).unwrap();
++            if ev.kind == InputKind::GamepadRemove {
++                break ev;
++            }
++        };
++        let (pad, sequence) = crate::input::decode_gamepad_remove(removed.flags);
++        assert_eq!(pad, 3);
++        assert!(GamepadSnapshot::seq_newer(sequence, Some(edges[1].seq)));
++        tx.send(press.to_event()).unwrap();
++        loop {
++            let dg = tokio::time::timeout(Duration::from_secs(2), host_conn.read_datagram())
++                .await
++                .unwrap()
++                .unwrap();
++            let ev = InputEvent::decode(&input_payload(&dg)).unwrap();
++            if let Some(snap) = GamepadSnapshot::from_event(&ev) {
++                assert!(GamepadSnapshot::seq_newer(snap.seq, Some(sequence)));
++                assert_eq!(snap.buttons, press.buttons);
++                break;
++            }
++        }
++        task.abort();
++    }
+ }
 diff --git a/crates/core/punktfunk-core/src/lib.rs b/crates/core/punktfunk-core/src/lib.rs
 index 59b9958d3..f0182574e 100644
 --- a/crates/core/punktfunk-core/src/lib.rs

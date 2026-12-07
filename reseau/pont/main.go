@@ -7,6 +7,9 @@
 //	TCP : base - 5 (HTTPS), base - 3 (collage, TLS mutuel), base (HTTP), base + 21 (RTSP) ;
 //	UDP : base + 9 (vidéo), base + 10 (contrôle), base + 11 (audio), base + 13 (micro).
 //
+// Avec -natif : UDP base + 9 (transport natif chiffré) et TCP base - 3 (canal Accio).
+// Aucun port de l'ancien moteur n'est ajouté automatiquement dans ce mode.
+//
 // L'administration du moteur (base + 1) n'est jamais relayée. Seuls les appareils du même compte
 // que le PC passent (sauf -autres-comptes). Le moteur voit chaque appareil comme venant de ce PC :
 // il doit exiger le chiffrement du flux sur le réseau local aussi.
@@ -42,6 +45,7 @@ func main() {
 	dossier := flag.String("dossier", "", "dossier d'état du nœud (sa clé : réservé au système)")
 	nom := flag.String("nom", "", "nom du PC dans le réseau")
 	base := flag.Int("base", 48989, "port de base du moteur")
+	natif := flag.Bool("natif", false, "relayer uniquement le transport natif et le canal Accio")
 	cible := flag.String("cible", "127.0.0.1", "adresse du moteur (boucle locale)")
 	autres := flag.Bool("autres-comptes", false, "accepter les appareils des autres comptes du réseau")
 	controle := flag.String("controle", "", "serveur de coordination (essais seulement)")
@@ -67,6 +71,7 @@ func main() {
 		Dossier:       *dossier,
 		Nom:           *nom,
 		Base:          *base,
+		Natif:         *natif,
 		Cible:         adresse,
 		AutresComptes: *autres,
 		ControlURL:    *controle,

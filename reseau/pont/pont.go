@@ -31,6 +31,7 @@ type Config struct {
 	Dossier       string         // état du nœud (sa clé : dossier réservé au système)
 	Nom           string         // nom du PC dans le réseau
 	Base          int            // port de base du moteur
+	Natif         bool           // UDP base + 9 et canal Accio TCP base - 3 seulement
 	Cible         netip.Addr     // adresse du moteur (boucle locale)
 	AutresComptes bool           // accepter les appareils des autres comptes du réseau
 	ControlURL    string         // serveur de coordination (essais seulement)
@@ -86,10 +87,14 @@ func Nouveau(cfg Config, publier func(Etat), journal func(string)) (*Pont, error
 		return nil, errors.New("le moteur doit être joint par la boucle locale")
 	}
 	p := &Pont{cfg: cfg, publier: publier, journal: journal}
-	for _, d := range decalagesTCP {
+	tcp, udp := decalagesTCP, decalagesUDP
+	if cfg.Natif {
+		tcp, udp = []int{-3}, []int{9}
+	}
+	for _, d := range tcp {
 		p.portsTCP = append(p.portsTCP, cfg.Base+d)
 	}
-	for _, d := range decalagesUDP {
+	for _, d := range udp {
 		p.portsUDP = append(p.portsUDP, cfg.Base+d)
 	}
 	for _, port := range append(append([]int{}, p.portsTCP...), p.portsUDP...) {

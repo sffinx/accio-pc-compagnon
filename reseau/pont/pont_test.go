@@ -78,7 +78,7 @@ func TestRelaisMemeCompte(t *testing.T) {
 	defer cancel()
 	controle := demarrerControle(t, true, false)
 	moteur := demarrerFauxMoteur(t)
-	essai := demarrerPont(t, controle.HTTPTestServer.URL, moteur.base, false)
+	essai := demarrerPont(t, controle.HTTPTestServer.URL, moteur.base, false, false)
 	e := essai.attendre(t, func(e Etat) bool { return e.Etat == "actif" && e.Relais }, time.Minute)
 	if !strings.HasPrefix(e.Nom, "pc-de-test") || e.Adresse == "" || e.Erreur != "" {
 		t.Fatalf("état inattendu : %+v", e)
@@ -115,12 +115,66 @@ func TestRelaisMemeCompte(t *testing.T) {
 	essai.verifierJournal(t)
 }
 
+func TestRelaisNatif(t *testing.T) {
+	for _, memeCompte := range []bool{true, false} {
+		t.Run(fmt.Sprintf("même-compte-%t", memeCompte), func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+			defer cancel()
+			controle := demarrerControle(t, memeCompte, false)
+			moteur := demarrerFauxMoteur(t)
+			essai := demarrerPont(t, controle.HTTPTestServer.URL, moteur.base, false, true)
+			e := essai.attendre(t, func(e Etat) bool { return e.Etat == "actif" && e.Relais }, time.Minute)
+			ip := netip.MustParseAddr(e.Adresse)
+			tel := demarrerNoeud(t, ctx, controle.HTTPTestServer.URL, "iphone-natif")
+			attendu := ""
+			if memeCompte {
+				attendu = "canal Accio"
+			}
+			if r := echangeTCP(ctx, tel, ip, moteur.base-3, "canal Accio"); r != attendu {
+				t.Fatalf("canal Accio : reçu %q, attendu %q", r, attendu)
+			}
+			if memeCompte {
+				attendu = "paquet natif"
+			}
+			if r := echangeUDP(ctx, tel, ip, moteur.base+9, "paquet natif", 3*time.Second); r != attendu {
+				t.Fatalf("transport natif : reçu %q, attendu %q", r, attendu)
+			}
+			for _, d := range []int{-5, 0, 1, 21} {
+				if r := echangeTCP(ctx, tel, ip, moteur.base+d, "interdit"); r != "" {
+					t.Errorf("TCP historique ou administratif relayé : décalage %d", d)
+				}
+			}
+			for _, d := range []int{10, 11, 13} {
+				if r := echangeUDP(ctx, tel, ip, moteur.base+d, "interdit", 500*time.Millisecond); r != "" {
+					t.Errorf("UDP historique relayé : décalage %d", d)
+				}
+			}
+			if moteur.connexionsAdmin() != 0 {
+				t.Error("administration atteinte")
+			}
+			if !memeCompte && moteur.connexions() != 0 {
+				t.Error("appareil étranger relayé")
+			}
+			if memeCompte {
+				essai.p.Pause(true)
+				essai.attendre(t, func(e Etat) bool { return e.Etat == "pause" }, 20*time.Second)
+				essai.p.Pause(false)
+				essai.attendre(t, func(e Etat) bool { return e.Etat == "actif" && e.Relais }, time.Minute)
+				if r := echangeUDP(ctx, tel, ip, moteur.base+9, "après reprise", 10*time.Second); r != "après reprise" {
+					t.Errorf("reprise native : %q", r)
+				}
+			}
+			essai.verifierJournal(t)
+		})
+	}
+}
+
 func TestAutreCompteRefuse(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 	defer cancel()
 	controle := demarrerControle(t, false, false) // un compte par nœud
 	moteur := demarrerFauxMoteur(t)
-	essai := demarrerPont(t, controle.HTTPTestServer.URL, moteur.base, false)
+	essai := demarrerPont(t, controle.HTTPTestServer.URL, moteur.base, false, false)
 	e := essai.attendre(t, func(e Etat) bool { return e.Etat == "actif" && e.Relais }, time.Minute)
 	ipPC := netip.MustParseAddr(e.Adresse)
 	tel := demarrerNoeud(t, ctx, controle.HTTPTestServer.URL, "iphone-autre-compte")
@@ -145,7 +199,7 @@ func TestAutresComptesAcceptes(t *testing.T) {
 	defer cancel()
 	controle := demarrerControle(t, false, false)
 	moteur := demarrerFauxMoteur(t)
-	essai := demarrerPont(t, controle.HTTPTestServer.URL, moteur.base, true)
+	essai := demarrerPont(t, controle.HTTPTestServer.URL, moteur.base, true, false)
 	e := essai.attendre(t, func(e Etat) bool { return e.Etat == "actif" && e.Relais }, time.Minute)
 	tel := demarrerNoeud(t, ctx, controle.HTTPTestServer.URL, "iphone-invite")
 	if r := echangeTCP(ctx, tel, netip.MustParseAddr(e.Adresse), moteur.base, "bonjour"); r != "bonjour" {
@@ -158,7 +212,7 @@ func TestAutresComptesAcceptes(t *testing.T) {
 func TestPauseReprise(t *testing.T) {
 	controle := demarrerControle(t, true, false)
 	moteur := demarrerFauxMoteur(t)
-	essai := demarrerPont(t, controle.HTTPTestServer.URL, moteur.base, false)
+	essai := demarrerPont(t, controle.HTTPTestServer.URL, moteur.base, false, false)
 	essai.attendre(t, func(e Etat) bool { return e.Etat == "actif" && e.Relais }, time.Minute)
 
 	essai.p.Pause(true)
@@ -179,7 +233,7 @@ func TestPauseReprise(t *testing.T) {
 func TestConnexionAuCompte(t *testing.T) {
 	controle := demarrerControle(t, true, true) // connexion à confirmer, comme un vrai compte
 	moteur := demarrerFauxMoteur(t)
-	essai := demarrerPont(t, controle.HTTPTestServer.URL, moteur.base, false)
+	essai := demarrerPont(t, controle.HTTPTestServer.URL, moteur.base, false, false)
 	e := essai.attendre(t, func(e Etat) bool { return e.Etat == "connexion-requise" && e.Lien != "" }, time.Minute)
 	if e.Relais || e.Compte != "" || e.Adresse != "" {
 		t.Errorf("état avant connexion : %+v", e)
@@ -270,7 +324,7 @@ type essaiPont struct {
 	journal []string
 }
 
-func demarrerPont(t *testing.T, controlURL string, base int, autresComptes bool) *essaiPont {
+func demarrerPont(t *testing.T, controlURL string, base int, autresComptes, natif bool) *essaiPont {
 	t.Helper()
 	e := &essaiPont{dossier: t.TempDir(), etats: make(chan Etat, 256)}
 	p, err := Nouveau(Config{
@@ -279,6 +333,7 @@ func demarrerPont(t *testing.T, controlURL string, base int, autresComptes bool)
 		Base:          base,
 		Cible:         netip.MustParseAddr("127.0.0.1"),
 		AutresComptes: autresComptes,
+		Natif:         natif,
 		ControlURL:    controlURL,
 	}, func(et Etat) { e.etats <- et }, func(m string) {
 		e.mu.Lock()
