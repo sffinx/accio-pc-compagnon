@@ -9,6 +9,15 @@ param(
 )
 $ErrorActionPreference = 'Stop'
 [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
+# Le tube du produit admet uniquement les clients de la console interactive.
+# Une session de gestion PowerShell Direct en session 0 ne peut pas valider le moteur.
+Add-Type -Namespace AccioEssai -Name ConsoleWindows -MemberDefinition @'
+[System.Runtime.InteropServices.DllImport("kernel32.dll")]
+public static extern uint WTSGetActiveConsoleSessionId();
+'@
+if ([Diagnostics.Process]::GetCurrentProcess().SessionId -ne [AccioEssai.ConsoleWindows]::WTSGetActiveConsoleSessionId()) {
+    throw "Cet essai doit être lancé dans la session de console active pour vérifier le moteur."
+}
 $racine = Join-Path ([Environment]::GetFolderPath('CommonApplicationData')) 'AccioPC-installation-essai'
 if ((Get-Service -Name 'AccioPC*' -ErrorAction SilentlyContinue) -or (Test-Path -LiteralPath $racine)) {
     throw 'Service ou dossier Accio présent : essai refusé pour préserver son état.'

@@ -24,7 +24,7 @@ La conception complète (architecture, association par QR code, synchronisation,
   Windows de recherche et de reprise. La validation d'une distribution complète reste en attente.
   Adaptateurs Windows : dossiers, service SCM et règles précises du pare-feu essayés par
   `outils/essai-installation-composants.ps1` (installation, moteur prêt, relance, retrait et
-  annulation). Authenticode vérifié sans fenêtre avec liste configurable de certificats
+  annulation). Exécuter cet essai depuis la console interactive élevée de la VM. La session 0 est refusée avant la création des composants. Authenticode vérifié sans fenêtre avec liste configurable de certificats
   d'éditeur, sans modifier la confiance Windows. La bascule et son annulation ont été essayées
   avec deux versions locales du socle.
   L’alpha privée propose une approbation explicite du certificat public dédié au pilote dans son EXE.
