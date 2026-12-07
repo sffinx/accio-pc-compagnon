@@ -553,11 +553,24 @@ func TestProcessus(t *testing.T) {
 	if sortie, err := compiler.CombinedOutput(); err != nil {
 		t.Fatalf("compilation : %v\n%s", err, sortie)
 	}
+	for _, natif := range []bool{false, true} {
+		t.Run(fmt.Sprintf("natif-%t", natif), func(t *testing.T) {
+			testerProcessus(t, exe, natif)
+		})
+	}
+}
+
+func testerProcessus(t *testing.T, exe string, natif bool) {
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	defer cancel()
 	controle := demarrerControle(t, true, false)
 	moteur := demarrerFauxMoteur(t)
 	dossier := t.TempDir()
 	cmd := exec.Command(exe, "-dossier", dossier, "-nom", "PC de test", "-base", fmt.Sprint(moteur.base),
 		"-controle", controle.HTTPTestServer.URL)
+	if natif {
+		cmd.Args = append(cmd.Args, "-natif")
+	}
 	entree, err := cmd.StdinPipe()
 	if err != nil {
 		t.Fatal(err)
@@ -602,11 +615,32 @@ func TestProcessus(t *testing.T) {
 			}
 		}
 	}
-	attendre(func(e Etat) bool { return e.Etat == "actif" && e.Relais })
+	e := attendre(func(e Etat) bool { return e.Etat == "actif" && e.Relais })
+	ip := netip.MustParseAddr(e.Adresse)
+	tel := demarrerNoeud(t, ctx, controle.HTTPTestServer.URL, "iphone-processus")
+	if r := echangeTCP(ctx, tel, ip, moteur.base-3, "canal Accio"); r != "canal Accio" {
+		t.Fatalf("canal du processus : %q", r)
+	}
+	if r := echangeUDP(ctx, tel, ip, moteur.base+9, "média", 10*time.Second); r != "média" {
+		t.Fatalf("média du processus : %q", r)
+	}
+	attendu := "historique"
+	if natif {
+		attendu = ""
+	}
+	if r := echangeTCP(ctx, tel, ip, moteur.base, "historique"); r != attendu {
+		t.Fatalf("sélection du transport : %q, attendu %q", r, attendu)
+	}
+	if r := echangeTCP(ctx, tel, ip, moteur.base+1, "administration"); r != "" {
+		t.Fatal("administration relayée par le processus")
+	}
 	_, _ = io.WriteString(entree, "pause\n")
 	attendre(func(e Etat) bool { return e.Etat == "pause" })
 	_, _ = io.WriteString(entree, "reprise\n")
 	attendre(func(e Etat) bool { return e.Etat == "actif" && e.Relais })
+	if r := echangeUDP(ctx, tel, ip, moteur.base+9, "reprise", 10*time.Second); r != "reprise" {
+		t.Fatalf("média après reprise du processus : %q", r)
+	}
 
 	// Fin de l'entrée (service arrêté) : le pont s'arrête seul
 	entree.Close()

@@ -677,6 +677,7 @@ fn superviser_pont(
                 dossier: &reseau.dossier,
                 nom: &nom,
                 base: reseau.base,
+                natif: false,
             },
             // Journal : résumé seulement (ni lien de connexion, ni adresse, ni compte) ; état
             // complet au canal

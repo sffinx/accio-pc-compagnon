@@ -10,7 +10,7 @@
 //!   écran virtuel d'Accio PC (droits d'administrateur).
 //! - `accio-pc essai-moteur fermer-appli [--service]` : ferme l'appli en cours du moteur d'essai,
 //!   ou avec `--service` de celui du service d'essai (droits d'administrateur).
-//! - `accio-pc essai-reseau [--base <port>]` : pont réseau (accès partout) vers le moteur d'essai,
+//! - `accio-pc essai-reseau [--base <port>] [--natif]` : pont réseau vers le moteur d'essai,
 //!   commandes au clavier ; `accio-pc-reseau.exe` doit être à côté (voir `reseau/pont`).
 //! - `accio-pc service --nom <nom> --moteur <dossier> --journal <fichier> --identifiants <fichier>
 //!   [--reseau <dossier> --base <port>] [--essai]` : lancé par Windows ; `--moteur` : dossier de
@@ -54,7 +54,7 @@ const USAGE: &str = "Usage : accio-pc materiel [--json]
        accio-pc application demarrer|etat|installer|retirer
        accio-pc essai-association [--retirer-ensuite]
        accio-pc essai-service installer|retirer
-       accio-pc essai-reseau [--base <port>]
+       accio-pc essai-reseau [--base <port>] [--natif]
        accio-pc essai-moteur fermer-appli [--service]
        accio-pc essai-ecran installer <inf> | afficher <largeur> <hauteur> <hz> [--journal] | masquer | lister | disposition | retirer
        accio-pc essai-ecran miroir <largeur> <hauteur> <hz> | choix <appareil> <mode>
@@ -743,6 +743,7 @@ fn essai_ecran(args: &[String]) -> Result<(), String> {
 /// Pont réseau d'essai : le nœud du compagnon, dans le compte de l'utilisateur, relaie vers le
 /// moteur d'essai (`outils/moteur-essai.ps1`, port 51989 par défaut). Sans droits
 /// d'administrateur : son état est dans le dossier de développement.
+/// `--natif` limite le relais au canal Accio et au transport natif, sans repli historique.
 fn essai_reseau(args: &[String]) -> Result<(), String> {
     use std::io::BufRead;
     let base = match args.iter().position(|a| a == "--base") {
@@ -768,6 +769,7 @@ fn essai_reseau(args: &[String]) -> Result<(), String> {
             dossier: &dossier,
             nom: &nom,
             base,
+            natif: args.iter().any(|a| a == "--natif"),
         },
         afficher_etat_reseau,
         |ligne| eprintln!("{ligne}"),

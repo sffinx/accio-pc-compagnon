@@ -263,6 +263,7 @@ pub fn heberger() -> Result<(), String> {
             dossier: &racine.join("Reseau"),
             nom: &std::env::var("COMPUTERNAME").map_err(|e| e.to_string())?,
             base,
+            natif: false,
         },
         move |e| etat.pont_etat(e),
         move |s| log.journal(s),

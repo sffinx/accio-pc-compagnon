@@ -106,6 +106,8 @@ pub struct Reglages<'a> {
     pub nom: &'a str,
     /// Port de base du moteur
     pub base: u16,
+    /// UDP base + 9 et canal Accio seulement ; aucun port historique relayé.
+    pub natif: bool,
 }
 
 /// Exécutable du pont à côté de celui du compagnon
@@ -160,6 +162,9 @@ impl Pont {
             .arg(r.nom)
             .arg("-base")
             .arg(r.base.to_string());
+        if r.natif {
+            cmd.arg("-natif");
+        }
         Pont::lancer_commande(cmd, quand_etat, journal)
     }
 
@@ -416,6 +421,7 @@ mod tests {
             dossier: Path::new("."),
             nom: "pc",
             base: 48989,
+            natif: false,
         };
         assert!(Pont::lancer(&r, |_| {}, |_| {}).is_err());
     }
