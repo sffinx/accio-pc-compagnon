@@ -677,6 +677,64 @@ index 281edb0dd..504a5da6f 100644
              #[cfg(target_os = "linux")]
              if pf_paths::seat::role().is_seat_host() {
                  crate::seats::restart_when_replaced();
+diff --git a/crates/host/punktfunk-host/src/hostsys/identity.rs b/crates/host/punktfunk-host/src/hostsys/identity.rs
+index fb144aca8..c4ca30ecb 100644
+--- a/crates/host/punktfunk-host/src/hostsys/identity.rs
++++ b/crates/host/punktfunk-host/src/hostsys/identity.rs
+@@ -19,7 +19,8 @@ use std::fs;
+ use std::path::{Path, PathBuf};
+ 
+ /// PEM pairs both native consumers present.
+-#[derive(Clone)]
++#[derive(Clone, serde::Serialize, serde::Deserialize)]
++#[serde(deny_unknown_fields)]
+ pub struct NativeIdentity {
+     pub cert_pem: String,
+     pub key_pem: String,
+@@ -49,11 +50,12 @@ pub const MLDSA_KEY_FILE: &str = "native-mldsa87-key.pem";
+ pub const BROWSER_CERT_FILE: &str = "browser-p384-cert.pem";
+ pub const BROWSER_KEY_FILE: &str = "browser-p384-key.pem";
+ 
+-/// The browser key, as a PEM pair: certificate, then private key. Minted on the first call and
+-/// persisted beside the identity, so a host with the browser plane off holds none. Paired
+-/// browsers pin its certificate, so it never rotates. Call it from one task at a time: two
+-/// first calls can race the writes.
++/// Browser identity for ordinary hosts. Accio's embedded native profile has no browser plane.
++/// Call from one task at a time; the first PEM writes are not concurrent.
+ pub fn browser_key() -> Result<(String, String)> {
++    if crate::embedded::enabled() {
++        anyhow::bail!("mode navigateur indisponible dans le moteur intégré Accio");
++    }
+     browser_key_in(&config_dir())
+ }
+ 
+@@ -67,11 +69,13 @@ fn browser_key_in(dir: &Path) -> Result<(String, String)> {
+     }
+ }
+ 
+-/// Load the native identity, minting what is missing. A seat host keeps its own in its config
+-/// dir, never the box's: clients reach it through the pin the box's `Redirect` carries, and a
+-/// game on the seat can't answer as the box. Call once per process, before either plane
+-/// starts: two concurrent callers can race the first-run file writes.
++/// Accio loads its DPAPI identity; ordinary hosts keep their native PEM pairs.
++/// Call once per process before either plane starts; first writes are not concurrent.
+ pub fn load_or_adopt(np: &crate::native_pairing::NativePairing) -> Result<NativeIdentity> {
++    #[cfg(windows)]
++    if crate::embedded::enabled() {
++        return crate::windows::accio_identity::load(&config_dir());
++    }
+     load_or_adopt_in(&config_dir(), np)
+ }
+ 
+@@ -184,7 +188,7 @@ impl PairFiles {
+ /// Mint a self-signed leaf on `alg`. SANs are names a browser or loopback poller
+ /// actually dials; LAN IPs are omitted because they change and native
+ /// clients pin the fingerprint rather than verify names.
+-fn generate(alg: &'static rcgen::SignatureAlgorithm) -> Result<(String, String)> {
++pub(crate) fn generate(alg: &'static rcgen::SignatureAlgorithm) -> Result<(String, String)> {
+     let key = rcgen::KeyPair::generate_for(alg).context("generate host key")?;
+     let mut sans = vec![
+         "localhost".to_string(),
 diff --git a/crates/host/punktfunk-host/src/main.rs b/crates/host/punktfunk-host/src/main.rs
 index 9ca7d0026..5d8f5a7c7 100644
 --- a/crates/host/punktfunk-host/src/main.rs
@@ -1098,6 +1156,242 @@ index b9efaad55..aad59d641 100644
      let pick = pick(Some(compositor), policy::fp_hex(client).as_deref(), wanted);
      let vd = pf_vdisplay::open_for(compositor, pick.target.clone())?;
      #[cfg(target_os = "linux")]
+diff --git a/crates/host/punktfunk-host/src/windows/accio_identity.rs b/crates/host/punktfunk-host/src/windows/accio_identity.rs
+new file mode 100644
+index 000000000..07a6553f3
+--- /dev/null
++++ b/crates/host/punktfunk-host/src/windows/accio_identity.rs
+@@ -0,0 +1,230 @@
++//! Accio native identity: one DPAPI machine blob in an administrator-only directory.
++//! An unreadable identity never rotates silently. PEM identities require explicit migration.
++
++use crate::hostsys::identity::{generate, NativeIdentity, MLDSA_CERT_FILE, MLDSA_KEY_FILE};
++use anyhow::{bail, Context, Result};
++use std::path::Path;
++use windows::core::PCWSTR;
++use windows::Win32::Foundation::{LocalFree, HLOCAL};
++use windows::Win32::Security::Cryptography::{
++    CryptProtectData, CryptUnprotectData, CRYPTPROTECT_LOCAL_MACHINE, CRYPTPROTECT_UI_FORBIDDEN,
++    CRYPT_INTEGER_BLOB,
++};
++
++const FILE: &str = "accio-native.dpapi";
++const ENTROPY: &[u8] = b"Accio PC - identite native - v1";
++const MAX_BYTES: u64 = 128 * 1024;
++
++#[derive(serde::Serialize, serde::Deserialize)]
++#[serde(deny_unknown_fields)]
++struct Stored {
++    version: u8,
++    identity: NativeIdentity,
++}
++
++/// Read an existing identity or create both pairs together. A partial or corrupt file is fatal.
++pub(crate) fn load(dir: &Path) -> Result<NativeIdentity> {
++    use std::os::windows::fs::MetadataExt;
++    let path = dir.join(FILE);
++    match std::fs::symlink_metadata(&path) {
++        Ok(meta) => {
++            if !meta.is_file()
++                || meta.file_attributes() & 0x400 != 0
++                || meta.len() > MAX_BYTES
++                || pf_paths_win::is_admin_owned(&path) != Some(true)
++                || !pf_paths_win::admin_only_acl(&path)
++            {
++                bail!("protection de l’identité native invalide");
++            }
++            pf_paths::create_private_dir(dir)
++                .context("protéger le dossier de l’identité native")?;
++            pf_paths_win::lock_admin_only(&path)
++                .context("protéger le fichier de l’identité native")?;
++            let encrypted = std::fs::read(&path).context("lire l’identité native chiffrée")?;
++            decode(&encrypted)
++        }
++        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
++            // Refuse to replace a pinned identity from a previous laboratory build.
++            for name in [
++                "native-cert.pem",
++                "native-key.pem",
++                MLDSA_CERT_FILE,
++                MLDSA_KEY_FILE,
++            ] {
++                match std::fs::symlink_metadata(dir.join(name)) {
++                    Ok(_) => bail!("identité native existante : migration explicite requise"),
++                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
++                    Err(e) => return Err(e).context("vérifier l’identité native existante"),
++                }
++            }
++            pf_paths::create_private_dir(dir)
++                .context("protéger le dossier de l’identité native")?;
++            let (cert_pem, key_pem) = generate(&rcgen::PKCS_ECDSA_P256_SHA256)?;
++            let (mldsa_cert_pem, mldsa_key_pem) = generate(&rcgen::PKCS_ML_DSA_87)?;
++            let identity = NativeIdentity {
++                cert_pem,
++                key_pem,
++                mldsa_cert_pem,
++                mldsa_key_pem,
++            };
++            let stored = Stored {
++                version: 1,
++                identity,
++            };
++            let mut plain = serde_json::to_vec(&stored).context("encoder l’identité native")?;
++            let encrypted = protect(&plain, true);
++            erase(&mut plain);
++            let encrypted = encrypted?;
++            // Validate DPAPI and both key/certificate pairs before persisting anything.
++            let verified = decode(&encrypted)?;
++            pf_paths::write_secret_file(&path, &encrypted)
++                .context("enregistrer l’identité native chiffrée")?;
++            // Replace OWNER RIGHTS with explicit SYSTEM/Administrators before the next read.
++            pf_paths_win::lock_admin_only(&path)
++                .context("protéger le fichier de l’identité native")?;
++            Ok(verified)
++        }
++        Err(e) => Err(e).context("examiner l’identité native"),
++    }
++}
++
++fn decode(encrypted: &[u8]) -> Result<NativeIdentity> {
++    let mut plain = protect(encrypted, false)?;
++    let decoded = serde_json::from_slice::<Stored>(&plain);
++    erase(&mut plain);
++    let stored = decoded.context("décoder l’identité native")?;
++    if stored.version != 1 {
++        bail!("version de l’identité native incompatible");
++    }
++    stored
++        .identity
++        .certs()
++        .context("vérifier les clés de l’identité native")?;
++    Ok(stored.identity)
++}
++
++/// DPAPI owns the output allocation. Copy it once, wipe plaintext and free it on success.
++fn protect(bytes: &[u8], encrypt: bool) -> Result<Vec<u8>> {
++    if bytes.is_empty() || bytes.len() as u64 > MAX_BYTES {
++        bail!("taille de l’identité native invalide");
++    }
++    let input = CRYPT_INTEGER_BLOB {
++        cbData: bytes.len() as u32,
++        pbData: bytes.as_ptr().cast_mut(),
++    };
++    let entropy = CRYPT_INTEGER_BLOB {
++        cbData: ENTROPY.len() as u32,
++        pbData: ENTROPY.as_ptr().cast_mut(),
++    };
++    let mut output = CRYPT_INTEGER_BLOB::default();
++    // SAFETY: input and entropy borrow live slices; DPAPI allocates output, freed below.
++    unsafe {
++        if encrypt {
++            CryptProtectData(
++                &input,
++                PCWSTR::null(),
++                Some(&entropy),
++                None,
++                None,
++                CRYPTPROTECT_LOCAL_MACHINE | CRYPTPROTECT_UI_FORBIDDEN,
++                &mut output,
++            )
++        } else {
++            CryptUnprotectData(
++                &input,
++                None,
++                Some(&entropy),
++                None,
++                None,
++                CRYPTPROTECT_UI_FORBIDDEN,
++                &mut output,
++            )
++        }
++    }
++    .context("protéger ou lire l’identité native avec DPAPI")?;
++    if output.pbData.is_null() || output.cbData == 0 {
++        if !output.pbData.is_null() {
++            // SAFETY: DPAPI returned this allocation even though its length is invalid.
++            unsafe {
++                let _ = LocalFree(Some(HLOCAL(output.pbData.cast())));
++            }
++        }
++        bail!("réponse DPAPI vide");
++    }
++    // SAFETY: DPAPI returned cbData initialized bytes in its writable LocalAlloc buffer.
++    let buffer = unsafe { std::slice::from_raw_parts_mut(output.pbData, output.cbData as usize) };
++    let result = buffer.to_vec();
++    if !encrypt {
++        erase(buffer);
++    }
++    // SAFETY: the allocation belongs to DPAPI; no slice is used after LocalFree.
++    unsafe {
++        let _ = LocalFree(Some(HLOCAL(output.pbData.cast())));
++    }
++    Ok(result)
++}
++
++fn erase(bytes: &mut [u8]) {
++    for byte in bytes {
++        // SAFETY: byte is a live exclusive reference; volatile prevents dead-store removal.
++        unsafe { std::ptr::write_volatile(byte, 0) };
++    }
++    std::sync::atomic::compiler_fence(std::sync::atomic::Ordering::SeqCst);
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    #[test]
++    fn dpapi_identity_roundtrip_and_tamper_rejection() {
++        let identity = crate::hostsys::identity::ephemeral().unwrap();
++        let certificate = identity.cert_pem.clone();
++        let mut plain = serde_json::to_vec(&Stored {
++            version: 1,
++            identity,
++        })
++        .unwrap();
++        let mut encrypted = protect(&plain, true).unwrap();
++        assert_ne!(encrypted, plain);
++        erase(&mut plain);
++        assert!(plain.iter().all(|b| *b == 0));
++        assert_eq!(decode(&encrypted).unwrap().cert_pem, certificate);
++        let last = encrypted.len() - 1;
++        encrypted[last] ^= 1;
++        assert!(decode(&encrypted).is_err());
++        assert!(decode("clé en clair".as_bytes()).is_err());
++    }
++
++    #[test]
++    fn existing_pem_is_not_replaced() {
++        let temp = tempfile::tempdir().unwrap();
++        let path = temp.path().join("native-key.pem");
++        std::fs::write(&path, "clé de laboratoire").unwrap();
++        assert!(load(temp.path()).is_err());
++        assert_eq!(std::fs::read_to_string(path).unwrap(), "clé de laboratoire");
++        assert!(!temp.path().join(FILE).exists());
++    }
++
++    #[test]
++    #[ignore = "droits administrateur requis pour le dossier de test protégé"]
++    fn persisted_identity_survives_reload_without_plaintext_or_rotation() {
++        let temp = tempfile::tempdir().unwrap();
++        let dir = temp.path().join("identite");
++        let first = load(&dir).unwrap();
++        let second = load(&dir).unwrap();
++        assert_eq!(first.cert_pem, second.cert_pem);
++        assert_eq!(first.key_pem, second.key_pem);
++        assert_eq!(first.mldsa_cert_pem, second.mldsa_cert_pem);
++        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1);
++        let path = dir.join(FILE);
++        let mut encrypted = std::fs::read(&path).unwrap();
++        assert!(!encrypted.windows(11).any(|w| w == b"PRIVATE KEY"));
++        assert!(pf_paths_win::admin_only_acl(&path));
++        let last = encrypted.len() - 1;
++        encrypted[last] ^= 1;
++        std::fs::write(&path, &encrypted).unwrap();
++        assert!(load(&dir).is_err());
++        assert_eq!(std::fs::read(path).unwrap(), encrypted);
++    }
++}
 diff --git a/crates/host/punktfunk-host/src/windows/capture_worker.rs b/crates/host/punktfunk-host/src/windows/capture_worker.rs
 index 031080f01..8e5241cfb 100644
 --- a/crates/host/punktfunk-host/src/windows/capture_worker.rs
@@ -1410,6 +1704,18 @@ index f52dd49f5..5518ebea8 100644
      // First-comer-wins: claim before any client, or an idle service loses the driver to a stray host.
      crate::vdisplay::manager::claim_instance_eagerly();
      // Re-enable PnP monitors a prior Exclusive session disabled and never restored.
+diff --git a/crates/host/punktfunk-host/src/windows/mod.rs b/crates/host/punktfunk-host/src/windows/mod.rs
+index 6ec78ecfb..31a926a75 100644
+--- a/crates/host/punktfunk-host/src/windows/mod.rs
++++ b/crates/host/punktfunk-host/src/windows/mod.rs
+@@ -4,6 +4,7 @@
+ //! keeps its historic path; `entry` is the one seam `main` calls through.
+ 
+ // The Windows-only devtests; the cross-platform ones stay in `crate::devtest`.
++pub(crate) mod accio_identity;
+ pub(crate) mod devtest;
+ pub(crate) mod entry;
+ // The IDD-push manager's session touch points; every other OS gets the no-op twin in `main.rs`.
 diff --git a/include/punktfunk_core.h b/include/punktfunk_core.h
 index 28f3777a3..32f3ba181 100644
 --- a/include/punktfunk_core.h

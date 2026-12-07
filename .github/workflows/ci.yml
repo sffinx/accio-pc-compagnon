@@ -47,6 +47,7 @@ jobs:
           $source = "$env:RUNNER_TEMP/accio-punktfunk/Cargo.toml"
           cargo +1.96.0 test --manifest-path $source --locked --target x86_64-pc-windows-msvc -p punktfunk-ffi --features quic --lib
           cargo +1.96.0 test --manifest-path $source --locked --target x86_64-pc-windows-msvc -p punktfunk-host --no-default-features --features nvenc,qsv --bin punktfunk-host embedded::tests
+          cargo +1.96.0 test --manifest-path $source --locked --target x86_64-pc-windows-msvc -p punktfunk-host --no-default-features --features nvenc,qsv --bin punktfunk-host windows::accio_identity::tests -- --include-ignored
       - name: Construire le moteur et la capture
         shell: pwsh
         run: |

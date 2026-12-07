@@ -20,11 +20,64 @@ use serde_json::Value;
 
 /// Entropie DPAPI de la clé du moteur (la même dans `04-cle-dpapi.patch`)
 pub const ENTROPIE_CLE: &[u8] = b"Accio PC - cle du moteur";
+/// Contrat du moteur natif intégré, version 1. Le fichier reste réservé au service.
+pub const ENTROPIE_NATIVE: &[u8] = b"Accio PC - identite native - v1";
+pub const FICHIER_NATIF: &str = "accio-native.dpapi";
 
 /// Certificat et clé du moteur. Pas de `Debug` : la clé ne doit aller dans aucun journal.
 pub struct Identite {
     pub certificat: CertificateDer<'static>,
     pub cle: PrivateKeyDer<'static>,
+}
+
+/// Lit le conteneur déjà chargé depuis le dossier protégé du service, sans identité de secours.
+/// Le canal Accio présente le certificat P-256 utilisé par le transport natif iOS.
+#[cfg(windows)]
+pub fn dechiffrer_natif(chiffre: &[u8]) -> Result<Identite, String> {
+    if chiffre.is_empty() || chiffre.len() > 128 * 1024 {
+        return Err("taille de l’identité native invalide".into());
+    }
+    let mut clair = crate::config_moteur::dechiffrer_machine(chiffre, ENTROPIE_NATIVE)?;
+    let resultat = decoder_natif(&clair);
+    effacer(&mut clair);
+    resultat
+}
+
+fn decoder_natif(clair: &[u8]) -> Result<Identite, String> {
+    #[derive(serde::Deserialize)]
+    struct Conteneur {
+        version: u8,
+        identity: Paire,
+    }
+    #[derive(serde::Deserialize)]
+    struct Paire {
+        cert_pem: String,
+        key_pem: String,
+    }
+    // Les deux champs ML-DSA ne sont pas copiés : le canal Accio utilise P-256.
+    let conteneur: Conteneur = serde_json::from_slice(clair)
+        .map_err(|_| "conteneur de l’identité native invalide".to_owned())?;
+    let mut cle_pem = conteneur.identity.key_pem.into_bytes();
+    let resultat = (|| {
+        if conteneur.version != 1 {
+            return Err("version de l’identité native incompatible".into());
+        }
+        let certificat = CertificateDer::from_pem_slice(conteneur.identity.cert_pem.as_bytes())
+            .map_err(|_| "certificat natif invalide".to_owned())?;
+        let cle = PrivateKeyDer::from_pem_slice(&cle_pem)
+            .map_err(|_| "clé native invalide".to_owned())?;
+        let fournisseur = rustls::crypto::ring::default_provider();
+        let signature = fournisseur
+            .key_provider
+            .load_private_key(cle.clone_key())
+            .map_err(|_| "clé native incompatible".to_owned())?;
+        rustls::sign::CertifiedKey::new(vec![certificat.clone()], signature)
+            .keys_match()
+            .map_err(|_| "clé et certificat natifs différents".to_owned())?;
+        Ok(Identite { certificat, cle })
+    })();
+    effacer(&mut cle_pem);
+    resultat
 }
 
 /// Lit l'identité du moteur dans son dossier de config
@@ -148,5 +201,29 @@ mod tests {
         let mut t = *b"-----BEGIN PRIVATE KEY-----";
         effacer(&mut t);
         assert!(t.iter().all(|&o| o == 0));
+    }
+
+    #[test]
+    fn identite_native_version_et_cle_exactes() {
+        let a = rcgen::generate_simple_self_signed(vec!["localhost".into()]).unwrap();
+        let b = rcgen::generate_simple_self_signed(vec!["localhost".into()]).unwrap();
+        let mut document = serde_json::json!({"version": 1, "identity": {
+            "cert_pem": a.cert.pem(), "key_pem": a.signing_key.serialize_pem(),
+            "mldsa_cert_pem": "champ non utilisé", "mldsa_key_pem": "champ non copié"
+        }});
+        let lu = decoder_natif(&serde_json::to_vec(&document).unwrap()).unwrap();
+        assert_eq!(lu.certificat.as_ref(), a.cert.der().as_ref());
+        document["version"] = serde_json::json!(2);
+        assert!(decoder_natif(&serde_json::to_vec(&document).unwrap()).is_err());
+        document["version"] = serde_json::json!(1);
+        document["identity"]["key_pem"] = serde_json::json!(b.signing_key.serialize_pem());
+        assert!(decoder_natif(&serde_json::to_vec(&document).unwrap()).is_err());
+        assert!(decoder_natif(b"{}").is_err());
+        #[cfg(windows)]
+        {
+            assert!(dechiffrer_natif(&[]).is_err());
+            assert!(dechiffrer_natif(&vec![0; 128 * 1024 + 1]).is_err());
+            assert!(dechiffrer_natif(b"PEM").is_err());
+        }
     }
 }
