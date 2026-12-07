@@ -220,6 +220,8 @@ Le paquet du socle se prépare avec `outils/preparer-paquet.ps1`. Les certificat
 - Commits en français, qui disent quoi et pourquoi, **sans ligne `Co-Authored-By` ni signature d'agent**.
 - Ne jamais prétendre avoir testé ce qui ne l'a pas été. Ce qui ne peut pas être testé ici (GPU AMD et Intel, autres réseaux) est signalé à chaque version.
 
+- Temps de connexion côté PC : `outils/mesurer-connexion.ps1 -Journal <service.log>`. Comparer dans les mêmes conditions dix lancements avant et après. Le premier paquet vidéo doit également être confirmé par le client de test. L’identifiant du journal est propre à chaque démarrage du moteur.
+
 ## Licence
 
 **Logiciel propriétaire, tous droits réservés** (`LICENSE`, décision du 2026-12-03). Ne jamais présenter le projet comme libre ou open source.

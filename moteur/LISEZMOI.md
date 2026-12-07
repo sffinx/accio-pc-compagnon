@@ -32,6 +32,20 @@ Aucun réglage ne les enlève. Décision du 2026-12-03 : compiler le moteur nous
    - pas d'icône de notification (`SUNSHINE_ENABLE_TRAY=OFF`), icône `ressources/accio-pc.ico` ;
    - chemins de compilation retirés de l'exécutable (`-ffile-prefix-map`), horodatage PE à zéro, symboles retirés.
 
+## Horodatage des connexions
+
+Le service transmet le chemin de son journal au moteur dans la variable d’environnement privée `ACCIO_JOURNAL_CONNEXION`. Un ancien moteur peut l’ignorer. Le correctif 09 écrit cinq instants Unix en millisecondes pour chaque demande de diffusion authentifiée. Le numéro de connexion est un compteur local au processus. Une connexion refusée avant la demande de diffusion ne produit aucune de ces lignes.
+
+| Phase | Point mesuré |
+|---|---|
+| `transport_accepte` | Acceptation de la socket TCP portant la demande HTTPS de diffusion. |
+| `appairage_verifie` | Retour positif de la vérification du certificat client après la poignée de main TLS. |
+| `demande` | Réception complète des en-têtes HTTP de lancement ou de reprise. |
+| `ecran_pret` | Préparatifs du lancement terminés, juste avant le passage au serveur de diffusion. |
+| `premiere_image_encodee` | Premier paquet vidéo encodé reçu par le fil d’envoi de cette session, avant son émission. |
+
+Le journal du service contient déjà le démarrage du moteur et le moment où son API répond. `outils/mesurer-connexion.ps1 -Journal <service.log>` calcule les écarts entre les cinq phases. Les mesures de deux lancements du moteur sont séparées. Une tentative interrompue garde son état incomplet. Les mesures s’arrêtent côté serveur. Un client de test vérifie séparément la réception vidéo. Pour le futur moteur Punktfunk, ces mêmes événements pourront être produits par son adaptateur.
+
 ## Construire
 
 - Outils : MSYS2 (UCRT64) avec les paquets de la tâche `moteur` de `.github/workflows/ci.yml` : GCC, CMake, Ninja, Boost, OpenSSL, Opus, libvpl, MinHook… Gratuits.

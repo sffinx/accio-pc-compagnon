@@ -498,12 +498,14 @@ fn surveiller(
     coeur: &crate::coeur::Coeur,
 ) -> Result<(), String> {
     let mut resume = String::new();
+    let mut delai = 0;
     loop {
-        // Pause avant chaque (re)lancement ; l'arrêt du service l'interrompt
+        // Le moteur démarre dès le premier passage. Les nouvelles tentatives restent espacées.
         // SAFETY: handle valide pendant toute la boucle.
-        if unsafe { WaitForSingleObject(arret.0, DELAI_RELANCE) } == WAIT_OBJECT_0 {
+        if unsafe { WaitForSingleObject(arret.0, delai) } == WAIT_OBJECT_0 {
             return Ok(());
         }
+        delai = DELAI_RELANCE;
         // SAFETY: fonction sans paramètre.
         let id_session = unsafe { WTSGetActiveConsoleSessionId() };
         if id_session == u32::MAX {
@@ -956,6 +958,31 @@ fn journal_moteur(r: &Reglages) -> Result<HANDLE, String> {
     .map_err(|e| format!("sortie du moteur : {e}"))
 }
 
+/// Bloc UTF-16 propre au processus enfant. Les anciens moteurs ignorent cette variable.
+fn environnement_moteur(
+    variables: impl IntoIterator<Item = (OsString, OsString)>,
+    journal: &Path,
+) -> Vec<u16> {
+    const NOM: &str = "ACCIO_JOURNAL_CONNEXION";
+    let mut entrees = Vec::new();
+    for (cle, valeur) in variables {
+        if !cle.eq_ignore_ascii_case(NOM) {
+            entrees.push((cle, valeur));
+        }
+    }
+    entrees.push((NOM.into(), journal.as_os_str().to_owned()));
+    entrees.sort_by_cached_key(|(cle, _)| cle.to_string_lossy().to_uppercase());
+    let mut bloc = Vec::new();
+    for (cle, valeur) in entrees {
+        bloc.extend(cle.encode_wide());
+        bloc.push(u16::from(b'='));
+        bloc.extend(valeur.encode_wide());
+        bloc.push(0);
+    }
+    bloc.push(0);
+    bloc
+}
+
 /// Le moteur, avec sa config en argument
 fn creer_processus(
     r: &Reglages,
@@ -977,6 +1004,7 @@ fn creer_processus(
         chemin.display(),
         config.display()
     ));
+    let environnement = environnement_moteur(std::env::vars_os(), &r.journal);
     let mut bureau = large("winsta0\\default");
 
     // Deux attributs : handles hérités (le journal seulement) et objet tâche
@@ -1030,7 +1058,7 @@ fn creer_processus(
             None,
             true,
             CREATE_UNICODE_ENVIRONMENT | CREATE_NO_WINDOW | EXTENDED_STARTUPINFO_PRESENT,
-            None,
+            Some(environnement.as_ptr().cast()),
             PCWSTR(dossier.as_ptr()),
             (&raw const demarrage).cast::<STARTUPINFOW>(),
             &mut info,
@@ -1229,6 +1257,19 @@ pub fn retirer(nom: &str) -> Result<(), String> {
 
 #[cfg(test)]
 mod tests_installation {
+    #[test]
+    fn le_moteur_recoit_le_journal_de_son_service() {
+        let bloc = super::environnement_moteur(
+            [
+                ("aCcIo_JoUrNaL_cOnNeXiOn".into(), "ancien".into()),
+                ("Path".into(), "outils".into()),
+            ],
+            std::path::Path::new(r"C:\Essai privé\service.log"),
+        );
+        let attendu = "ACCIO_JOURNAL_CONNEXION=C:\\Essai privé\\service.log\0Path=outils\0\0";
+        assert_eq!(String::from_utf16(&bloc).unwrap(), attendu);
+    }
+
     #[test]
     fn retrait_absent_est_idempotent() {
         super::retirer("AccioPCServiceAbsentTestUnitaire")
