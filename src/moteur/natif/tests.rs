@@ -465,12 +465,16 @@ fn canal_natif_dpapi_tls_mutuel_et_revocation() {
         },
         Box::new(ServiceEssai),
     );
-    let hote = Arc::new(HoteService::nouveau_natif(
-        coeur,
-        crate::presse_papiers::Agent::local(),
-        dossier.clone(),
-        moteur,
-    ));
+    let hote = Arc::new(
+        HoteService::nouveau_natif(
+            coeur,
+            crate::presse_papiers::Agent::local(),
+            dossier.clone(),
+            moteur,
+            48998,
+        )
+        .unwrap(),
+    );
     assert_eq!(hote.identite().unwrap().certificat, cert);
     let serveur = Serveur::demarrer(
         hote.clone(),
@@ -498,6 +502,10 @@ fn canal_natif_dpapi_tls_mutuel_et_revocation() {
     assert_eq!(reponse["appareil"], "Téléphone");
     let etat: serde_json::Value = serde_json::from_str(&client::ligne(&mut flux).unwrap()).unwrap();
     assert_eq!(etat["type"], "pc.etat");
+    assert_eq!(
+        etat["diffusion"],
+        json!({"moteur":"natif","protocole":1,"port":48998})
+    );
     client::envoyer(&mut flux, b"{\"type\":\"ping\",\"id\":42}\n").unwrap();
     let pong: serde_json::Value = serde_json::from_str(&client::ligne(&mut flux).unwrap()).unwrap();
     assert_eq!(pong["type"], "pong");

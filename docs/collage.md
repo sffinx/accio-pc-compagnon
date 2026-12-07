@@ -243,3 +243,10 @@ Essai Windows `canal_natif_dpapi_tls_mutuel_et_revocation` : conteneur synthéti
 TLS mutuel sur boucle locale, bonjour, état et ping, révocation, puis remplacement
 du certificat refusé. Aucun magasin Windows ni pilote touché. La sélection native
 par le service de production et le parcours de session iOS restent à raccorder.
+
+Le constructeur natif reçoit aussi le port QUIC explicite, non nul. Il ajoute au
+message `pc.etat` le champ `diffusion: {moteur: "natif", protocole: 1, port: …}`.
+Ce message ne circule qu’après TLS mutuel et négociation. Il ne contient pas une
+nouvelle confiance : l’identité du moteur natif est celle déjà épinglée du canal.
+Le test TLS lit et vérifie cette enveloppe. Les profils historiques n’annoncent
+pas ce champ et conservent leurs messages.

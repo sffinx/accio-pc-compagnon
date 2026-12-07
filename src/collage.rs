@@ -1313,6 +1313,7 @@ pub struct HoteService {
     dossier: std::path::PathBuf,
     /// Sélection explicite : aucune déduction depuis les fichiers présents sur le disque.
     natif: Option<Arc<crate::moteur::natif::Natif>>,
+    port_natif: u16,
     /// Identité lue, avec la taille et la date de ses fichiers
     identite: Mutex<Option<(Vec<Signature>, Arc<Identite>)>>,
     ecran: Mutex<Option<(Option<std::time::SystemTime>, EtatEcran)>>,
@@ -1330,6 +1331,7 @@ impl HoteService {
             presse_papiers,
             dossier,
             natif: None,
+            port_natif: 0,
             identite: Mutex::new(None),
             ecran: Mutex::new(None),
         }
@@ -1342,10 +1344,15 @@ impl HoteService {
         presse_papiers: crate::presse_papiers::Agent,
         dossier: std::path::PathBuf,
         moteur: Arc<crate::moteur::natif::Natif>,
-    ) -> Self {
+        port_diffusion: u16,
+    ) -> Result<Self, String> {
+        if port_diffusion == 0 {
+            return Err("port de diffusion natif invalide".into());
+        }
         let mut hote = Self::nouveau(coeur, presse_papiers, dossier);
         hote.natif = Some(moteur);
-        hote
+        hote.port_natif = port_diffusion;
+        Ok(hote)
     }
 }
 
@@ -1423,7 +1430,12 @@ impl Hote for HoteService {
     }
 
     fn pc(&self) -> Value {
-        self.coeur.vue_pc()
+        let mut pc = self.coeur.vue_pc();
+        if self.natif.is_some() {
+            // Seulement sur le canal authentifié ; le certificat du moteur est celui du canal.
+            pc["diffusion"] = json!({"moteur":"natif", "protocole":1, "port":self.port_natif});
+        }
+        pc
     }
 
     fn ecran(&self) -> Option<EtatEcran> {
