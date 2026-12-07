@@ -29,6 +29,7 @@ et `src/coeur.rs` (état, demandes).
 - Messages : JSON en UTF-8, un objet par message, 64 Kio au plus. Un message plus long déconnecte
   le client ; une réponse plus longue est remplacée par une erreur. Un client qui ne lit plus
   (256 messages en attente, ou une écriture bloquée 5 s) est déconnecté.
+- Le serveur accepte 16 clients simultanés et 8 demandes en cours par client. Un nouveau client dispose de 10 s pour envoyer son premier message. Ensuite un abonné peut attendre un événement sans envoyer de message de maintien. Windows fournit chaque message du tube en une opération complète, limitée à 64 Kio.
 - Chaque demande est traitée sur un fil à part (8 en cours au plus par client) : une demande
   longue (`reparer`, `diagnostic.creer`) ne retarde ni les autres ni les événements.
 
