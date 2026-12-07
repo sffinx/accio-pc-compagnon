@@ -29,6 +29,8 @@ et l'étend par des messages versionnés et le code manuel d'association.
 
 ## Anciens messages (une demande par connexion)
 
+Le serveur accepte 16 connexions simultanées, poignée de main comprise. Chaque écriture TLS dispose de 5 s. La poignée de main TLS et la demande historique doivent tenir ensemble dans 10 s. En ACCIO1, chaque message JSON est limité à 64 Kio et à 10 s de lecture. Une session silencieuse se ferme après 30 s. Le verrouillage interrompt toute copie ou tout collage en cours. Un déverrouillage ultérieur exige une nouvelle demande. Dans le protocole de code manuel, un seul échange à la fois peut utiliser le code, avec 5 essais au maximum, 30 s d’inactivité par lecture et 60 s au total après l’entête. Un échange concurrent reçoit `code_occupe`.
+
 Entête : une ligne ASCII terminée par `\n`, 32 octets au plus. Taille : 4 Mio au plus. Une
 demande inconnue ou refusée ferme la connexion sans réponse.
 

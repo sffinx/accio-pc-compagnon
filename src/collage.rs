@@ -81,6 +81,9 @@ pub trait Hote: Send + Sync + 'static {
     /// Nom dans le moteur de l'appareil appairé et activé qui présente ce certificat
     fn appareil(&self, certificat: &[u8]) -> Result<Option<String>, String>;
     fn presse_papiers(&self) -> &dyn PressePapiers;
+    fn session_presse_papiers(&self) -> Result<u32, String> {
+        Ok(0)
+    }
     /// État du PC envoyé à l'appli (`pc.etat`, sans `type` ni `version`)
     fn pc(&self) -> Value;
     /// Ce que l'écran sait faire, s'il a été relevé
@@ -102,11 +105,27 @@ pub trait Hote: Send + Sync + 'static {
 /// Événements du PC (veille, verrouillage, arrêt) : envoyés aux appareils connectés en
 /// `ACCIO1`. Créés avant le serveur : le gestionnaire du service les signale.
 #[derive(Default)]
-pub struct Evenements(Mutex<(u64, VecDeque<(u64, &'static str)>)>);
+pub struct Evenements {
+    historique: Mutex<(u64, VecDeque<(u64, &'static str)>)>,
+    // Pair : presse-papiers accessible. Chaque verrouillage invalide les demandes en cours.
+    session: std::sync::atomic::AtomicU64,
+}
 
 impl Evenements {
     pub fn signaler(&self, evenement: &'static str) {
-        if let Ok(mut e) = self.0.lock() {
+        let verrou = match evenement {
+            "verrouillage" => Some(true),
+            "deverrouillage" => Some(false),
+            _ => None,
+        };
+        if let Some(verrou) = verrou {
+            let _ = self
+                .session
+                .fetch_update(Ordering::AcqRel, Ordering::Acquire, |n| {
+                    ((n % 2 == 1) != verrou).then(|| n.wrapping_add(1))
+                });
+        }
+        if let Ok(mut e) = self.historique.lock() {
             e.0 += 1;
             let n = e.0;
             e.1.push_back((n, evenement));
@@ -116,13 +135,20 @@ impl Evenements {
         }
     }
 
+    fn verifier_presse_papiers(&self, debut: u64) -> Result<(), String> {
+        if debut % 2 == 1 || self.session.load(Ordering::Acquire) != debut {
+            return Err("Session verrouillée ou modifiée pendant le collage.".into());
+        }
+        Ok(())
+    }
+
     fn dernier(&self) -> u64 {
-        self.0.lock().map(|e| e.0).unwrap_or(0)
+        self.historique.lock().map(|e| e.0).unwrap_or(0)
     }
 
     /// Événements signalés après `vu`, qui avance
     fn depuis(&self, vu: &mut u64) -> Vec<&'static str> {
-        let Ok(e) = self.0.lock() else {
+        let Ok(e) = self.historique.lock() else {
             return Vec::new();
         };
         let nouveaux =
@@ -310,16 +336,32 @@ fn servir(p: &Arc<Partage>, sock: TcpStream) {
 
 // --- Code manuel (en clair) ---
 
+struct LectureBornee {
+    socket: TcpStream,
+    fin: Instant,
+}
+impl Read for LectureBornee {
+    fn read(&mut self, tampon: &mut [u8]) -> io::Result<usize> {
+        let reste = self.fin.saturating_duration_since(Instant::now());
+        if reste.is_zero() {
+            return Err(io::ErrorKind::TimedOut.into());
+        }
+        self.socket.set_read_timeout(Some(reste.min(DELAI_CODE)))?;
+        self.socket.read(tampon)
+    }
+}
+
 fn servir_code(p: &Partage, sock: TcpStream) -> Result<(), String> {
-    let mut lecture = BufReader::new(sock.try_clone().map_err(|e| e.to_string())?);
+    let mut lecture = BufReader::new(LectureBornee {
+        socket: sock.try_clone().map_err(|e| e.to_string())?,
+        fin: Instant::now() + DELAI_DEMANDE,
+    });
     let mut ecriture = sock;
     let entete = lire_ligne(&mut lecture, ENTETE_MAX)?;
     if entete.as_deref() != Some(code_manuel::ENTETE) {
         return Err("demande inconnue".into());
     }
-    ecriture
-        .set_read_timeout(Some(DELAI_CODE))
-        .map_err(|e| e.to_string())?;
+    lecture.get_mut().fin = Instant::now() + 2 * DELAI_CODE;
     let Some(code) = p.hote.code_manuel() else {
         // Message de l'appli lu avant de répondre : fermer sur des octets non lus couperait la
         // connexion (RST) avant que l'appli lise la réponse
@@ -428,7 +470,13 @@ fn delai_io(e: &io::Error) -> bool {
 impl Canal {
     /// Envoie ce que rustls a préparé
     fn vider(&mut self) -> io::Result<()> {
+        let fin = Instant::now() + DELAI_ECRITURE;
         while self.conn.wants_write() {
+            let reste = fin.saturating_duration_since(Instant::now());
+            if reste.is_zero() {
+                return Err(io::ErrorKind::TimedOut.into());
+            }
+            self.sock.set_write_timeout(Some(reste))?;
             self.conn.write_tls(&mut self.sock)?;
         }
         Ok(())
@@ -572,31 +620,61 @@ fn servir_tls(p: &Arc<Partage>, sock: TcpStream, debut: Instant) {
     }
 }
 
+fn lire_corps(lecteur: &mut impl Read, taille: usize) -> Result<Vec<u8>, String> {
+    if taille > TEXTE_MAX {
+        return Err("taille refusée".into());
+    }
+    let mut octets = vec![0; taille];
+    lecteur.read_exact(&mut octets).map_err(|e| erreur_io(&e))?;
+    Ok(octets)
+}
+
+fn decoder_entete(entete: &str) -> Result<(&str, Option<usize>), String> {
+    match entete.split_once(' ') {
+        None if matches!(entete, "MBCOPY1" | "MBSEQ1" | "ACCIO1") => Ok((entete, None)),
+        Some((nom @ ("MBCLIP1" | "MBDIAG1"), taille))
+            if !taille.is_empty() && taille.bytes().all(|b| b.is_ascii_digit()) =>
+        {
+            taille
+                .parse::<usize>()
+                .ok()
+                .filter(|n| *n <= TEXTE_MAX)
+                .map(|n| (nom, Some(n)))
+                .ok_or_else(|| "taille refusée".into())
+        }
+        _ => Err("demande inconnue ou mal formée".into()),
+    }
+}
+
 fn demande(
     p: &Arc<Partage>,
     lecteur: &mut BufReader<Canal>,
     appareil: &str,
     certificat: &[u8],
 ) -> Result<(), String> {
+    let session = p.evenements.session.load(Ordering::Acquire);
     let entete = lire_ligne(lecteur, ENTETE_MAX)?.ok_or("connexion fermée")?;
-    let (nom, taille) = match entete.split_once(' ') {
-        Some((n, t)) => (
-            n,
-            Some(
-                t.parse::<usize>()
-                    .ok()
-                    .filter(|t| *t <= TEXTE_MAX)
-                    .ok_or("taille refusée")?,
-            ),
-        ),
-        None => (entete.as_str(), None),
-    };
+    let (nom, taille) = decoder_entete(&entete)?;
     let hote = &p.hote;
+    let console = if matches!(nom, "MBCLIP1" | "MBCOPY1" | "MBSEQ1") {
+        p.evenements.verifier_presse_papiers(session)?;
+        Some(hote.session_presse_papiers()?)
+    } else {
+        None
+    };
+    let verifier_session = || {
+        p.evenements.verifier_presse_papiers(session)?;
+        if Some(hote.session_presse_papiers()?) != console {
+            return Err("Session de console modifiée.".to_owned());
+        }
+        Ok(())
+    };
     match (nom, taille) {
         ("MBCLIP1", Some(n)) => {
-            let mut octets = vec![0u8; n];
-            lecteur.read_exact(&mut octets).map_err(|e| erreur_io(&e))?;
-            let texte = vers_crlf(&String::from_utf8_lossy(&octets));
+            let octets = lire_corps(lecteur, n)?;
+            verifier_session()?;
+            let texte =
+                vers_crlf(std::str::from_utf8(&octets).map_err(|_| "texte UTF-8 invalide")?);
             hote.presse_papiers().ecrire(&texte)?;
             envoyer(lecteur, b"OK\n")?;
             hote.journal(&format!(
@@ -605,12 +683,14 @@ fn demande(
             ));
         }
         ("MBCOPY1", None) => {
+            verifier_session()?;
             let texte = hote.presse_papiers().lire()?.replace("\r\n", "\n");
             if texte.len() > TEXTE_MAX {
                 return Err("presse-papiers trop long".into());
             }
             let mut reponse = format!("MBTEXT {}\n", texte.len()).into_bytes();
             reponse.extend_from_slice(texte.as_bytes());
+            verifier_session()?;
             envoyer(lecteur, &reponse)?;
             hote.journal(&format!(
                 "Collage : presse-papiers envoyé à {appareil}, {} caractères",
@@ -618,6 +698,7 @@ fn demande(
             ));
         }
         ("MBSEQ1", None) => {
+            verifier_session()?;
             let n = hote.presse_papiers().sequence()?;
             envoyer(lecteur, format!("MBSEQ {n}\n").as_bytes())?;
         }
@@ -629,8 +710,7 @@ fn demande(
             {
                 return Err("Diagnostic indisponible dans ce mode.".into());
             }
-            let mut octets = vec![0u8; n];
-            lecteur.read_exact(&mut octets).map_err(|e| erreur_io(&e))?;
+            let octets = lire_corps(lecteur, n)?;
             envoyer(lecteur, b"OK\n")?;
             hote.rapport(appareil, &octets);
             hote.journal(&format!(
@@ -1297,6 +1377,11 @@ impl Hote for HoteService {
         &self.presse_papiers
     }
 
+    fn session_presse_papiers(&self) -> Result<u32, String> {
+        crate::autonome::console_deverrouillee()?
+            .ok_or_else(|| "Session verrouillée ou modifiée pendant le collage.".into())
+    }
+
     fn pc(&self) -> Value {
         self.coeur.vue_pc()
     }
@@ -1536,6 +1621,151 @@ mod tests {
         fn journal(&self) -> String {
             self.hote.journal.lock().expect("verrou").join("\n")
         }
+    }
+
+    #[test]
+    fn collage_interrompu_par_verrouillage() {
+        let b = Banc::nouveau();
+        let mut f = b.client(&b.iphone).expect("connexion");
+        client::envoyer(&mut f, b"MBCLIP1 2\na").expect("début du message");
+        let mut autre = b.client(&b.iphone).expect("seconde connexion");
+        client::envoyer(&mut autre, b"MBSEQ1\n").expect("envoi");
+        assert_eq!(client::ligne(&mut autre).expect("réponse"), "MBSEQ 0");
+        b.evenements.signaler("verrouillage");
+        client::envoyer(&mut f, b"b").expect("fin du message");
+        assert!(client::ligne(&mut f).is_err());
+        assert!(
+            b.hote
+                .presse
+                .texte
+                .lock()
+                .expect("presse-papiers")
+                .is_empty()
+        );
+    }
+
+    proptest::proptest! {
+        #[test]
+        fn entetes_et_corps_bornes(donnees in proptest::collection::vec(proptest::prelude::any::<u8>(), 0..192),
+            taille in 0usize..160, version in 2u8..=255, supplement in 1usize..1000) {
+            use proptest::prelude::*;
+            let lire = |octets: &[u8]| lire_ligne(&mut &octets[..], ENTETE_MAX)
+                .and_then(|ligne| decoder_entete(&ligne.ok_or("fin")?).map(|(n,t)| (n.to_owned(),t)));
+            if let Ok((nom, n)) = lire(&donnees) {
+                prop_assert!(["ACCIO1","MBCLIP1","MBCOPY1","MBSEQ1","MBDIAG1"].contains(&nom.as_str()));
+                prop_assert!(n.is_none_or(|t| t <= TEXTE_MAX));
+            }
+            for (prefixe, corps) in [("ACCIO",false), ("MBCLIP",true), ("MBCOPY",false), ("MBSEQ",false), ("MBDIAG",true)] {
+                let nom = format!("{prefixe}1");
+                let argument = if corps { format!(" {taille}") } else { String::new() };
+                let valide = format!("{nom}{argument}\n");
+                prop_assert_eq!(lire(valide.as_bytes()), Ok((nom.clone(),corps.then_some(taille))));
+                prop_assert!(lire(valide.trim_end().as_bytes()).is_err());
+                let autre = format!("{prefixe}{version}{argument}\n");
+                prop_assert!(lire(autre.as_bytes()).is_err());
+                let enorme = format!("{nom} {}\n", TEXTE_MAX + supplement);
+                prop_assert!(lire(enorme.as_bytes()).is_err());
+                if corps {
+                    let lu=lire_corps(&mut donnees.as_slice(), taille);
+                    prop_assert_eq!(lu.is_ok(), donnees.len() >= taille);
+                    if let Ok(v)=lu { prop_assert_eq!(v.as_slice(), &donnees[..taille]); }
+                }
+            }
+        }
+
+        #[test]
+        fn accio1_objets_et_lignes(donnees in proptest::collection::vec(proptest::prelude::any::<u8>(), 0..256), id in proptest::prelude::any::<u32>(), surplus in 1usize..64) {
+            use proptest::prelude::*;
+            let accord = Offre::socle().negocier(&Offre::socle()).expect("accord");
+            let b = Banc::nouveau();
+            if let Ok(texte) = std::str::from_utf8(&donnees) {
+                let reponse = traiter(&b.serveur.partage,"essai",texte,&accord);
+                prop_assert!(reponse.is_object());
+            }
+            let ping=json!({"type":"ping","id":id}).to_string();
+            prop_assert_eq!(traiter(&b.serveur.partage,"essai",&ping,&accord)["id"].clone(), json!(id));
+            prop_assert_eq!(traiter(&b.serveur.partage,"essai",&ping[..ping.len()-1],&accord)["erreur"].clone(), json!("illisible"));
+            let version=json!({"type":"bonjour","protocole":2,"protocole_min":2});
+            prop_assert!(messages::bonjour(&Offre::socle(), &version,"test","test").is_err());
+            let mut long=vec![b'a';MESSAGE_MAX+surplus]; long.push(b'\n');
+            prop_assert!(lire_ligne(&mut long.as_slice(),MESSAGE_MAX).is_err());
+        }
+    }
+
+    #[test]
+    fn coupure_en_cours_de_message_conserve_le_presse_papiers() {
+        let b = Banc::nouveau();
+        let mut f = b.client(&b.iphone).expect("connexion");
+        client::envoyer(&mut f, b"MBCLIP1 20\nincomplet").expect("début du message");
+        drop(f);
+        let mut suivant = b.client(&b.iphone).expect("nouvelle connexion");
+        assert_eq!(client::copier(&mut suivant).expect("lecture"), "");
+        let mut invalide = b.client(&b.iphone).expect("connexion");
+        client::envoyer(&mut invalide, b"MBCLIP1 1\n\xff").expect("envoi");
+        assert!(client::ligne(&mut invalide).is_err());
+        assert!(
+            b.hote
+                .presse
+                .texte
+                .lock()
+                .expect("presse-papiers")
+                .is_empty()
+        );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    #[ignore = "Mesure isolée des ressources Windows sur mille connexions"]
+    fn endurance_collage() {
+        let b = Banc::nouveau();
+        let port = b.serveur.adresse().port();
+        let relier = || {
+            let mut f = b.client(&b.iphone).expect("connexion TLS mutuelle");
+            client::envoyer(&mut f, b"MBSEQ1\n").expect("envoi");
+            assert_eq!(client::ligne(&mut f).expect("réponse"), "MBSEQ 0");
+            assert!(ferme(&mut f));
+        };
+        for _ in 0..32 {
+            relier();
+        }
+        let avant = crate::endurance::mesurer("Collage avant", port);
+        for n in 1..=1000 {
+            relier();
+            if n == 500 {
+                crate::endurance::mesurer("Collage 500", port);
+            }
+        }
+        let apres = crate::endurance::mesurer("Collage 1000", port);
+        assert_eq!(b.serveur.partage.connexions.load(Ordering::Acquire), 0);
+        b.serveur.arreter();
+        assert!(TcpStream::connect_timeout(&b.serveur.adresse(), Duration::from_secs(1)).is_err());
+        crate::endurance::verifier(&avant, &apres);
+    }
+
+    #[test]
+    fn capacite_du_collage_et_place_liberee() {
+        let b = Banc::nouveau();
+        let mut clients = Vec::new();
+        for _ in 0..CONNEXIONS_MAX {
+            clients.push(TcpStream::connect(b.serveur.adresse()).expect("connexion"));
+        }
+        let fin = Instant::now() + Duration::from_secs(3);
+        while b.serveur.partage.connexions.load(Ordering::Acquire) != CONNEXIONS_MAX
+            && Instant::now() < fin
+        {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert_eq!(
+            b.serveur.partage.connexions.load(Ordering::Acquire),
+            CONNEXIONS_MAX
+        );
+        assert!(b.refuse(&b.iphone));
+        drop(clients);
+        let fin = Instant::now() + Duration::from_secs(3);
+        while b.serveur.partage.connexions.load(Ordering::Acquire) != 0 && Instant::now() < fin {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert!(!b.refuse(&b.iphone));
     }
 
     #[test]

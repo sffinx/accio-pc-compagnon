@@ -66,6 +66,8 @@ pub const NOM: &str = r"\\.\pipe\AccioPC.Interface";
 pub const TAILLE_MAX: usize = accio_pc_protocole::MESSAGE_MAX;
 /// Messages en attente d'envoi : au-delà, le client ne lit plus et il est déconnecté
 const FILE_MAX: usize = 256;
+const CLIENTS_MAX: usize = 16;
+const PREMIERE_DEMANDE_MS: u32 = 10_000;
 /// Demandes en cours pour un même client
 const DEMANDES_MAX: usize = 8;
 /// Une écriture qui ne se termine pas en ce délai : client bloqué, déconnecté
@@ -314,8 +316,6 @@ impl Serveur {
             return Fin::Recreer;
         };
         loop {
-            self.clients
-                .retain(|(sortie, fil)| !(sortie.est_ferme() && fil.is_finished()));
             let mut ov = Box::new(OVERLAPPED {
                 hEvent: connecte.0,
                 ..Default::default()
@@ -378,6 +378,11 @@ impl Serveur {
 
     /// Vérifie la session du client, puis lance son fil
     fn admettre(&mut self, tube: Possede) {
+        // Une connexion terminée pendant l’attente de ConnectNamedPipe libère sa place.
+        self.clients.retain(|(_, fil)| !fil.is_finished());
+        if self.clients.len() >= CLIENTS_MAX {
+            return;
+        }
         let mut session_client = u32::MAX;
         // SAFETY: instance connectée ; sortie dans une variable locale.
         let lue = unsafe { GetNamedPipeClientSessionId(tube.0, &mut session_client) };
@@ -677,6 +682,8 @@ fn echanger(
     bonjour["capacites"] = json!(offre.capacites);
     bonjour["negociation"] = json!(true);
     sortie.envoyer(&bonjour);
+    let debut = std::time::Instant::now();
+    let mut premiere_demande = true;
     let mut lecture_en_cours = false;
     let resultat = loop {
         if !lecture_en_cours {
@@ -697,15 +704,24 @@ fn echanger(
             lecture_en_cours = true;
         }
         let objets = [lu.0, sortie.signal.0, arret.0];
+        let delai = if premiere_demande {
+            PREMIERE_DEMANDE_MS
+                .saturating_sub(u32::try_from(debut.elapsed().as_millis()).unwrap_or(u32::MAX))
+        } else {
+            INFINITE
+        };
         // SAFETY: trois handles valides.
-        let signal = unsafe { WaitForMultipleObjects(&objets, false, INFINITE) };
+        let signal = unsafe { WaitForMultipleObjects(&objets, false, delai) };
         match signal.0.wrapping_sub(WAIT_OBJECT_0.0) {
             0 => {
                 lecture_en_cours = false;
                 let mut n = 0u32;
                 // SAFETY: opération terminée (événement signalé).
                 match unsafe { GetOverlappedResult(tube.0, &*ov_lecture, &mut n, false) } {
-                    Ok(()) => recevoir(&tampon[..n as usize], sortie, g),
+                    Ok(()) => {
+                        premiere_demande = false;
+                        recevoir(&tampon[..n as usize], sortie, g);
+                    }
                     Err(e) if code(&e, ERROR_MORE_DATA) => {
                         break Err("message de plus de 64 Kio : déconnecté".into());
                     }
@@ -1052,7 +1068,7 @@ mod tests {
         }
     }
 
-    fn serveur(nom: &str) -> (Arc<Echo>, Possede, JoinHandle<()>) {
+    fn serveur(nom: &str) -> (Arc<Echo>, Possede, Possede, JoinHandle<()>) {
         let g = Arc::new(Echo {
             lignes: Mutex::new(Vec::new()),
             partis: AtomicUsize::new(0),
@@ -1069,9 +1085,7 @@ mod tests {
             Objet(arret.0),
             Objet(session.0),
         );
-        // L'événement de session n'est jamais signalé : il peut être fermé après l'arrêt
-        std::mem::forget(session);
-        (g, arret, fil)
+        (g, arret, session, fil)
     }
 
     fn nom_essai(etiquette: &str) -> String {
@@ -1093,9 +1107,76 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "Mesure isolée des ressources Windows sur mille connexions"]
+    fn endurance_tube() {
+        let nom = nom_essai("endurance");
+        let (g, arret, _session, fil) = serveur(&nom);
+        let relier = || {
+            let client =
+                Client::connecter_a(&nom, Duration::from_secs(5), false).expect("connexion");
+            attendre(&client, "evenement", &json!("bonjour"));
+            client
+                .envoyer(&json!({"id":1,"demande":"etat"}))
+                .expect("demande");
+            attendre(&client, "id", &json!(1));
+        };
+        for _ in 0..32 {
+            relier();
+        }
+        let avant = crate::endurance::mesurer("Tube avant", 0);
+        for n in 1..=1000 {
+            relier();
+            g.lignes.lock().expect("journal de test").clear();
+            if n == 500 {
+                crate::endurance::mesurer("Tube 500", 0);
+            }
+        }
+        let fin = Instant::now() + Duration::from_secs(5);
+        while g.partis.load(Ordering::Acquire) < 1032 && Instant::now() < fin {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert_eq!(g.partis.load(Ordering::Acquire), 1032);
+        let apres = crate::endurance::mesurer("Tube 1000", 0);
+        // SÛRETÉ : le garde arret reste vivant jusqu’à la fin du serveur.
+        unsafe { SetEvent(arret.0) }.expect("arrêt");
+        fil.join().expect("fin du serveur");
+        crate::endurance::verifier(&avant, &apres);
+    }
+
+    #[test]
+    fn capacite_du_tube_et_place_liberee() {
+        let nom = nom_essai("plafond");
+        let (g, arret, _session, fil) = serveur(&nom);
+        let mut clients = Vec::new();
+        for _ in 0..CLIENTS_MAX {
+            let client =
+                Client::connecter_a(&nom, Duration::from_secs(3), false).expect("connexion");
+            attendre(&client, "evenement", &json!("bonjour"));
+            clients.push(client);
+        }
+        let refuse = Client::connecter_a(&nom, Duration::from_secs(3), false);
+        if let Ok(client) = refuse {
+            assert!(client.recevoir(Duration::from_secs(2)).is_err());
+        }
+        clients.pop();
+        let fin = Instant::now() + Duration::from_secs(3);
+        while g.partis.load(Ordering::Acquire) == 0 && Instant::now() < fin {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let client =
+            Client::connecter_a(&nom, Duration::from_secs(3), false).expect("place libérée");
+        attendre(&client, "evenement", &json!("bonjour"));
+        drop(clients);
+        drop(client);
+        // SÛRETÉ : événement du serveur, joint avant la libération de son garde.
+        unsafe { SetEvent(arret.0) }.expect("arrêt");
+        fil.join().expect("fin du serveur");
+    }
+
+    #[test]
     fn versions_et_capacites_sur_le_tube() {
         let nom = nom_essai("versions");
-        let (_g, arret, fil) = serveur(&nom);
+        let (_g, arret, _session, fil) = serveur(&nom);
         let client = Client::connecter_a(&nom, Duration::from_secs(5), false).expect("client");
         let bonjour = attendre(&client, "evenement", &json!("bonjour"));
         client
@@ -1128,7 +1209,7 @@ mod tests {
     #[test]
     fn plusieurs_clients_reponses_et_evenements() {
         let nom = nom_essai("clients");
-        let (g, arret, fil) = serveur(&nom);
+        let (g, arret, _session, fil) = serveur(&nom);
         let a = Client::connecter_a(&nom, Duration::from_secs(5), false).expect("client a");
         let b = Client::connecter_a(&nom, Duration::from_secs(5), false).expect("client b");
         for c in [&a, &b] {
@@ -1208,7 +1289,7 @@ mod tests {
             return;
         }
         let nom = nom_essai("session");
-        let (_g, arret, fil) = serveur(&nom);
+        let (_g, arret, _session, fil) = serveur(&nom);
         let e = Client::connecter_a(&nom, Duration::from_secs(5), true)
             .err()
             .expect("serveur d'une session ordinaire accepté");

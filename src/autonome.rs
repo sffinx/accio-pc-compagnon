@@ -69,8 +69,14 @@ impl Drop for Exclusivite {
 
 fn session_ouverte() -> Result<bool, String> {
     let id = canal::session_du_processus();
-    if id == 0 || id != unsafe { WTSGetActiveConsoleSessionId() } {
-        return Ok(false);
+    Ok(console_deverrouillee()? == Some(id))
+}
+
+pub(crate) fn console_deverrouillee() -> Result<Option<u32>, String> {
+    // SÛRETÉ : Windows retourne directement le numéro de console.
+    let id = unsafe { WTSGetActiveConsoleSessionId() };
+    if id == 0 || id == u32::MAX {
+        return Ok(None);
     }
     let mut buffer = PWSTR::null();
     let mut taille = 0;
@@ -83,8 +89,9 @@ fn session_ouverte() -> Result<bool, String> {
             Err("Format d’état de session inconnu.")
         } else {
             let session = unsafe { info.Data.WTSInfoExLevel1 };
-            Ok(session.SessionState == WTSActive
+            Ok((session.SessionState == WTSActive
                 && session.SessionFlags == WTS_SESSIONSTATE_UNLOCK as i32)
+                .then_some(id))
         }
     } else {
         Err("État de session incomplet.")

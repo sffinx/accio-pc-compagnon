@@ -124,17 +124,22 @@ impl CodeManuel {
             return Ok(Issue::Interrompu);
         };
         // L'essai compte dès que le PC entre dans l'échange
-        {
-            let mut c = self.compte.lock().map_err(|_| "verrou du code")?;
-            if c.fini {
-                drop(c);
-                ecrire_json(ecriture, &json!({"erreur": "aucun_code"}))?;
+        // Un seul échange peut consommer ce code. Un second client reçoit un refus immédiat.
+        let mut c = match self.compte.try_lock() {
+            Ok(c) => c,
+            Err(std::sync::TryLockError::WouldBlock) => {
+                ecrire_json(ecriture, &json!({"erreur": "code_occupe"}))?;
                 return Ok(Issue::Indisponible);
             }
-            c.essais += 1;
+            Err(_) => return Err("verrou du code".into()),
+        };
+        if c.fini {
+            drop(c);
+            ecrire_json(ecriture, &json!({"erreur": "aucun_code"}))?;
+            return Ok(Issue::Indisponible);
         }
+        c.essais += 1;
         let issue = self.echanger(&theirs, lecture, ecriture);
-        let mut c = self.compte.lock().map_err(|_| "verrou du code")?;
         match issue {
             Ok(true) => {
                 c.fini = true;

@@ -12,6 +12,8 @@ La conception complète (architecture, association par QR code, synchronisation,
 
 ## État
 
+- Robustesse des canaux : les limites figurent dans `docs/canal.md` et `docs/collage.md`. Les propriétés des décodeurs tournent avec les tests ordinaires. Pour isoler les compteurs du processus Windows, lancer `cargo test --locked --lib endurance_ -- --ignored --nocapture --test-threads=1`. Le serveur de test écoute uniquement sur la boucle locale.
+
 - Mode autonome Windows : `src/autonome.rs` suit le service, le compte et la session. Les paramètres propres au moteur de streaming restent dans `config_moteur`. Voir `docs/installation.md` et `docs/canal.md`.
 
 - Bibliothèque `src/lib.rs` : modules existants réutilisés par la CLI ; `installation` gère les
