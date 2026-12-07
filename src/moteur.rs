@@ -188,7 +188,7 @@ impl Moteur {
         }
         let (statut, contenu) = decouper_reponse(&brut)?;
         match statut {
-            204 if contenu.is_empty() => Ok(Value::Null),
+            202 | 204 if contenu.is_empty() => Ok(Value::Null),
             200..=299 => serde_json::from_slice(&contenu)
                 .map_err(|e| format!("réponse du moteur illisible : {e}")),
             401 => Err("identifiants refusés par le moteur".into()),

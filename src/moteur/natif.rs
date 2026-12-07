@@ -25,6 +25,15 @@ pub struct Appareil {
     pub expires_unix: Option<i64>,
 }
 
+/// État administratif local ; aucun identifiant de session fourni par le téléphone.
+#[derive(Deserialize)]
+pub struct Session {
+    pub id: u64,
+    pub phase: String,
+    pub client_name: Option<String>,
+    pub mode: String,
+}
+
 impl Natif {
     /// Le port est celui de l’administration, sans décalage implicite.
     pub fn ouvrir(
@@ -46,6 +55,35 @@ impl Natif {
 
     pub fn empreinte(&self) -> &[u8; 32] {
         self.controle.empreinte()
+    }
+
+    pub fn sessions(&self) -> Result<Vec<Session>, String> {
+        #[derive(Deserialize)]
+        struct Etat {
+            sessions: Vec<Session>,
+        }
+        serde_json::from_value::<Etat>(self.controle.requete("GET", "/api/v1/status", None)?)
+            .map(|etat| etat.sessions)
+            .map_err(|e| format!("sessions du moteur invalides : {e}"))
+    }
+
+    /// N’arrête que la session désignée par l’état du moteur local.
+    pub fn arreter_session(&self, id: u64) -> Result<(), String> {
+        if id == 0 {
+            return Err("session du moteur invalide".into());
+        }
+        self.controle
+            .requete("DELETE", &format!("/api/v1/session/{id}"), None)
+            .map(|_| ())
+    }
+
+    pub fn demander_image_complete(&self, id: u64) -> Result<(), String> {
+        if id == 0 {
+            return Err("session du moteur invalide".into());
+        }
+        self.controle
+            .requete("POST", &format!("/api/v1/session/{id}/idr"), None)
+            .map(|_| ())
     }
 
     pub fn appairage(&self) -> Result<Appairage, String> {

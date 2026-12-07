@@ -304,6 +304,75 @@ fn controle_natif_epingle_et_appairage_cible() {
 }
 
 #[test]
+fn commandes_limitees_a_la_session_lue_sur_le_moteur() {
+    let (cert, port, fil) = serveur(
+        vec![
+            Echange {
+                route: "GET /api/v1/status".into(),
+                corps: None,
+                statut: 200,
+                reponse: json!({"sessions":[{"id":42,"phase":"streaming",
+                    "client_name":"Téléphone","mode":"1920x1080@60"}]})
+                .to_string(),
+            },
+            Echange {
+                route: "POST /api/v1/session/42/idr".into(),
+                corps: None,
+                statut: 202,
+                reponse: String::new(),
+            },
+            Echange {
+                route: "DELETE /api/v1/session/42".into(),
+                corps: None,
+                statut: 204,
+                reponse: String::new(),
+            },
+            Echange {
+                route: "DELETE /api/v1/session/42".into(),
+                corps: None,
+                statut: 404,
+                reponse: "{}".into(),
+            },
+            Echange {
+                route: "GET /api/v1/status".into(),
+                corps: None,
+                statut: 200,
+                reponse: String::new(),
+            },
+        ],
+        false,
+    );
+    let client = Natif::ouvrir(cert, port, JETON).expect("client");
+    assert!(client.arreter_session(0).is_err());
+    assert!(client.demander_image_complete(0).is_err());
+    let sessions = client.sessions().expect("sessions");
+    assert_eq!(sessions.len(), 1);
+    let session = &sessions[0];
+    assert_eq!(session.id, 42);
+    assert_eq!(session.phase, "streaming");
+    assert_eq!(session.client_name.as_deref(), Some("Téléphone"));
+    assert_eq!(session.mode, "1920x1080@60");
+    client
+        .demander_image_complete(session.id)
+        .expect("image complète");
+    client.arreter_session(session.id).expect("arrêt ciblé");
+    assert!(
+        client
+            .arreter_session(session.id)
+            .unwrap_err()
+            .contains("404")
+    );
+    assert!(
+        client
+            .sessions()
+            .err()
+            .expect("JSON absent refusé")
+            .contains("illisible")
+    );
+    fil.join().expect("serveur");
+}
+
+#[test]
 fn certificat_different_refuse_avant_envoi_du_jeton() {
     let (cert, port, fil) = serveur(
         vec![Echange {
