@@ -14,11 +14,23 @@ const ETAT: &str =
 #[test]
 #[ignore = "moteur natif isolé dans la VM de laboratoire, dossier explicite requis"]
 fn controle_du_moteur_reel_en_vm() {
-    use rustls::pki_types::pem::PemObject;
     assert_eq!(
         std::env::var("COMPUTERNAME").as_deref(),
         Ok("ACCIO-ALPHA-T2")
     );
+    controle_du_moteur_reel();
+}
+
+#[test]
+#[ignore = "moteur intégré isolé et écran existant, activation explicite requise"]
+fn flux_du_moteur_reel_sur_hote() {
+    assert_eq!(std::env::var("ACCIO_NATIVE_HOST_TEST").as_deref(), Ok("1"));
+    assert!(std::env::var_os("ACCIO_NATIVE_STREAM_TEST_EXE").is_some());
+    controle_du_moteur_reel();
+}
+
+fn controle_du_moteur_reel() {
+    use rustls::pki_types::pem::PemObject;
     let dossier = std::path::PathBuf::from(
         std::env::var_os("ACCIO_NATIVE_CONTROL_TEST_CONFIG").expect("configuration explicite"),
     );
@@ -53,6 +65,83 @@ fn controle_du_moteur_reel_en_vm() {
             .err()
             .expect("accès refusé")
             .contains("identifiants refusés")
+    );
+    if let Some(executable) = std::env::var_os("ACCIO_NATIVE_STREAM_TEST_EXE") {
+        verifier_flux_reel(&client, executable);
+    }
+}
+
+/// Le client C reçoit ses secrets par stdin ; sa durée et sa révocation sont bornées.
+fn verifier_flux_reel(client: &Natif, executable: std::ffi::OsString) {
+    use std::process::{Command, Stdio};
+    let identite = rcgen::generate_simple_self_signed(vec!["accio-test".into()])
+        .expect("identité de laboratoire");
+    let empreinte: [u8; 32] =
+        ring::digest::digest(&ring::digest::SHA256, identite.cert.der().as_ref())
+            .as_ref()
+            .try_into()
+            .expect("SHA256");
+    let association = client
+        .ouvrir_appairage(&empreinte)
+        .expect("association du client C");
+    let certificat = identite.cert.pem();
+    let cle = identite.signing_key.serialize_pem();
+    let mut enfant = Command::new(executable)
+        .stdin(Stdio::piped())
+        .spawn()
+        .expect("client natif de laboratoire");
+    let resultat = (|| -> Result<(), String> {
+        let mut entree = enfant.stdin.take().ok_or("entrée du client absente")?;
+        writeln!(
+            entree,
+            "{} 53202 {} {} {}",
+            hex(client.empreinte()),
+            association.pin.as_deref().ok_or("code absent")?,
+            certificat.len(),
+            cle.len()
+        )
+        .map_err(|e| e.to_string())?;
+        entree
+            .write_all(certificat.as_bytes())
+            .map_err(|e| e.to_string())?;
+        entree
+            .write_all(cle.as_bytes())
+            .map_err(|e| e.to_string())?;
+        drop(entree);
+        let limite = Instant::now() + Duration::from_secs(40);
+        loop {
+            if let Some(statut) = enfant.try_wait().map_err(|e| e.to_string())? {
+                if !statut.success() {
+                    return Err(format!("client natif : {statut}"));
+                }
+                break;
+            }
+            if Instant::now() >= limite {
+                return Err("délai du client natif dépassé".into());
+            }
+            thread::sleep(Duration::from_millis(50));
+        }
+        let appareils = client.appareils()?;
+        if !appareils
+            .iter()
+            .any(|a| a.fingerprint.eq_ignore_ascii_case(&hex(&empreinte)))
+        {
+            return Err("client associé absent du moteur".into());
+        }
+        Ok(())
+    })();
+    let _ = enfant.kill();
+    let _ = enfant.wait();
+    let fermeture = client.fermer_appairage();
+    let retrait = client.retirer(&empreinte);
+    resultat.expect("flux natif complet");
+    fermeture.expect("fermeture de l’association");
+    retrait.expect("révocation du client C");
+    assert!(
+        client
+            .appareils()
+            .expect("liste après révocation")
+            .is_empty()
     );
 }
 

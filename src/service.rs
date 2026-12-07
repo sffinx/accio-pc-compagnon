@@ -1336,6 +1336,57 @@ pub fn retirer(nom: &str) -> Result<(), String> {
 #[cfg(test)]
 mod tests_installation {
     #[test]
+    #[ignore = "banc natif explicite sous SYSTEM, dans la session de console"]
+    fn flux_natif_console() {
+        use super::*;
+        use windows::Win32::System::RemoteDesktop::ProcessIdToSessionId;
+        use windows::Win32::System::Threading::GetCurrentProcessId;
+        assert_eq!(std::env::var("ACCIO_NATIVE_HOST_TEST").as_deref(), Ok("1"));
+        let mut session = 0;
+        // SAFETY: identifiant du processus courant, sortie locale valide.
+        unsafe { ProcessIdToSessionId(GetCurrentProcessId(), &mut session) }.expect("session");
+        // SAFETY: lecture sans argument.
+        let console = unsafe { WTSGetActiveConsoleSessionId() };
+        assert!(console != 0 && console != u32::MAX);
+        if session == 0 {
+            let jeton = jeton_pour_session(console).expect("jeton de la console");
+            let resultat = lancer_aide(
+                jeton,
+                "service::tests_installation::flux_natif_console --exact --ignored --nocapture --test-threads=1",
+                75_000,
+            );
+            // SAFETY: handle possédé, fermé après la fin du processus d'aide.
+            let _ = unsafe { CloseHandle(jeton) };
+            resultat.expect("banc natif dans la console");
+        } else {
+            assert_eq!(session, console);
+            let script = std::env::var_os("ACCIO_NATIVE_HOST_SCRIPT").expect("script explicite");
+            let rapport = std::env::var_os("ACCIO_NATIVE_HOST_REPORT").expect("rapport explicite");
+            let ecran = std::env::var_os("ACCIO_NATIVE_HOST_SCREEN").expect("écran explicite");
+            let sortie = crate::processus::executer(
+                Path::new(r"C:\Program Files\PowerShell\7\pwsh.exe"),
+                &[
+                    OsStr::new("-NoProfile"),
+                    OsStr::new("-File"),
+                    &script,
+                    OsStr::new("-Rapport"),
+                    &rapport,
+                    OsStr::new("-Ecran"),
+                    &ecran,
+                ],
+                Duration::from_secs(65),
+            )
+            .expect("script de flux");
+            assert_eq!(
+                sortie.code,
+                0,
+                "{}",
+                String::from_utf8_lossy(&sortie.stderr)
+            );
+        }
+    }
+
+    #[test]
     fn relances_bornees_apres_des_crashs() {
         let suite: Vec<_> = (0..6).map(super::delai_apres_echecs).collect();
         assert_eq!(
