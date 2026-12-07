@@ -6,7 +6,7 @@ La CLI installe les composants Windows. Un paquet qui déclare une source HTTPS 
 
 ## Alpha privée sous Windows 11 x64
 
-Le compagnon et l’installateur sont propriétaires. L’alpha les distribue sans signature Authenticode, avec un budget de signature de 0 € pour les exécutables. Une installation réussie après acceptation manuelle des avertissements Windows satisfait ce critère de T2.
+Le compagnon et l’installateur sont propriétaires. Le budget de signature des exécutables est de 0 €. L’assembleur autosigne l’EXE pour identifier cette livraison dans la politique de la VM administrée. Sur un poste vierge, l’UAC peut afficher « Éditeur inconnu ». Le pilote possède son propre certificat.
 
 Si SmartScreen le propose, le testeur peut accepter « Exécuter quand même ». Si Smart App Control bloque l’application, le testeur peut choisir de le désactiver manuellement. Cette décision réduit la protection de l’ensemble du PC pendant la désactivation. Les versions de Windows 11 disposant des mises à jour correspondantes permettent de le réactiver sans réinstallation. [Paramètres SmartScreen](https://learn.microsoft.com/en-us/windows/security/operating-system-security/virus-and-threat-protection/microsoft-defender-smartscreen/available-settings) · [FAQ Smart App Control](https://support.microsoft.com/fr-fr/windows/security/threat-malware-protection/smart-app-control-frequently-asked-questions)
 
@@ -168,12 +168,11 @@ signature et les révocations sans fenêtre, puis SHA-256 du certificat signatai
 à la liste configurée. Aucun certificat ni éditeur n'est ajouté aux magasins de Windows.
 La commande auxiliaire est `verifier-signature <fichier> <empreinte SHA-256 du certificat>…`.
 
-Essai élevé : `outils/essai-installation-composants.ps1 -Executable <accio-pc.exe> -Moteur <engine>
+Depuis une console élevée de la session interactive de la VM, lancer `outils/essai-installation-composants.ps1 -Executable <accio-pc.exe> -Moteur <engine>
 -Rapport <rapport.txt>`. Il refuse un service ou pilote Accio déjà présent, n'installe aucun pilote
 et ne connecte aucun compte. Il vérifie service, moteur prêt, règles, données, relance idempotente,
 retrait puis annulation d'une panne synthétique. Le script contrôle indépendamment les traces.
-Les dossiers retirés figurent dans son rapport. La validation des pilotes, du profil graphique,
-du paquet complet et de la mise à jour automatique reste à terminer.
+Les dossiers retirés figurent dans son rapport. Le journal de mission T2 documente séparément le parcours de l’EXE 0.1.10 en VM, le profil NVIDIA sur RTX 3070 et la reprise d’une mise à jour de laboratoire.
 
 L’adaptateur SCM réserve la diffusion avant de changer de version. Il vérifie la configuration
 du service et les règles existantes, change les chemins des programmes autorisés, puis essaie le
