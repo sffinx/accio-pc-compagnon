@@ -248,6 +248,15 @@ Il n’ouvre aucun flux et n’installe aucun périphérique. Le parcours du ser
 installé doit encore appeler cette migration avant sa bascule ; ce test ne valide
 pas à lui seul une connexion iPhone ni une mise à jour complète.
 
+La cible de capture est relue après la préparation de chaque session par
+`session-ecran cible <mode-appliqué>` : JSON `{"moniteur":"…"}` provenant de la
+disposition CCD active. Aucun numéro `DISPLAYn` n’est conservé entre sessions.
+« Tel quel » sélectionne le principal ; « Éteint » et « Côte à côte » exigent
+l’adaptateur AccioVDD actif ; « Même image » exige une seule source partagée et
+renvoie cette source, qui peut appartenir à la carte physique. Une disposition
+incohérente est refusée. Cette commande est en lecture seule et ne prépare pas
+l’écran à la place du parcours de session.
+
 `HoteService::nouveau_natif` sélectionne explicitement l’identité native DPAPI et le
 contrôle administratif HTTPS épinglé. Les messages du canal restent identiques. La
 présence d’un fichier natif sur disque ne provoque aucune bascule. Le certificat du

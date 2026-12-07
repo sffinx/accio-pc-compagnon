@@ -990,6 +990,65 @@ pub fn decrire_disposition() -> Result<Vec<String>, String> {
         .collect())
 }
 
+/// Source GDI actuellement affichée après la préparation du mode Accio.
+/// Lecture seule, dans la session interactive : ne pas mémoriser DISPLAYn entre sessions.
+/// En miroir, Windows peut utiliser la source de l'écran physique, pas celle d'AccioVDD.
+pub fn cible_capture(mode: Mode) -> Result<String, String> {
+    let d = disposition_active()?;
+    let sources_actives = sources(&d);
+    if sources_actives.is_empty() {
+        return Err("aucun écran actif pour la capture".into());
+    }
+    let nom = match mode {
+        Mode::Eteint | Mode::Cote => {
+            let nom = ecran_branche().ok_or("écran Accio absent de la disposition active")?;
+            if mode == Mode::Eteint && sources_actives.len() != 1 {
+                return Err("disposition différente du mode écran éteint".into());
+            }
+            if !d
+                .chemins
+                .iter()
+                .any(|c| nom_source(c).as_deref() == Some(&nom))
+            {
+                return Err("source de l’écran Accio absente".into());
+            }
+            nom
+        }
+        Mode::Meme => {
+            if sources_actives.len() != 1 || d.chemins.len() < 2 {
+                return Err("disposition différente du mode même image".into());
+            }
+            d.chemins
+                .first()
+                .and_then(nom_source)
+                .ok_or("source du miroir illisible")?
+        }
+        Mode::Telquel => {
+            let mut principales: Vec<String> = d
+                .chemins
+                .iter()
+                .filter(|c| {
+                    source_de(&d, c).is_some_and(|s| s.position.x == 0 && s.position.y == 0)
+                })
+                .map(|c| nom_source(c).ok_or("source de l’écran principal illisible"))
+                .collect::<Result<_, _>>()?;
+            principales.sort_unstable();
+            principales.dedup();
+            if principales.len() != 1 {
+                return Err("écran principal absent ou ambigu".into());
+            }
+            principales.remove(0)
+        }
+    };
+    if !nom
+        .strip_prefix(r"\\.\DISPLAY")
+        .is_some_and(|n| !n.is_empty() && n.bytes().all(|c| c.is_ascii_digit()))
+    {
+        return Err("nom système de l’écran invalide".into());
+    }
+    Ok(nom)
+}
+
 /// Disposition active des écrans : chemins (écrans allumés) et modes
 struct Disposition {
     chemins: Vec<DISPLAYCONFIG_PATH_INFO>,

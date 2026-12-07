@@ -63,6 +63,7 @@ const USAGE: &str = "Usage : accio-pc materiel [--json]
        accio-pc essai-ports [<base>]
        accio-pc essai-collage serveur <dossier> <port> [<secondes>] | <ip:port> code <code> | <ip:port> <certificat du PC> <certificat> <clé> copier | coller <texte> | seq | diag <fichier> | sync [<secondes> [<mode>]]
        accio-pc session-ecran debut [<largeur> <hauteur> <hz>] | fin
+       accio-pc session-ecran cible <eteint|cote|meme|telquel>
        accio-pc ecran-etat";
 
 fn main() -> ExitCode {
@@ -373,6 +374,16 @@ fn dossier_ecran() -> Result<PathBuf, String> {
 #[cfg(windows)]
 fn session_ecran(args: &[String]) -> Result<(), String> {
     use ecran_session::Mode;
+    // Lecture seule pour le lancement natif, sans journal ni changement de session/écran.
+    if args.first().map(String::as_str) == Some("cible") {
+        let [_, mode] = args else {
+            return Err("session-ecran cible <mode>".into());
+        };
+        let mode = Mode::depuis(mode).ok_or("mode d’écran inconnu")?;
+        let nom = ecran_virtuel::cible_capture(mode)?;
+        println!("{}", serde_json::json!({"moniteur": nom}));
+        return Ok(());
+    }
     let dossier = dossier_ecran()?;
     let nombre = |i: usize, variable: &str| -> Result<u32, String> {
         args.get(i)
