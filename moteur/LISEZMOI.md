@@ -46,6 +46,8 @@ Le service transmet le chemin de son journal au moteur dans la variable d’envi
 
 Le journal du service contient déjà le démarrage du moteur et le moment où son API répond. `outils/mesurer-connexion.ps1 -Journal <service.log>` calcule les écarts entre les cinq phases. Les mesures de deux lancements du moteur sont séparées. Une tentative interrompue garde son état incomplet. Les mesures s’arrêtent côté serveur. Un client de test vérifie séparément la réception vidéo. Pour le futur moteur Punktfunk, ces mêmes événements pourront être produits par son adaptateur.
 
+Le correctif 10 borne le journal du moteur en cours de diffusion. Le moteur écrit les marques de connexion dans le journal désigné par le service. Un verrou de fichier commun coordonne les écritures et la rotation entre les deux processus. Les sorties de diagnostic du moteur restent dans leur propre journal.
+
 ## Construire
 
 - Outils : MSYS2 (UCRT64) avec les paquets de la tâche `moteur` de `.github/workflows/ci.yml` : GCC, CMake, Ninja, Boost, OpenSSL, Opus, libvpl, MinHook… Gratuits.

@@ -460,14 +460,7 @@ fn session_ecran(args: &[String]) -> Result<(), String> {
         "{:04}-{:02}-{:02} {:02}:{:02}:{:02}.{:03} {ligne}\n",
         t.wYear, t.wMonth, t.wDay, t.wHour, t.wMinute, t.wSecond, t.wMilliseconds
     );
-    if let Ok(mut f) = std::fs::OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(dossier.join("session.log"))
-    {
-        use std::io::Write as _;
-        let _ = f.write_all(horodatee.as_bytes());
-    }
+    let _ = accio_pc::journal::ecrire(&dossier.join("session.log"), horodatee.as_bytes());
     let m = r?;
     println!("{m}");
     Ok(())

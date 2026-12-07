@@ -6,7 +6,7 @@
 //! - il est placé dans un objet tâche « tuer à la fermeture » : si le service s'arrête ou meurt,
 //!   le moteur aussi, jamais de processus orphelin ;
 //! - changement de session (autre utilisateur, déconnexion) : arrêt propre puis relance dans la
-//!   nouvelle session ; moteur arrêté seul : relance 3 s plus tard ;
+//!   nouvelle session ; moteur arrêté seul : trois relances espacées puis suspension ;
 //! - arrêt propre : Ctrl+C envoyé à la console du moteur par un petit processus d'aide lancé dans
 //!   sa session (`accio-pc arreter-moteur <pid>`), arrêt forcé après 20 s.
 //!
@@ -26,20 +26,18 @@
 //! sont signalés par le gestionnaire de contrôle.
 
 use std::ffi::{OsStr, OsString, c_void};
-use std::io::Write as _;
 use std::os::windows::ffi::OsStrExt;
+use std::os::windows::io::{AsRawHandle, IntoRawHandle};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
-use windows::Win32::Foundation::{CloseHandle, GENERIC_WRITE, HANDLE, WAIT_OBJECT_0};
+use windows::Win32::Foundation::{CloseHandle, HANDLE, WAIT_OBJECT_0};
 use windows::Win32::Security::{
-    DuplicateTokenEx, SECURITY_ATTRIBUTES, SecurityImpersonation, SetTokenInformation,
-    TOKEN_ALL_ACCESS, TOKEN_DUPLICATE, TOKEN_QUERY, TokenPrimary, TokenSessionId,
+    DuplicateTokenEx, SecurityImpersonation, SetTokenInformation, TOKEN_ALL_ACCESS,
+    TOKEN_DUPLICATE, TOKEN_QUERY, TokenPrimary, TokenSessionId,
 };
-use windows::Win32::Storage::FileSystem::{
-    CREATE_ALWAYS, CreateFileW, FILE_ATTRIBUTE_NORMAL, FILE_SHARE_READ,
-};
+
 use windows::Win32::System::Console::{
     AttachConsole, CTRL_C_EVENT, GenerateConsoleCtrlEvent, SetConsoleCtrlHandler,
 };
@@ -99,9 +97,6 @@ struct Reglages {
 }
 
 static REGLAGES: OnceLock<Reglages> = OnceLock::new();
-/// Lignes du journal écrites une à la fois (le service et le fil du pont y écrivent)
-static JOURNAL: Mutex<()> = Mutex::new(());
-
 /// Événement Windows partagé avec le gestionnaire de contrôle (objet noyau, sûr entre fils)
 #[derive(Clone, Copy)]
 struct Evenement(HANDLE);
@@ -187,6 +182,18 @@ fn evenement(manuel: bool) -> Result<Evenement, String> {
         .map_err(|e| e.to_string())
 }
 
+fn etat(state: ServiceState, accepte: ServiceControlAccept) -> ServiceStatus {
+    ServiceStatus {
+        service_type: ServiceType::OWN_PROCESS,
+        current_state: state,
+        controls_accepted: accepte,
+        exit_code: ServiceExitCode::Win32(0),
+        checkpoint: u32::from(state == ServiceState::StopPending),
+        wait_hint: Duration::from_secs(25),
+        process_id: None,
+    }
+}
+
 fn boucle(r: &'static Reglages) -> Result<(), String> {
     let arret = evenement(true)?;
     // Changement de session : un événement par destinataire (réarmement automatique)
@@ -197,9 +204,17 @@ fn boucle(r: &'static Reglages) -> Result<(), String> {
     // Veille, verrouillage, arrêt : envoyés à l'appli Accio PC par le canal à double certificat
     let evenements_pc = Arc::new(crate::collage::Evenements::default());
 
+    let suivi = Arc::new(OnceLock::<service_control_handler::ServiceStatusHandle>::new());
+    let statut_arret = Arc::clone(&suivi);
     let pc = Arc::clone(&evenements_pc);
     let gestionnaire = move |controle| match controle {
         ServiceControl::Stop | ServiceControl::Preshutdown => {
+            if let Some(statut) = statut_arret.get() {
+                let _ = statut.set_service_status(etat(
+                    ServiceState::StopPending,
+                    ServiceControlAccept::empty(),
+                ));
+            }
             pc.signaler("arret");
             arret.declencher();
             ServiceControlHandlerResult::NoError
@@ -219,6 +234,13 @@ fn boucle(r: &'static Reglages) -> Result<(), String> {
             pc.signaler("veille");
             ServiceControlHandlerResult::NoError
         }
+        ServiceControl::PowerEvent(
+            PowerEventParam::ResumeAutomatic | PowerEventParam::ResumeCritical,
+        ) => {
+            pc.signaler("reveil");
+            session_ecran.declencher();
+            ServiceControlHandlerResult::NoError
+        }
         ServiceControl::PowerEvent(_) | ServiceControl::Interrogate => {
             ServiceControlHandlerResult::NoError
         }
@@ -226,15 +248,7 @@ fn boucle(r: &'static Reglages) -> Result<(), String> {
     };
     let statut =
         service_control_handler::register(&r.nom, gestionnaire).map_err(|e| e.to_string())?;
-    let etat = |state, accepte| ServiceStatus {
-        service_type: ServiceType::OWN_PROCESS,
-        current_state: state,
-        controls_accepted: accepte,
-        exit_code: ServiceExitCode::Win32(0),
-        checkpoint: 0,
-        wait_hint: Duration::from_secs(25),
-        process_id: None,
-    };
+    let _ = suivi.set(statut);
     let acceptes = ServiceControlAccept::STOP
         | ServiceControlAccept::PRESHUTDOWN
         | ServiceControlAccept::SESSION_CHANGE
@@ -324,6 +338,7 @@ fn boucle(r: &'static Reglages) -> Result<(), String> {
         }
     }
 
+    journaliser(r, "Service arrêté");
     let _ = statut.set_service_status(etat(ServiceState::Stopped, ServiceControlAccept::empty()));
     // SAFETY: plus personne n'attend ces événements (le gestionnaire ne reçoit plus rien une
     // fois le service arrêté, et les fils qui les attendaient sont terminés).
@@ -334,7 +349,6 @@ fn boucle(r: &'static Reglages) -> Result<(), String> {
             let _ = CloseHandle(e.0);
         }
     }
-    journaliser(r, "Service arrêté");
     resultat
 }
 
@@ -491,6 +505,20 @@ fn preparer_moteur(r: &Reglages, base: u16) -> Result<crate::config_moteur::Prep
     })
 }
 
+fn delai_apres_echecs(echecs: u32) -> Option<u32> {
+    match echecs {
+        0 => Some(0),
+        1..=3 => Some(DELAI_RELANCE << (echecs - 1)),
+        _ => None,
+    }
+}
+
+enum FinMoteur {
+    Arret,
+    Relance,
+    Panne,
+}
+
 fn surveiller(
     r: &Reglages,
     base: u16,
@@ -498,24 +526,45 @@ fn surveiller(
     coeur: &crate::coeur::Coeur,
 ) -> Result<(), String> {
     let mut resume = String::new();
-    let mut delai = 0;
+    let mut echecs = 0;
+    let mut sans_console = false;
     loop {
-        // Le moteur démarre dès le premier passage. Les nouvelles tentatives restent espacées.
-        // SAFETY: handle valide pendant toute la boucle.
-        if unsafe { WaitForSingleObject(arret.0, delai) } == WAIT_OBJECT_0 {
-            return Ok(());
+        let attente = delai_apres_echecs(echecs);
+        if attente.is_none() {
+            journaliser(
+                r,
+                "Relances du moteur suspendues après quatre échecs. Réparation ou changement de session requis.",
+            );
+            coeur.moteur_arrete(true);
         }
-        delai = DELAI_RELANCE;
-        // SAFETY: fonction sans paramètre.
+        let delai = attente.map_or(INFINITE, |ms| {
+            if sans_console {
+                ms.max(DELAI_RELANCE)
+            } else {
+                ms
+            }
+        });
+        // SÛRETÉ : les trois événements restent ouverts pendant la surveillance.
+        let signal =
+            unsafe { WaitForMultipleObjects(&[arret.0, relancer.0, session.0], false, delai) };
+        match signal.0.wrapping_sub(WAIT_OBJECT_0.0) {
+            0 => return Ok(()),
+            1 | 2 => echecs = 0,
+            _ if signal == windows::Win32::Foundation::WAIT_TIMEOUT => {}
+            _ => return Err("Attente de relance du moteur impossible.".into()),
+        }
+        // SÛRETÉ : fonction sans paramètre.
         let id_session = unsafe { WTSGetActiveConsoleSessionId() };
-        if id_session == u32::MAX {
-            continue; // personne devant la console (transition) : on réessaie
+        sans_console = id_session == u32::MAX;
+        if sans_console {
+            continue;
         }
         // Config réécrite à chaque lancement : carte graphique changée, compagnon déplacé
         let preparation = match preparer_moteur(r, base) {
             Ok(p) => p,
             Err(e) => {
                 journaliser(r, &format!("Moteur non configuré : {e}"));
+                echecs += 1;
                 coeur.moteur_arrete(true);
                 continue;
             }
@@ -528,6 +577,7 @@ fn surveiller(
             Ok(l) => l,
             Err(e) => {
                 journaliser(r, &format!("Lancement du moteur impossible : {e}"));
+                echecs += 1;
                 coeur.moteur_arrete(true);
                 continue;
             }
@@ -540,15 +590,19 @@ fn surveiller(
                 lance.pid
             ),
         );
-        let arreter_service = attendre(r, &lance, [arret, session, relancer], id_session);
+        let debut = Instant::now();
+        let fin = attendre(r, &lance, [arret, session, relancer], id_session);
         lance.fermer();
         coeur.moteur_arrete(false);
         // Moteur arrêté en pleine session, sans sa commande de fin : l'écran du PC ne doit pas
         // rester éteint
         retirer_ecran_virtuel(r, "après l'arrêt du moteur");
-        if arreter_service {
-            return Ok(());
-        }
+        echecs = match fin {
+            FinMoteur::Arret => return Ok(()),
+            FinMoteur::Relance => 0,
+            FinMoteur::Panne if debut.elapsed() >= Duration::from_secs(60) => 1,
+            FinMoteur::Panne => echecs + 1,
+        };
     }
 }
 
@@ -702,13 +756,13 @@ impl MoteurLance {
 }
 
 /// Attend la fin du moteur, un changement de session, une demande de relance (réparation) ou
-/// l'arrêt du service. Vrai : arrêter le service.
+/// l'arrêt du service. Le motif détermine si la prochaine tentative compte comme une panne.
 fn attendre(
     r: &Reglages,
     m: &MoteurLance,
     [arret, session, relancer]: [Evenement; 3],
     id_session: u32,
-) -> bool {
+) -> FinMoteur {
     loop {
         let objets = [arret.0, m.processus, session.0, relancer.0];
         // SAFETY: quatre handles valides.
@@ -717,7 +771,7 @@ fn attendre(
             3 => {
                 journaliser(r, "Relance du moteur demandée (réparation)");
                 arreter_moteur(r, m);
-                return false;
+                return FinMoteur::Relance;
             }
             2 => {
                 // SAFETY: fonction sans paramètre.
@@ -729,24 +783,28 @@ fn attendre(
                     "Changement de session : arrêt du moteur pour le relancer",
                 );
                 arreter_moteur(r, m);
-                return false;
+                return FinMoteur::Relance;
             }
             0 => {
                 journaliser(r, "Arrêt du service demandé : arrêt du moteur");
                 arreter_moteur(r, m);
-                return true;
+                return FinMoteur::Arret;
             }
             1 => {
                 let mut code = 0u32;
                 // SAFETY: processus terminé, code écrit dans une variable locale.
                 let _ = unsafe { GetExitCodeProcess(m.processus, &mut code) };
                 journaliser(r, &format!("Le moteur s'est arrêté (code {code})"));
-                return code == ERREUR_ARRET_EN_COURS;
+                return if code == ERREUR_ARRET_EN_COURS {
+                    FinMoteur::Arret
+                } else {
+                    FinMoteur::Panne
+                };
             }
             _ => {
                 journaliser(r, "Attente impossible : arrêt du moteur");
                 arreter_moteur(r, m);
-                return true;
+                return FinMoteur::Arret;
             }
         }
     }
@@ -933,29 +991,19 @@ fn tache_moteur() -> Result<HANDLE, String> {
 
 /// Sortie du moteur, héritée par lui seul (liste de handles explicite)
 fn journal_moteur(r: &Reglages) -> Result<HANDLE, String> {
-    let chemin = large(
-        &r.journal
-            .with_file_name("moteur-sortie.log")
-            .to_string_lossy(),
-    );
-    let securite = SECURITY_ATTRIBUTES {
-        nLength: size_of::<SECURITY_ATTRIBUTES>() as u32,
-        lpSecurityDescriptor: std::ptr::null_mut(),
-        bInheritHandle: true.into(),
-    };
-    // SAFETY: chemin terminé par un zéro ; attributs valides pendant l'appel.
+    use windows::Win32::Foundation::{HANDLE_FLAG_INHERIT, SetHandleInformation};
+    let tube = crate::journal::sortie(r.journal.with_file_name("moteur-sortie.log"))
+        .map_err(|e| format!("Sortie du moteur : {e}"))?;
+    // SÛRETÉ : le tube possède ce handle et la liste d’héritage est explicite.
     unsafe {
-        CreateFileW(
-            PCWSTR(chemin.as_ptr()),
-            GENERIC_WRITE.0,
-            FILE_SHARE_READ,
-            Some(&securite),
-            CREATE_ALWAYS,
-            FILE_ATTRIBUTE_NORMAL,
-            None,
+        SetHandleInformation(
+            HANDLE(tube.as_raw_handle()),
+            HANDLE_FLAG_INHERIT.0,
+            HANDLE_FLAG_INHERIT,
         )
     }
-    .map_err(|e| format!("sortie du moteur : {e}"))
+    .map_err(|e| format!("Héritage du journal : {e}"))?;
+    Ok(HANDLE(tube.into_raw_handle()))
 }
 
 /// Bloc UTF-16 propre au processus enfant. Les anciens moteurs ignorent cette variable.
@@ -1084,14 +1132,7 @@ fn journaliser(r: &Reglages, message: &str) {
         "{:04}-{:02}-{:02} {:02}:{:02}:{:02}.{:03} {message}\n",
         t.wYear, t.wMonth, t.wDay, t.wHour, t.wMinute, t.wSecond, t.wMilliseconds
     );
-    let _verrou = JOURNAL.lock();
-    if let Ok(mut f) = std::fs::OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(&r.journal)
-    {
-        let _ = f.write_all(ligne.as_bytes());
-    }
+    let _ = crate::journal::ecrire(&r.journal, ligne.as_bytes());
 }
 
 // --- Installation et retrait (droits d'administrateur) ---
@@ -1181,6 +1222,31 @@ pub fn configuration_installation(p: &InstallationService<'_>) -> ServiceInfo {
     }
 }
 
+pub(crate) fn configurer_recuperation(
+    service: &windows_service::service::Service,
+) -> Result<(), String> {
+    use windows_service::service::{
+        ServiceAction, ServiceActionType, ServiceFailureActions, ServiceFailureResetPeriod,
+    };
+    let actions = [
+        (ServiceActionType::Restart, 3),
+        (ServiceActionType::Restart, 15),
+        (ServiceActionType::None, 0),
+    ]
+    .map(|(action_type, secondes)| ServiceAction {
+        action_type,
+        delay: Duration::from_secs(secondes),
+    });
+    service
+        .update_failure_actions(ServiceFailureActions {
+            reset_period: ServiceFailureResetPeriod::After(Duration::from_secs(3600)),
+            reboot_msg: None,
+            command: None,
+            actions: Some(actions.to_vec()),
+        })
+        .map_err(|e| erreur_systeme("Récupération du service après un arrêt brutal", e))
+}
+
 pub fn creer(info: &ServiceInfo) -> Result<(), String> {
     let gestionnaire = ServiceManager::local_computer(
         None::<&str>,
@@ -1188,8 +1254,20 @@ pub fn creer(info: &ServiceInfo) -> Result<(), String> {
     )
     .map_err(|e| format!("gestionnaire de services (droits d'administrateur ?) : {e}"))?;
     let service = gestionnaire
-        .create_service(info, ServiceAccess::START | ServiceAccess::QUERY_STATUS)
+        .create_service(
+            info,
+            ServiceAccess::START
+                | ServiceAccess::QUERY_STATUS
+                | ServiceAccess::CHANGE_CONFIG
+                | ServiceAccess::DELETE,
+        )
         .map_err(|e| erreur_systeme("Création du service", e))?;
+    if let Err(e) = configurer_recuperation(&service) {
+        service
+            .delete()
+            .map_err(|retrait| format!("{e} ; retrait du service : {retrait}"))?;
+        return Err(e);
+    }
     service
         .start::<&OsStr>(&[])
         .map_err(|e| erreur_systeme("Démarrage du service", e))?;
@@ -1257,6 +1335,15 @@ pub fn retirer(nom: &str) -> Result<(), String> {
 
 #[cfg(test)]
 mod tests_installation {
+    #[test]
+    fn relances_bornees_apres_des_crashs() {
+        let suite: Vec<_> = (0..6).map(super::delai_apres_echecs).collect();
+        assert_eq!(
+            suite,
+            [Some(0), Some(3000), Some(6000), Some(12000), None, None]
+        );
+    }
+
     #[test]
     fn le_moteur_recoit_le_journal_de_son_service() {
         let bloc = super::environnement_moteur(

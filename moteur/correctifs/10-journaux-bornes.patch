@@ -1,0 +1,99 @@
+--- a/src/trace_connexion.h
++++ b/src/trace_connexion.h
+@@ -14,9 +14,33 @@
+     if (!chemin || !*chemin || instant == horloge::time_point{}) return;
+     const auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(instant.time_since_epoch()).count();
+     const auto ligne = std::format("Connexion {} {} unix_ms={}\n", session, phase, ms);
++    // Serialize rotation with the service's File::lock on the same sidecar.
++    const std::wstring path(chemin);
++    const auto lockfile = path + L".lock";
++    HANDLE guard = CreateFileW(lockfile.c_str(), GENERIC_READ | GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
++                               nullptr, OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
++    if (guard == INVALID_HANDLE_VALUE) {
++      BOOST_LOG(warning) << "Verrou du journal inaccessible";
++      return;
++    }
++    OVERLAPPED ov{};
++    if (!LockFileEx(guard, LOCKFILE_EXCLUSIVE_LOCK, 0, MAXDWORD, MAXDWORD, &ov)) {
++      CloseHandle(guard);
++      BOOST_LOG(warning) << "Verrouillage du journal impossible";
++      return;
++    }
++    WIN32_FILE_ATTRIBUTE_DATA attr{};
++    if (GetFileAttributesExW(chemin, GetFileExInfoStandard, &attr) &&
++        (attr.nFileSizeHigh || attr.nFileSizeLow + ligne.size() > 2500000) &&
++        !MoveFileExW(chemin, (path + L".1").c_str(), MOVEFILE_REPLACE_EXISTING)) {
++      CloseHandle(guard);
++      BOOST_LOG(warning) << "Rotation du journal de connexion impossible";
++      return;
++    }
+     HANDLE f = CreateFileW(chemin, FILE_APPEND_DATA, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                           nullptr, OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+     if (f == INVALID_HANDLE_VALUE) {
++      CloseHandle(guard);
+       BOOST_LOG(warning) << "Journal de connexion inaccessible";
+       return;
+     }
+@@ -25,5 +49,6 @@
+       BOOST_LOG(warning) << "Journal de connexion incomplet";
+     }
+     CloseHandle(f);
++    CloseHandle(guard);
+   }
+ }
+--- a/src/logging.cpp
++++ b/src/logging.cpp
+@@ -50,6 +50,45 @@
+ BOOST_LOG_ATTRIBUTE_KEYWORD(severity, "Severity", int)
+
+ namespace logging {
++  // The formatter flushes after every record. Keep the existing five generations.
++  class bounded_log_buffer final: public std::streambuf {
++    static constexpr std::streamsize limit = 800000;
++    std::filesystem::path path;
++    std::ofstream file;
++    std::streamsize size = 0;
++  public:
++    explicit bounded_log_buffer(const std::filesystem::path &p): path(p), file(p, std::ios::binary) {}
++  protected:
++    std::streamsize xsputn(const char *data, std::streamsize count) override {
++      std::streamsize written = 0;
++      while (written < count && file) {
++        if (size == limit) {
++          file.close();
++          if (rotate_log_file(path)) return written;
++          file.open(path, std::ios::binary);
++          size = 0;
++        }
++        auto n = std::min(count - written, limit - size);
++        if (!file.write(data + written, n)) return written;
++        size += n;
++        written += n;
++      }
++      return written;
++    }
++    int_type overflow(int_type value) override {
++      if (traits_type::eq_int_type(value, traits_type::eof())) return traits_type::not_eof(value);
++      const char c = traits_type::to_char_type(value);
++      return xsputn(&c, 1) == 1 ? value : traits_type::eof();
++    }
++    int sync() override { return file.flush() ? 0 : -1; }
++  };
++  class bounded_log_stream final: public std::ostream {
++    bounded_log_buffer buffer;
++  public:
++    explicit bounded_log_stream(const std::filesystem::path &path): std::ostream(nullptr), buffer(path) {
++      rdbuf(&buffer);
++    }
++  };
+   deinit_t::~deinit_t() {
+     deinit();
+   }
+@@ -173,6 +212,6 @@
+     sink->locked_backend()->add_stream(stream);
+ #endif
+
+-    sink->locked_backend()->add_stream(boost::make_shared<std::ofstream>(log_file));
++    sink->locked_backend()->add_stream(boost::make_shared<bounded_log_stream>(log_path));
+     sink->set_filter(severity >= min_log_level);
+     sink->set_formatter(&formatter);

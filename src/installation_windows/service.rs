@@ -154,6 +154,7 @@ impl Service {
         let tentative = (|| {
             arreter(&service)?;
             crate::pare_feu::basculer_programmes(avant, apres)?;
+            crate::service::configurer_recuperation(&service)?;
             service
                 .change_config(candidate)
                 .map_err(|e| erreur_systeme("Configuration de la nouvelle version", e))?;

@@ -222,6 +222,8 @@ Le paquet du socle se prépare avec `outils/preparer-paquet.ps1`. Les certificat
 
 - Temps de connexion côté PC : `outils/mesurer-connexion.ps1 -Journal <service.log>`. Comparer dans les mêmes conditions dix lancements avant et après. Le premier paquet vidéo doit également être confirmé par le client de test. L’identifiant du journal est propre à chaque démarrage du moteur.
 
+- Résistance du service : les délais de récupération SCM, le plafond de relances du moteur et la rotation sont décrits dans `docs/installation.md`. Tester un crash uniquement sur un service de laboratoire dont le nom et le chemin ont été vérifiés.
+
 ## Licence
 
 **Logiciel propriétaire, tous droits réservés** (`LICENSE`, décision du 2026-12-03). Ne jamais présenter le projet comme libre ou open source.
