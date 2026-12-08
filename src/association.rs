@@ -42,10 +42,28 @@ pub struct Association {
 
 impl Association {
     pub fn nouvelle(empreinte: &[u8; 32], adresse: Ipv4Addr, port: u16) -> Result<Self, String> {
+        Self::construire(1, empreinte, adresse, port)
+    }
+
+    /// Même présentation, transport natif explicitement annoncé aux clients compatibles.
+    pub fn nouvelle_native(
+        empreinte: &[u8; 32],
+        adresse: Ipv4Addr,
+        port: u16,
+    ) -> Result<Self, String> {
+        Self::construire(2, empreinte, adresse, port)
+    }
+
+    fn construire(
+        version: u8,
+        empreinte: &[u8; 32],
+        adresse: Ipv4Addr,
+        port: u16,
+    ) -> Result<Self, String> {
         let jeton = base32(&aleatoire::<10>()?);
         let code = code_appairage()?;
         let mut contenu = format!(
-            "ACCIO:1:{jeton}:{}:{code}:{:08X}",
+            "ACCIO:{version}:{jeton}:{}:{code}:{:08X}",
             base32(&empreinte[..16]),
             u32::from(adresse)
         );
@@ -249,6 +267,14 @@ mod tests {
         );
         let svg = a.qr_svg().expect("QR code");
         assert!(svg.starts_with("<svg") && svg.contains("viewBox=\"380 320 264 430\""));
+    }
+
+    #[test]
+    fn association_native_garde_le_qr_compact() {
+        let a = Association::nouvelle_native(&[7u8; 32], Ipv4Addr::LOCALHOST, 51989).unwrap();
+        assert!(a.contenu().starts_with("ACCIO:2:"));
+        assert!(a.qr_svg().is_ok());
+        assert_eq!(a.contenu().split(':').count(), 7);
     }
 
     #[test]

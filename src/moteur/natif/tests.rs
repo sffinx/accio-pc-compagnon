@@ -12,6 +12,94 @@ const ETAT: &str =
     r#"{"enabled":true,"armed":true,"pin":"4321","expires_in_secs":300,"paired_clients":0}"#;
 
 #[test]
+fn association_native_lie_le_jeton_et_le_certificat() {
+    let jeton = "ABCDEFGHIJKLMNOP";
+    let fp = "42".repeat(32);
+    let demande = json!({"id":7,"name":jeton,"fingerprint":fp,"source":"lan",
+        "relayed":false,"unfamiliar_origin":false,"origin":null});
+    let (cert, port, fil) = serveur(
+        vec![
+            Echange {
+                route: "GET /api/v1/native/pending".into(),
+                corps: None,
+                statut: 200,
+                reponse: json!([demande]).to_string(),
+            },
+            Echange {
+                route: "POST /api/v1/native/pending/7/approve".into(),
+                corps: Some(json!({"name":"iPhone","expected_fingerprint":fp,
+                "expected_name":jeton,"grants":511})),
+                statut: 200,
+                reponse: json!({"name":"iPhone","fingerprint":fp,"credential":fp,
+                "grants":511,"expires_unix":null})
+                .to_string(),
+            },
+        ],
+        false,
+    );
+    let natif = Natif::ouvrir(cert, port, JETON).unwrap();
+    assert_eq!(natif.approuver_jeton(jeton, "iPhone").unwrap(), Some(fp));
+    fil.join().unwrap();
+}
+
+#[test]
+fn association_native_refuse_les_demandes_ambigues_ou_relayees() {
+    let jeton = "ABCDEFGHIJKLMNOP";
+    let demande = json!({"id":7,"name":jeton,"fingerprint":"42".repeat(32),
+        "source":"lan","relayed":false,"unfamiliar_origin":false,"origin":null});
+    let mut cas = vec![json!([demande.clone(), demande.clone()])];
+    for (cle, valeur) in [
+        ("source", json!("wan")),
+        ("relayed", json!(true)),
+        ("unfamiliar_origin", json!(true)),
+        ("origin", json!("https://example.invalid")),
+        ("fingerprint", json!("bad")),
+        ("id", json!(0)),
+    ] {
+        let mut d = demande.clone();
+        d[cle] = valeur;
+        cas.push(json!([d]));
+    }
+    for demandes in cas {
+        let (cert, port, fil) = serveur(
+            vec![Echange {
+                route: "GET /api/v1/native/pending".into(),
+                corps: None,
+                statut: 200,
+                reponse: demandes.to_string(),
+            }],
+            false,
+        );
+        assert!(
+            Natif::ouvrir(cert, port, JETON)
+                .unwrap()
+                .approuver_jeton(jeton, "iPhone")
+                .is_err()
+        );
+        fil.join().unwrap();
+    }
+    let mut autre = demande;
+    autre["name"] = json!("AUTRE");
+    let (cert, port, fil) = serveur(
+        vec![Echange {
+            route: "GET /api/v1/native/pending".into(),
+            corps: None,
+            statut: 200,
+            reponse: json!([autre]).to_string(),
+        }],
+        false,
+    );
+    assert_eq!(
+        Natif::ouvrir(cert, port, JETON)
+            .unwrap()
+            .approuver_jeton(jeton, "iPhone")
+            .unwrap(),
+        None
+    );
+    fil.join().unwrap();
+}
+
+#[test]
 #[ignore = "moteur natif isolé dans la VM de laboratoire, dossier explicite requis"]
 fn controle_du_moteur_reel_en_vm() {
     assert_eq!(

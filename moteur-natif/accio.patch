@@ -1193,7 +1193,7 @@ index 07d49bc62..675484770 100644
          .nest("/api/v1", api_v1)
          .split_for_parts();
 diff --git a/crates/host/punktfunk-host/src/mgmt/native.rs b/crates/host/punktfunk-host/src/mgmt/native.rs
-index 9c709df26..0a97c4f51 100644
+index 9c709df26..08d166092 100644
 --- a/crates/host/punktfunk-host/src/mgmt/native.rs
 +++ b/crates/host/punktfunk-host/src/mgmt/native.rs
 @@ -132,6 +132,10 @@ pub(crate) struct NativeClient {
@@ -1225,14 +1225,117 @@ index 9c709df26..0a97c4f51 100644
              fingerprint: c.fingerprint,
              grants,
              expires_unix: c.expires_unix,
+@@ -247,6 +252,9 @@ pub(crate) struct PendingDevice {
+ /// (full/permanent on a first pairing).
+ #[derive(Deserialize, ToSchema)]
+ pub(crate) struct ApprovePending {
++    /// Both expected fields bind approval to the observation, not just its process-local id.
++    expected_fingerprint: Option<String>,
++    expected_name: Option<String>,
+     /// Label; defaults to the name the device knocked with.
+     #[schema(example = "Living Room TV")]
+     name: Option<String>,
+@@ -718,7 +726,7 @@ pub(crate) async fn list_pending_devices(
+     )
+ }
+ 
+-/// Approve a pending device
++/// Approves a pending device, optionally bound to its observed fingerprint and name.
+ ///
+ /// Pairs the fingerprint immediately (no PIN). `{}` keeps the knock name and
+ /// stored access (full/permanent on first pairing). The response is the stored
+@@ -758,7 +766,20 @@ pub(crate) async fn approve_pending_device(
+         return resp;
+     }
+     let access = chosen_access(req.grants, req.expires_in_secs, req.until_disconnect);
+-    match np.approve_pending(id, req.name.as_deref(), access) {
++    let expected = match (
++        req.expected_fingerprint.as_deref(),
++        req.expected_name.as_deref(),
++    ) {
++        (None, None) => None,
++        (Some(fp), Some(name)) if punktfunk_core::fp::parse_hex32(fp).is_some() => Some((fp, name)),
++        _ => {
++            return api_error(
++                StatusCode::BAD_REQUEST,
++                "expected identity fields are incomplete",
++            )
++        }
++    };
++    match np.approve_pending_matching(id, req.name.as_deref(), access, expected) {
+         Ok(crate::native_pairing::ApproveOutcome::Paired(client)) => {
+             tracing::info!(name = %client.name, fingerprint = %client.fingerprint,
+                 with_access = access.is_some(),
 diff --git a/crates/host/punktfunk-host/src/mgmt/tests/native_pairing.rs b/crates/host/punktfunk-host/src/mgmt/tests/native_pairing.rs
-index 13dcb80eb..bdecb340f 100644
+index 13dcb80eb..3dbb1be37 100644
 --- a/crates/host/punktfunk-host/src/mgmt/tests/native_pairing.rs
 +++ b/crates/host/punktfunk-host/src/mgmt/tests/native_pairing.rs
-@@ -2,6 +2,36 @@
+@@ -2,6 +2,98 @@
  
  use super::*;
  
++/// A stale process-local id never approves a different certificate or QR token.
++#[tokio::test]
++async fn native_approval_matches_the_observed_knock() {
++    let np = Arc::new(
++        crate::native_pairing::NativePairing::load_with(
++            Some(crate::test_support::scratch().join("pf-bound-approval.json")),
++            None,
++            false,
++        )
++        .unwrap(),
++    );
++    let app = test_app_native(test_state(), np.clone());
++    let fp = hex::encode([0x42; 32]);
++    np.note_pending("QR-TOKEN", &fp, Some(LAN_KNOCK), &Via::DIRECT, None);
++    let id = np.pending()[0].id;
++    let route = format!("/api/v1/native/pending/{id}/approve");
++    for (body, status) in [
++        (
++            serde_json::json!({"expected_fingerprint":fp}),
++            StatusCode::BAD_REQUEST,
++        ),
++        (
++            serde_json::json!({"expected_name":"QR-TOKEN"}),
++            StatusCode::BAD_REQUEST,
++        ),
++        (
++            serde_json::json!({"expected_fingerprint":"bad", "expected_name":"QR-TOKEN"}),
++            StatusCode::BAD_REQUEST,
++        ),
++        (
++            serde_json::json!({"expected_fingerprint":hex::encode([0x43;32]), "expected_name":"QR-TOKEN"}),
++            StatusCode::NOT_FOUND,
++        ),
++        (
++            serde_json::json!({"expected_fingerprint":fp, "expected_name":"OLD-TOKEN"}),
++            StatusCode::NOT_FOUND,
++        ),
++    ] {
++        assert_eq!(
++            send(&app, json_req(Method::POST, &route, body)).await.0,
++            status
++        );
++        assert!(np.list().is_empty());
++        assert_eq!(np.pending().len(), 1);
++    }
++    let (status, paired) = send(
++        &app,
++        json_req(
++            Method::POST,
++            &route,
++            serde_json::json!({
++                "expected_fingerprint":fp, "expected_name":"QR-TOKEN", "name":"Phone", "grants":511,
++            }),
++        ),
++    )
++    .await;
++    assert_eq!(status, StatusCode::OK);
++    assert_eq!(paired["fingerprint"], fp);
++    assert_eq!(paired["name"], "Phone");
++    assert!(np.pending().is_empty());
++}
++
 +/// A companion never authenticates the stable record id after the device rotates its key.
 +#[tokio::test]
 +async fn native_clients_expose_current_and_pending_credentials() {
@@ -1447,6 +1550,52 @@ index bfbc049ba..7e15763fd 100644
  }
  
  /// Prep thread: sender delivers [`SessionContext`]; drop un-received aborts into keep-alive.
+diff --git a/crates/host/punktfunk-host/src/native_pairing.rs b/crates/host/punktfunk-host/src/native_pairing.rs
+index 37945cf80..3566694ca 100644
+--- a/crates/host/punktfunk-host/src/native_pairing.rs
++++ b/crates/host/punktfunk-host/src/native_pairing.rs
+@@ -708,15 +708,25 @@ impl NativePairing {
+         self.approval.pending_contains(fp_hex)
+     }
+ 
+-    /// Approve a pending knock: pair under `name_override` (else the knock's name) and drop
+-    /// the queue entry. `access` is the dialog choice; `None` keeps existing access or the
+-    /// full/permanent default. `NotFound` = unknown or expired id. Reads the entry (does not
+-    /// pre-remove), then [`Self::add_with_access`] pins and clears — waiters rely on that order.
++    /// Approves by process-local id for callers without an expected identity.
++    #[cfg(test)]
+     pub fn approve_pending(
+         &self,
+         id: u32,
+         name_override: Option<&str>,
+         access: Option<Access>,
++    ) -> Result<ApproveOutcome> {
++        self.approve_pending_matching(id, name_override, access, None)
++    }
++
++    /// Approves only the observed identity and knock name when `expected` is supplied.
++    /// A reused id after a process restart must not admit a different device.
++    pub fn approve_pending_matching(
++        &self,
++        id: u32,
++        name_override: Option<&str>,
++        access: Option<Access>,
++        expected: Option<(&str, &str)>,
+     ) -> Result<ApproveOutcome> {
+         // The pending card shows a name the device chose for itself, so from the internet or
+         // through a page server a one-click approve is a guess about who knocked. Only a PIN window bound to this
+@@ -736,6 +746,11 @@ impl NativePairing {
+             Some(x) => x,
+             None => return Ok(ApproveOutcome::NotFound),
+         };
++        if expected
++            .is_some_and(|(fp, name)| !fp.eq_ignore_ascii_case(&fp_hex) || name != knock_name)
++        {
++            return Ok(ApproveOutcome::NotFound);
++        }
+         let name = name_override.unwrap_or(&knock_name).to_string();
+         self.add_with_access(&name, &fp_hex, access)?;
+         if let Some(origin) = &via.origin {
 diff --git a/crates/host/punktfunk-host/src/serve_cli.rs b/crates/host/punktfunk-host/src/serve_cli.rs
 index 88e0b4bc9..447463d9e 100644
 --- a/crates/host/punktfunk-host/src/serve_cli.rs

@@ -573,13 +573,6 @@ impl Coeur {
         });
     }
 
-    fn moteur(&self) -> Option<Arc<Moteur>> {
-        match self.controle_moteur()? {
-            ControleMoteur::Historique(m) => Some(m),
-            ControleMoteur::Natif(_) => None,
-        }
-    }
-
     fn controle_moteur(&self) -> Option<ControleMoteur> {
         self.moteur.lock().ok().and_then(|m| m.clone())
     }
@@ -764,30 +757,40 @@ impl Coeur {
     }
 
     fn demarrer_association(&self) -> Result<Value, String> {
-        let moteur = self
-            .moteur()
-            .ok_or("Le PC se prépare. Réessayez dans un instant.")?;
+        let (moteur, generation) = {
+            let place = self.moteur.lock().map_err(|_| "verrou du moteur")?;
+            (
+                place
+                    .clone()
+                    .ok_or("Le PC se prépare. Réessayez dans un instant.")?,
+                self.generation_moteur.load(Ordering::Acquire),
+            )
+        };
+        let (empreinte_pc, natif) = match &moteur {
+            ControleMoteur::Historique(m) => (*m.empreinte(), false),
+            ControleMoteur::Natif(m) => (*m.empreinte(), true),
+        };
         let port = self.config.base;
         let adresse = match crate::association::adresse_locale() {
             Some(a) => a,
             None if self.config.essai => std::net::Ipv4Addr::LOCALHOST,
             None => return Err("Aucun réseau.".into()),
         };
-        let a = crate::association::Association::nouvelle(moteur.empreinte(), adresse, port)
-            .map_err(|e| {
-                self.journal(&format!("Association impossible : {e}"));
-                "Association impossible pour le moment.".to_owned()
-            })?;
+        let a = if natif {
+            crate::association::Association::nouvelle_native(&empreinte_pc, adresse, port)
+        } else {
+            crate::association::Association::nouvelle(&empreinte_pc, adresse, port)
+        }
+        .map_err(|e| {
+            self.journal(&format!("Association impossible : {e}"));
+            "Association impossible pour le moment.".to_owned()
+        })?;
         let qr = a.qr_svg().map_err(|e| {
             self.journal(&format!("QR code impossible : {e}"));
             "Association impossible pour le moment.".to_owned()
         })?;
         // Code manuel : ce que porte le QR code, envoyé à l'appli qui prouve le code
-        let empreinte: String = moteur
-            .empreinte()
-            .iter()
-            .map(|o| format!("{o:02x}"))
-            .collect();
+        let empreinte: String = empreinte_pc.iter().map(|o| format!("{o:02x}")).collect();
         let nom = self
             .etat
             .lock()
@@ -799,6 +802,7 @@ impl Coeur {
             "code": a.code(),
             "port": port,
             "nom": nom,
+            "moteur": if natif { "natif" } else { "historique" },
         }))
         .map_err(|e| {
             self.journal(&format!("Code manuel impossible : {e}"));
@@ -826,8 +830,83 @@ impl Coeur {
         });
         self.journal("Association : en attente de l'appareil");
         let moi = self.moi.upgrade().ok_or("service en cours d'arrêt")?;
-        std::thread::spawn(move || moi.attendre_appairage(a, moteur, annulee));
+        std::thread::spawn(move || match moteur {
+            ControleMoteur::Historique(m) => moi.attendre_appairage(a, m, annulee),
+            ControleMoteur::Natif(m) => moi.attendre_appairage_natif(a, m, annulee, generation),
+        });
         Ok(donnees)
+    }
+
+    /// La demande QUIC prouve la clé du téléphone et porte le secret du QR chiffré.
+    /// Annulation et approbation sont sérialisées ; aucun nom affiché ne sert de preuve seul.
+    fn attendre_appairage_natif(
+        &self,
+        a: crate::association::Association,
+        moteur: Arc<Natif>,
+        annulee: Arc<AtomicBool>,
+        generation: u64,
+    ) {
+        let fin = Instant::now() + DUREE_ASSOCIATION;
+        loop {
+            let Ok(place) = self.association.lock() else {
+                return;
+            };
+            if annulee.load(Ordering::Acquire)
+                || !place.as_ref().is_some_and(|x| Arc::ptr_eq(x, &annulee))
+            {
+                return;
+            }
+            if Instant::now() >= fin || self.generation_moteur.load(Ordering::Acquire) != generation
+            {
+                self.modifier(|e| {
+                    e.association = EtatAssociation {
+                        etat: "expiree",
+                        appareil: None,
+                    }
+                });
+                drop(place);
+                self.liberer_association(&annulee);
+                return;
+            }
+            let Ok(etat) = self.etat.lock() else {
+                self.journal("Association native refusée : état du compagnon indisponible");
+                return;
+            };
+            let noms = etat
+                .appareils
+                .iter()
+                .map(|a| a.nom.clone())
+                .collect::<Vec<_>>();
+            drop(etat);
+            let nom = nom_unique(&noms);
+            let resultat = moteur.approuver_jeton(a.jeton(), &nom);
+            match resultat {
+                Ok(None) => {
+                    drop(place);
+                    std::thread::sleep(Duration::from_millis(500));
+                }
+                issue => {
+                    let accepte = issue.is_ok();
+                    self.modifier(|e| {
+                        e.association = EtatAssociation {
+                            etat: if accepte { "appaire" } else { "refusee" },
+                            appareil: accepte.then_some(nom),
+                        }
+                    });
+                    if let Err(erreur) = issue {
+                        self.journal(&format!("Association native refusée : {erreur}"));
+                    } else {
+                        self.journal("Association native : appareil appairé");
+                    }
+                    drop(place);
+                    self.liberer_association(&annulee);
+                    if accepte {
+                        self.rafraichir_appareils();
+                    }
+                    return;
+                }
+            }
+        }
     }
 
     /// Attend la demande d'appairage qui porte le jeton du QR code, puis donne le code au moteur

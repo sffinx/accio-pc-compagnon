@@ -27,6 +27,18 @@ pub struct Appareil {
     pub expires_unix: Option<i64>,
 }
 
+/// Demande chiffrée d’un appareil non encore associé. Le nom peut porter le secret du QR.
+#[derive(Deserialize)]
+struct DemandeNative {
+    id: u32,
+    name: String,
+    fingerprint: String,
+    source: String,
+    relayed: bool,
+    unfamiliar_origin: bool,
+    origin: Option<String>,
+}
+
 /// État administratif local ; aucun identifiant de session fourni par le téléphone.
 #[derive(Deserialize)]
 pub struct Session {
@@ -143,6 +155,59 @@ impl Natif {
         self.controle
             .requete("DELETE", "/api/v1/native/pair", None)
             .map(|_| ())
+    }
+
+    /// Approuve uniquement la demande portant le secret du QR, sur le réseau local.
+    /// L’empreinte et le nom observés sont revérifiés dans le moteur lors de la mutation.
+    pub fn approuver_jeton(&self, jeton: &str, nom: &str) -> Result<Option<String>, String> {
+        if jeton.len() != 16
+            || !jeton
+                .bytes()
+                .all(|c| b"ABCDEFGHIJKLMNOPQRSTUVWXYZ234567".contains(&c))
+        {
+            return Err("jeton d’association invalide".into());
+        }
+        if nom.is_empty() || nom.len() > 128 || nom.chars().any(char::is_control) {
+            return Err("nom d’appareil invalide".into());
+        }
+        let demandes: Vec<DemandeNative> = serde_json::from_value(self.controle.requete(
+            "GET",
+            "/api/v1/native/pending",
+            None,
+        )?)
+        .map_err(|e| format!("demandes d’association invalides : {e}"))?;
+        let mut correspondantes = demandes.iter().filter(|d| d.name == jeton);
+        let Some(d) = correspondantes.next() else {
+            return Ok(None);
+        };
+        if correspondantes.next().is_some()
+            || d.id == 0
+            || d.fingerprint.len() != 64
+            || !d.fingerprint.bytes().all(|c| c.is_ascii_hexdigit())
+            || d.source != "lan"
+            || d.relayed
+            || d.unfamiliar_origin
+            || d.origin.is_some()
+        {
+            return Err("demande d’association ambiguë ou non locale".into());
+        }
+        let appareil: Appareil = serde_json::from_value(self.controle.requete(
+            "POST",
+            &format!("/api/v1/native/pending/{}/approve", d.id),
+            Some(json!({"name":nom, "expected_fingerprint":d.fingerprint,
+                "expected_name":jeton, "grants":511})),
+        )?)
+        .map_err(|e| format!("confirmation d’association invalide : {e}"))?;
+        if !appareil.fingerprint.eq_ignore_ascii_case(&d.fingerprint)
+            || !appareil.credential.eq_ignore_ascii_case(&d.fingerprint)
+            || appareil.name != nom
+            || appareil.grants != Some(511)
+            || appareil.expires_unix.is_some()
+            || appareil.next_credential.is_some()
+        {
+            return Err("confirmation d’association différente de la demande".into());
+        }
+        Ok(Some(appareil.fingerprint))
     }
 
     pub fn appareils(&self) -> Result<Vec<Appareil>, String> {

@@ -78,6 +78,10 @@ pub trait Hote: Send + Sync + 'static {
     }
     /// Certificat et clé du moteur
     fn identite(&self) -> Result<Arc<Identite>, String>;
+    /// Identité native additionnelle d'un PC migré, sélectionnée par son empreinte en SNI.
+    fn identite_native(&self) -> Option<Arc<Identite>> {
+        None
+    }
     /// Nom dans le moteur de l'appareil appairé et activé qui présente ce certificat
     fn appareil(&self, certificat: &[u8]) -> Result<Option<String>, String>;
     fn presse_papiers(&self) -> &dyn PressePapiers;
@@ -219,16 +223,73 @@ impl Partage {
             hote: Arc::clone(&self.hote),
             algorithmes: fournisseur.signature_verification_algorithms,
         });
+        let resolver = IdentitesTls::nouveau(&identite, self.hote.identite_native().as_deref())?;
         let mut config = ServerConfig::builder_with_provider(fournisseur)
             .with_safe_default_protocol_versions()
             .map_err(|e| format!("TLS : {e}"))?
             .with_client_cert_verifier(verificateur)
-            .with_single_cert(vec![identite.certificat.clone()], identite.cle.clone_key())
-            .map_err(|e| format!("identité du PC : {e}"))?;
+            .with_cert_resolver(Arc::new(resolver));
         // Chaque connexion refait la poignée de main entière : l'appareil y est revérifié
         config.session_storage = Arc::new(rustls::server::NoServerSessionStorage {});
         config.send_tls13_tickets = 0;
         Ok(Arc::new(config))
+    }
+}
+
+/// Nom de sélection seulement : la confiance reste fondée sur le certificat épinglé.
+fn nom_identite(certificat: &[u8]) -> String {
+    let empreinte = ring::digest::digest(&ring::digest::SHA256, certificat);
+    let hex: String = empreinte
+        .as_ref()
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect();
+    format!("accio.{}.{}", &hex[..32], &hex[32..])
+}
+
+struct IdentitesTls {
+    principale: Arc<rustls::sign::CertifiedKey>,
+    native: Option<(String, Arc<rustls::sign::CertifiedKey>)>,
+}
+
+impl std::fmt::Debug for IdentitesTls {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("IdentitesTls")
+    }
+}
+
+impl IdentitesTls {
+    fn nouveau(principale: &Identite, native: Option<&Identite>) -> Result<Self, String> {
+        let fournisseur = rustls::crypto::ring::default_provider();
+        let charger = |identite: &Identite| {
+            rustls::sign::CertifiedKey::from_der(
+                vec![identite.certificat.clone()],
+                identite.cle.clone_key(),
+                &fournisseur,
+            )
+            .map(Arc::new)
+            .map_err(|e| format!("identité du PC : {e}"))
+        };
+        Ok(Self {
+            principale: charger(principale)?,
+            native: native
+                .map(|i| charger(i).map(|cle| (nom_identite(&i.certificat), cle)))
+                .transpose()?,
+        })
+    }
+}
+
+impl rustls::server::ResolvesServerCert for IdentitesTls {
+    fn resolve(
+        &self,
+        hello: rustls::server::ClientHello<'_>,
+    ) -> Option<Arc<rustls::sign::CertifiedKey>> {
+        if let Some((nom, cle)) = &self.native
+            && hello.server_name() == Some(nom.as_str())
+        {
+            return Some(Arc::clone(cle));
+        }
+        Some(Arc::clone(&self.principale))
     }
 }
 
@@ -1010,6 +1071,16 @@ pub mod client {
         certificat: CertificateDer<'static>,
         cle: PrivateKeyDer<'static>,
     ) -> Result<BufReader<Flux>, String> {
+        connecter_avec_nom(adresse, certificat_pc, certificat, cle, "accio-pc".into())
+    }
+
+    pub fn connecter_avec_nom(
+        adresse: SocketAddr,
+        certificat_pc: CertificateDer<'static>,
+        certificat: CertificateDer<'static>,
+        cle: PrivateKeyDer<'static>,
+        nom: String,
+    ) -> Result<BufReader<Flux>, String> {
         let fournisseur = Arc::new(rustls::crypto::ring::default_provider());
         let epingle = Arc::new(crate::moteur::CertificatEpingle {
             attendu: certificat_pc,
@@ -1022,7 +1093,7 @@ pub mod client {
             .with_custom_certificate_verifier(epingle)
             .with_client_auth_cert(vec![certificat], cle)
             .map_err(|e| format!("identité de l'appareil : {e}"))?;
-        let nom = ServerName::try_from("accio-pc").map_err(|e| e.to_string())?;
+        let nom = ServerName::try_from(nom).map_err(|e| e.to_string())?;
         let conn = ClientConnection::new(Arc::new(config), nom).map_err(|e| e.to_string())?;
         let sock = TcpStream::connect_timeout(&adresse, Duration::from_secs(5))
             .map_err(|e| format!("connexion : {e}"))?;
@@ -1334,6 +1405,8 @@ pub struct HoteService {
     port_natif: u16,
     /// Épinglage Accio conservé pendant la migration ; autorisations fournies par le moteur natif.
     identite_historique: Option<[u8; 32]>,
+    /// Identité native déjà vérifiée avant de conserver l'identité historique.
+    identite_native: Option<Arc<Identite>>,
     /// Identité lue, avec la taille et la date de ses fichiers
     identite: Mutex<Option<(Vec<Signature>, Arc<Identite>)>>,
     ecran: Mutex<Option<(Option<std::time::SystemTime>, EtatEcran)>>,
@@ -1353,6 +1426,7 @@ impl HoteService {
             natif: None,
             port_natif: 0,
             identite_historique: None,
+            identite_native: None,
             identite: Mutex::new(None),
             ecran: Mutex::new(None),
         }
@@ -1386,6 +1460,10 @@ impl HoteService {
         if self.natif.is_none() {
             return Err("migration d’identité sans moteur natif".into());
         }
+        if self.identite_historique.is_some() {
+            return Err("identité historique déjà conservée".into());
+        }
+        self.identite_native = Some(self.identite()?);
         self.dossier = dossier;
         self.identite_historique = Some(empreinte);
         self.identite = Mutex::new(None);
@@ -1405,6 +1483,9 @@ fn signature(chemin: &std::path::Path) -> Signature {
 
 #[cfg(windows)]
 impl Hote for HoteService {
+    fn identite_native(&self) -> Option<Arc<Identite>> {
+        self.identite_native.clone()
+    }
     fn fermer_bureau(&self) -> Result<bool, String> {
         let Some(moteur) = &self.natif else {
             return Ok(false);
@@ -1610,6 +1691,7 @@ mod tests {
 
     struct FauxHote {
         pc: Certifie,
+        native: Mutex<Option<Arc<Identite>>>,
         appareils: Mutex<Vec<(Vec<u8>, String)>>,
         presse: FauxPressePapiers,
         etat: Mutex<Value>,
@@ -1623,6 +1705,9 @@ mod tests {
     }
 
     impl Hote for FauxHote {
+        fn identite_native(&self) -> Option<Arc<Identite>> {
+            self.native.lock().unwrap().clone()
+        }
         fn fermer_bureau(&self) -> Result<bool, String> {
             self.fermeture.lock().unwrap().clone()
         }
@@ -1691,6 +1776,7 @@ mod tests {
             let iphone = Certifie::nouveau("iphone");
             let hote = Arc::new(FauxHote {
                 pc: Certifie::nouveau("accio-pc"),
+                native: Mutex::new(None),
                 appareils: Mutex::new(vec![(iphone.certificat.to_vec(), "iPhone".into())]),
                 presse: FauxPressePapiers::default(),
                 etat: Mutex::new(json!({"nom": "PC", "moteur": "pret"})),
@@ -1741,6 +1827,37 @@ mod tests {
         fn journal(&self) -> String {
             self.hote.journal.lock().expect("verrou").join("\n")
         }
+    }
+
+    #[test]
+    fn identites_native_et_historique_gardent_les_memes_autorisations() {
+        let b = Banc::nouveau();
+        let native = Certifie::nouveau("natif");
+        *b.hote.native.lock().unwrap() = Some(Arc::new(Identite {
+            certificat: native.certificat.clone(),
+            cle: native.cle(),
+        }));
+        let connecter = |certificat_pc: CertificateDer<'static>, nom: String, qui: &Certifie| {
+            let mut flux = client::connecter_avec_nom(
+                b.serveur.adresse(),
+                certificat_pc,
+                qui.certificat.clone(),
+                qui.cle(),
+                nom,
+            )?;
+            client::envoyer(&mut flux, b"MBSEQ1\n")?;
+            client::ligne(&mut flux)
+        };
+        assert!(connecter(b.hote.pc.certificat.clone(), "accio-pc".into(), &b.iphone).is_ok());
+        let nom = nom_identite(&native.certificat);
+        assert!(connecter(native.certificat.clone(), nom.clone(), &b.iphone).is_ok());
+        assert!(connecter(native.certificat.clone(), "inconnu".into(), &b.iphone).is_err());
+        assert!(connecter(b.hote.pc.certificat.clone(), nom.clone(), &b.iphone).is_err());
+        let inconnu = Certifie::nouveau("inconnu");
+        assert!(connecter(native.certificat.clone(), nom.clone(), &inconnu).is_err());
+        b.hote.appareils.lock().unwrap().clear();
+        assert!(connecter(native.certificat.clone(), nom, &b.iphone).is_err());
+        assert!(connecter(b.hote.pc.certificat.clone(), "accio-pc".into(), &b.iphone).is_err());
     }
 
     #[test]
