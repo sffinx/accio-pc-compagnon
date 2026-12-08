@@ -204,7 +204,7 @@ impl Composant for PiloteManette {
             return Err("Le bus de manette est apparu pendant l'installation.".into());
         }
         let octets = crate::mises_a_jour::lire_borne(&self.installateur, 64 * 1024 * 1024)?;
-        let empreinte: String = ring::digest::digest(&ring::digest::SHA256, &octets)
+        let empreinte: String = aws_lc_rs::digest::digest(&aws_lc_rs::digest::SHA256, &octets)
             .as_ref()
             .iter()
             .map(|b| format!("{b:02x}"))

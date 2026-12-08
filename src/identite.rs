@@ -66,7 +66,7 @@ fn decoder_natif(clair: &[u8]) -> Result<Identite, String> {
             .map_err(|_| "certificat natif invalide".to_owned())?;
         let cle = PrivateKeyDer::from_pem_slice(&cle_pem)
             .map_err(|_| "clé native invalide".to_owned())?;
-        let fournisseur = rustls::crypto::ring::default_provider();
+        let fournisseur = rustls::crypto::aws_lc_rs::default_provider();
         let signature = fournisseur
             .key_provider
             .load_private_key(cle.clone_key())

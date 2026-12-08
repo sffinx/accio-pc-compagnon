@@ -13,9 +13,11 @@ fn nom_publie_valide(nom: &str) -> bool {
 
 fn empreinte(inf: &Path) -> Result<Vec<u8>, String> {
     let octets = crate::mises_a_jour::lire_borne(inf, 2 * 1024 * 1024)?;
-    Ok(ring::digest::digest(&ring::digest::SHA256, &octets)
-        .as_ref()
-        .to_vec())
+    Ok(
+        aws_lc_rs::digest::digest(&aws_lc_rs::digest::SHA256, &octets)
+            .as_ref()
+            .to_vec(),
+    )
 }
 
 /// Les INF publiés sont des copies du fichier d'origine ; aucune sortie localisée n'est analysée.

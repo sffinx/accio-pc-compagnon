@@ -180,7 +180,7 @@ fn verifier_flux_reel(
     let identite = rcgen::generate_simple_self_signed(vec!["accio-test".into()])
         .expect("identité de laboratoire");
     let empreinte: [u8; 32] =
-        ring::digest::digest(&ring::digest::SHA256, identite.cert.der().as_ref())
+        aws_lc_rs::digest::digest(&aws_lc_rs::digest::SHA256, identite.cert.der().as_ref())
             .as_ref()
             .try_into()
             .expect("SHA256");
@@ -391,13 +391,14 @@ fn serveur_identite_avant_reponse(
 ) -> (CertificateDer<'static>, u16, thread::JoinHandle<()>) {
     let certificat = c.cert.der().clone();
     let cle = PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(c.signing_key.serialize_der()));
-    let config =
-        ServerConfig::builder_with_provider(Arc::new(rustls::crypto::ring::default_provider()))
-            .with_safe_default_protocol_versions()
-            .expect("TLS")
-            .with_no_client_auth()
-            .with_single_cert(vec![certificat.clone()], cle)
-            .expect("identité");
+    let config = ServerConfig::builder_with_provider(Arc::new(
+        rustls::crypto::aws_lc_rs::default_provider(),
+    ))
+    .with_safe_default_protocol_versions()
+    .expect("TLS")
+    .with_no_client_auth()
+    .with_single_cert(vec![certificat.clone()], cle)
+    .expect("identité");
     let listener = TcpListener::bind("127.0.0.1:0").expect("écoute locale");
     let port = listener.local_addr().expect("port").port();
     listener.set_nonblocking(true).expect("attente bornée");
@@ -521,7 +522,7 @@ fn controle_natif_epingle_et_appairage_cible() {
     let client = Natif::ouvrir(cert.clone(), port, JETON).expect("client");
     assert_eq!(
         client.empreinte().as_slice(),
-        ring::digest::digest(&ring::digest::SHA256, &cert).as_ref()
+        aws_lc_rs::digest::digest(&aws_lc_rs::digest::SHA256, &cert).as_ref()
     );
     assert!(client.appairage().expect("état").enabled);
     let fenetre = client
@@ -541,7 +542,7 @@ fn controle_natif_epingle_et_appairage_cible() {
 fn autorisation_suit_rotation_expiration_et_droits() {
     let c = rcgen::generate_simple_self_signed(vec!["client".into()]).expect("identité");
     let der = c.cert.der();
-    let fp = hex(ring::digest::digest(&ring::digest::SHA256, der)
+    let fp = hex(aws_lc_rs::digest::digest(&aws_lc_rs::digest::SHA256, der)
         .as_ref()
         .try_into()
         .unwrap());
@@ -606,7 +607,7 @@ fn autorisation_suit_rotation_expiration_et_droits() {
 fn autorisation_relit_le_moteur_sans_cache_apres_revocation() {
     let c = rcgen::generate_simple_self_signed(vec!["client".into()]).expect("identité");
     let der = c.cert.der();
-    let fp = hex(ring::digest::digest(&ring::digest::SHA256, der)
+    let fp = hex(aws_lc_rs::digest::digest(&aws_lc_rs::digest::SHA256, der)
         .as_ref()
         .try_into()
         .unwrap());
@@ -649,10 +650,12 @@ fn verifier_canal_identite(historique: bool) {
     use crate::collage::{Evenements, Hote, HoteService, Serveur, client};
     let pc = rcgen::generate_simple_self_signed(vec!["localhost".into()]).unwrap();
     let tel = rcgen::generate_simple_self_signed(vec!["client".into()]).unwrap();
-    let fp = hex(ring::digest::digest(&ring::digest::SHA256, tel.cert.der())
-        .as_ref()
-        .try_into()
-        .unwrap());
+    let fp = hex(
+        aws_lc_rs::digest::digest(&aws_lc_rs::digest::SHA256, tel.cert.der())
+            .as_ref()
+            .try_into()
+            .unwrap(),
+    );
     let connu = json!([{"name":"Téléphone","fingerprint":fp,"credential":fp}]);
     let reponses = [connu.clone(), connu, json!([])];
     let (cert, port, fil) = serveur_identite(
@@ -706,7 +709,7 @@ fn verifier_canal_identite(historique: bool) {
         let ancien = rcgen::generate_simple_self_signed(vec!["ancien-pc".into()]).unwrap();
         std::fs::create_dir(&ancien_dossier).unwrap();
         ecrire_identite_historique(&ancien_dossier, &ancien);
-        let empreinte = ring::digest::digest(&ring::digest::SHA256, ancien.cert.der());
+        let empreinte = aws_lc_rs::digest::digest(&aws_lc_rs::digest::SHA256, ancien.cert.der());
         hote = hote
             .conserver_identite_historique(
                 ancien_dossier.clone(),

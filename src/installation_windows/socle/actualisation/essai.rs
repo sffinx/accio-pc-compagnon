@@ -1,7 +1,7 @@
 //! Exercice élevé de deux dossiers de version et de la reprise du reçu précédent.
 use super::*;
 use crate::installation::{Composant, Recu};
-use ring::signature::{Ed25519KeyPair, KeyPair};
+use aws_lc_rs::signature::{Ed25519KeyPair, KeyPair};
 use std::os::windows::fs::OpenOptionsExt;
 
 fn poser(source: &Path, dossier: &Path, m: &Manifeste, cle: &Ed25519KeyPair) -> Result<(), String> {
@@ -32,7 +32,7 @@ fn activation_et_reprise_windows() -> Result<(), String> {
         return Err("Environnement d'essai occupé.".into());
     }
     let base = crate::ports::choisir().ok_or("Aucune plage disponible.")?;
-    let pkcs8 = Ed25519KeyPair::generate_pkcs8(&ring::rand::SystemRandom::new())
+    let pkcs8 = Ed25519KeyPair::generate_pkcs8(&aws_lc_rs::rand::SystemRandom::new())
         .map_err(|e| e.to_string())?;
     let cle = Ed25519KeyPair::from_pkcs8(pkcs8.as_ref()).map_err(|e| e.to_string())?;
     let publique = cle.public_key().as_ref();

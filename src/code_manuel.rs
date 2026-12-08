@@ -18,10 +18,10 @@
 use std::io::{BufRead, Write};
 use std::sync::Mutex;
 
+use aws_lc_rs::aead::{Aad, CHACHA20_POLY1305, LessSafeKey, Nonce, UnboundKey};
+use aws_lc_rs::hmac;
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as B64;
-use ring::aead::{Aad, CHACHA20_POLY1305, LessSafeKey, Nonce, UnboundKey};
-use ring::hmac;
 use serde_json::{Value, json};
 use spake2::{Ed25519Group, Identity, Password, Spake2};
 

@@ -139,7 +139,7 @@ mod tests {
         std::fs::create_dir(&cible).expect("cible");
         std::fs::write(source.join("accio-pc.exe"), b"contenu").expect("source");
         std::fs::write(source.join("indesirable.exe"), b"autre").expect("autre");
-        let empreinte = ring::digest::digest(&ring::digest::SHA256, b"contenu")
+        let empreinte = aws_lc_rs::digest::digest(&aws_lc_rs::digest::SHA256, b"contenu")
             .as_ref()
             .iter()
             .map(|b| format!("{b:02x}"))

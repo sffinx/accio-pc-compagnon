@@ -74,7 +74,7 @@ fn verifier_avec_cle(
     if octets.len() > MANIFESTE_MAX || signature.len() != 64 {
         return Err("Taille du manifeste ou de sa signature refusée.".into());
     }
-    ring::signature::UnparsedPublicKey::new(&ring::signature::ED25519, cle)
+    aws_lc_rs::signature::UnparsedPublicKey::new(&aws_lc_rs::signature::ED25519, cle)
         .verify(octets, signature)
         .map_err(|_| "Signature du manifeste refusée.")?;
     let m: Manifeste =
@@ -398,7 +398,7 @@ fn verifier_fichier(f: &Fichier, dossier: &Path) -> Result<(), String> {
     if fichier.metadata().map_err(|e| e.to_string())?.len() != f.taille || f.taille > FICHIER_MAX {
         return Err("Taille différente du manifeste signé.".into());
     }
-    let mut h = ring::digest::Context::new(&ring::digest::SHA256);
+    let mut h = aws_lc_rs::digest::Context::new(&aws_lc_rs::digest::SHA256);
     let mut lus = 0u64;
     let mut tampon = [0u8; 16384];
     loop {
@@ -429,10 +429,10 @@ fn verifier_fichier(f: &Fichier, dossier: &Path) -> Result<(), String> {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
-    use ring::signature::{Ed25519KeyPair, KeyPair};
+    use aws_lc_rs::signature::{Ed25519KeyPair, KeyPair};
 
     fn cle() -> Ed25519KeyPair {
-        let pkcs8 = Ed25519KeyPair::generate_pkcs8(&ring::rand::SystemRandom::new())
+        let pkcs8 = Ed25519KeyPair::generate_pkcs8(&aws_lc_rs::rand::SystemRandom::new())
             .expect("clé temporaire");
         Ed25519KeyPair::from_pkcs8(pkcs8.as_ref()).expect("clé")
     }
@@ -581,7 +581,7 @@ pub(crate) mod tests {
         let dossier = std::env::temp_dir().join(format!("accio-paquet-{}", std::process::id()));
         std::fs::create_dir(&dossier).expect("dossier");
         let mut m = manifeste();
-        m.fichiers[0].sha256 = ring::digest::digest(&ring::digest::SHA256, b"abc")
+        m.fichiers[0].sha256 = aws_lc_rs::digest::digest(&aws_lc_rs::digest::SHA256, b"abc")
             .as_ref()
             .iter()
             .map(|b| format!("{b:02x}"))
@@ -669,7 +669,7 @@ pub(crate) mod tests {
             m.fichiers.push(Fichier {
                 chemin: nom.into(),
                 taille: contenu.len() as u64,
-                sha256: ring::digest::digest(&ring::digest::SHA256, contenu)
+                sha256: aws_lc_rs::digest::digest(&aws_lc_rs::digest::SHA256, contenu)
                     .as_ref()
                     .iter()
                     .map(|b| format!("{b:02x}"))

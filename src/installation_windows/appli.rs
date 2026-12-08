@@ -26,7 +26,7 @@ fn empreinte(fichier: &Path) -> Result<String, String> {
     super::fichiers::ordinaire(fichier, false)?;
     let mut entree =
         std::fs::File::open(fichier).map_err(|e| format!("Lecture de l'application : {e}"))?;
-    let mut h = ring::digest::Context::new(&ring::digest::SHA256);
+    let mut h = aws_lc_rs::digest::Context::new(&aws_lc_rs::digest::SHA256);
     let mut total = 0u64;
     let mut tampon = [0; 16384];
     loop {

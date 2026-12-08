@@ -16,6 +16,15 @@ et l'étend par des messages versionnés et le code manuel d'association.
 
 ### TLS mutuel
 
+- rustls 0.23.48 et AWS-LC privilégient l’échange hybride X25519 + ML-KEM-768 en TLS 1.3.
+  Les clients classiques TLS 1.3 et TLS 1.2 restent compatibles : leur échange n’est pas
+  post-quantique. L’épinglage, les identités, les signatures et le protocole applicatif restent
+  inchangés. Cette évolution protège l’échange de clés ; elle ne rend pas les signatures RSA,
+  ECDSA ou Ed25519 ni l’association SPAKE2 résistantes à un adversaire quantique actif.
+- Tests : groupe négocié vérifié par une vraie connexion rustls, compatibilité TLS classique,
+  et interopérabilité OpenSSL 3.5+ via `ACCIO_TEST_OPENSSL` et le test spécialisé
+  `canal_hybride_interopere_avec_openssl`. Le banc iOS impose séparément les trois modes
+  et exécute le transport de production avec une identité cliente RSA 2048.
 - TLS 1.3 ou 1.2 (rustls). Le PC présente **le certificat du moteur** : celui que l'appli a
   épinglé à l'appairage (et dont le QR code porte l'empreinte). Sa clé est chiffrée par DPAPI
   avec la clé de la machine (`cle.dpapi`, correctif `moteur/correctifs/04-cle-dpapi.patch`) ;

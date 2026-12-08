@@ -42,7 +42,7 @@ struct Migration {
 }
 
 fn empreinte(octets: &[u8]) -> String {
-    ring::digest::digest(&ring::digest::SHA256, octets)
+    aws_lc_rs::digest::digest(&aws_lc_rs::digest::SHA256, octets)
         .as_ref()
         .iter()
         .map(|b| format!("{b:02x}"))

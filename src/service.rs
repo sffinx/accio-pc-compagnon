@@ -468,7 +468,7 @@ fn superviser_collage(
                 use rustls::pki_types::{CertificateDer, pem::PemObject};
                 let certificat = CertificateDer::from_pem_file(&certificat)
                     .map_err(|e| format!("certificat historique illisible : {e}"))?;
-                let empreinte = ring::digest::digest(&ring::digest::SHA256, &certificat);
+                let empreinte = aws_lc_rs::digest::digest(&aws_lc_rs::digest::SHA256, &certificat);
                 let mut epingle = [0; 32];
                 epingle.copy_from_slice(empreinte.as_ref());
                 hote.conserver_identite_historique(dossier, epingle)

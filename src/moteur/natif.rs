@@ -265,7 +265,7 @@ fn appareil_autorise(
     if certificat.is_empty() {
         return Ok(None);
     }
-    let empreinte = ring::digest::digest(&ring::digest::SHA256, certificat);
+    let empreinte = aws_lc_rs::digest::digest(&aws_lc_rs::digest::SHA256, certificat);
     let empreinte: &[u8; 32] = empreinte
         .as_ref()
         .try_into()

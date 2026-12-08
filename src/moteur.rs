@@ -80,10 +80,10 @@ impl Moteur {
     ) -> Result<Self, String> {
         let mut empreinte = [0u8; 32];
         empreinte.copy_from_slice(
-            ring::digest::digest(&ring::digest::SHA256, certificat.as_ref()).as_ref(),
+            aws_lc_rs::digest::digest(&aws_lc_rs::digest::SHA256, certificat.as_ref()).as_ref(),
         );
 
-        let fournisseur = Arc::new(rustls::crypto::ring::default_provider());
+        let fournisseur = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
         let verificateur = Arc::new(CertificatEpingle {
             attendu: certificat,
             algorithmes: fournisseur.signature_verification_algorithms,

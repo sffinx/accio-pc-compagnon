@@ -94,11 +94,12 @@ pub fn verifier_native(fichier: &Path, admis: &[String]) -> Result<(), String> {
                     Err("Certificat d'éditeur invalide.".into())
                 } else {
                     let der = std::slice::from_raw_parts(c.pbCertEncoded, c.cbCertEncoded as usize);
-                    let empreinte: String = ring::digest::digest(&ring::digest::SHA256, der)
-                        .as_ref()
-                        .iter()
-                        .map(|b| format!("{b:02x}"))
-                        .collect();
+                    let empreinte: String =
+                        aws_lc_rs::digest::digest(&aws_lc_rs::digest::SHA256, der)
+                            .as_ref()
+                            .iter()
+                            .map(|b| format!("{b:02x}"))
+                            .collect();
                     editeur_admis(&empreinte, admis)
                 }
             }

@@ -218,7 +218,7 @@ impl Partage {
 
     fn config_tls(self: &Arc<Self>) -> Result<Arc<ServerConfig>, String> {
         let identite = self.hote.identite()?;
-        let fournisseur = Arc::new(rustls::crypto::ring::default_provider());
+        let fournisseur = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
         let verificateur = Arc::new(AppareilAppaire {
             hote: Arc::clone(&self.hote),
             algorithmes: fournisseur.signature_verification_algorithms,
@@ -238,7 +238,7 @@ impl Partage {
 
 /// Nom de sélection seulement : la confiance reste fondée sur le certificat épinglé.
 fn nom_identite(certificat: &[u8]) -> String {
-    let empreinte = ring::digest::digest(&ring::digest::SHA256, certificat);
+    let empreinte = aws_lc_rs::digest::digest(&aws_lc_rs::digest::SHA256, certificat);
     let hex: String = empreinte
         .as_ref()
         .iter()
@@ -260,7 +260,7 @@ impl std::fmt::Debug for IdentitesTls {
 
 impl IdentitesTls {
     fn nouveau(principale: &Identite, native: Option<&Identite>) -> Result<Self, String> {
-        let fournisseur = rustls::crypto::ring::default_provider();
+        let fournisseur = rustls::crypto::aws_lc_rs::default_provider();
         let charger = |identite: &Identite| {
             rustls::sign::CertifiedKey::from_der(
                 vec![identite.certificat.clone()],
@@ -1081,7 +1081,7 @@ pub mod client {
         cle: PrivateKeyDer<'static>,
         nom: String,
     ) -> Result<BufReader<Flux>, String> {
-        let fournisseur = Arc::new(rustls::crypto::ring::default_provider());
+        let fournisseur = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
         let epingle = Arc::new(crate::moteur::CertificatEpingle {
             attendu: certificat_pc,
             algorithmes: fournisseur.signature_verification_algorithms,
@@ -1529,7 +1529,8 @@ impl Hote for HoteService {
                 .read_to_end(&mut chiffre)
                 .map_err(|e| format!("identité native illisible : {e}"))?;
             let identite = crate::identite::dechiffrer_natif(&chiffre)?;
-            let empreinte = ring::digest::digest(&ring::digest::SHA256, &identite.certificat);
+            let empreinte =
+                aws_lc_rs::digest::digest(&aws_lc_rs::digest::SHA256, &identite.certificat);
             if empreinte.as_ref() != moteur.empreinte() {
                 return Err("identité native différente du moteur épinglé".into());
             }
@@ -1537,7 +1538,8 @@ impl Hote for HoteService {
         } else {
             let identite = crate::identite::charger(&self.dossier)?;
             if let Some(attendue) = self.identite_historique {
-                let empreinte = ring::digest::digest(&ring::digest::SHA256, &identite.certificat);
+                let empreinte =
+                    aws_lc_rs::digest::digest(&aws_lc_rs::digest::SHA256, &identite.certificat);
                 if empreinte.as_ref() != attendue {
                     return Err("identité historique différente de l’épinglage conservé".into());
                 }
@@ -2076,6 +2078,146 @@ mod tests {
     }
 
     #[test]
+    fn canal_negocie_un_echange_hybride_post_quantique() {
+        let b = Banc::nouveau();
+        let mut flux = b.client(&b.iphone).expect("connexion authentifiée");
+        assert_eq!(
+            flux.get_ref()
+                .conn
+                .negotiated_key_exchange_group()
+                .map(|g| g.name()),
+            Some(rustls::NamedGroup::X25519MLKEM768)
+        );
+        assert_eq!(
+            flux.get_ref().conn.protocol_version(),
+            Some(rustls::ProtocolVersion::TLSv1_3)
+        );
+        client::envoyer(&mut flux, b"MBSEQ1\n").expect("envoi");
+        assert_eq!(client::ligne(&mut flux).expect("réponse"), "MBSEQ 0");
+    }
+
+    #[test]
+    #[ignore = "OpenSSL 3.5+ explicite, identités éphémères et connexion locale"]
+    fn canal_hybride_interopere_avec_openssl() {
+        use base64::Engine;
+        use std::process::{Command, Stdio};
+        let openssl = std::env::var_os("ACCIO_TEST_OPENSSL").expect("chemin OpenSSL explicite");
+        let b = Banc::nouveau();
+        let dossier =
+            std::env::temp_dir().join(format!("accio-tls-{:016x}", getrandom::u64().unwrap()));
+        std::fs::create_dir(&dossier).unwrap();
+        let pem = |nom: &str, genre: &str, der: &[u8]| {
+            let texte = base64::engine::general_purpose::STANDARD.encode(der);
+            let lignes = texte
+                .as_bytes()
+                .chunks(64)
+                .map(|c| std::str::from_utf8(c).unwrap())
+                .collect::<Vec<_>>()
+                .join("\n");
+            let chemin = dossier.join(nom);
+            std::fs::write(
+                &chemin,
+                format!("-----BEGIN {genre}-----\n{lignes}\n-----END {genre}-----\n"),
+            )
+            .unwrap();
+            chemin
+        };
+        let pc = pem("pc.pem", "CERTIFICATE", &b.hote.pc.certificat);
+        let cert = pem("client.pem", "CERTIFICATE", &b.iphone.certificat);
+        let cle = pem("client.key", "PRIVATE KEY", &b.iphone.cle);
+        let mut enfant = Command::new(openssl)
+            .args([
+                "s_client",
+                "-connect",
+                &b.serveur.adresse().to_string(),
+                "-servername",
+                "accio-pc",
+                "-verify_hostname",
+                "accio-pc",
+                "-verify_return_error",
+                "-tls1_3",
+                "-groups",
+                "X25519MLKEM768",
+                "-brief",
+                "-ign_eof",
+            ])
+            .arg("-CAfile")
+            .arg(pc)
+            .arg("-cert")
+            .arg(cert)
+            .arg("-key")
+            .arg(cle)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        enfant.stdin.take().unwrap().write_all(b"MBSEQ1\n").unwrap();
+        let limite = Instant::now() + Duration::from_secs(10);
+        while enfant.try_wait().unwrap().is_none() && Instant::now() < limite {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        if enfant.try_wait().unwrap().is_none() {
+            enfant.kill().unwrap();
+        }
+        let resultat = enfant.wait_with_output().unwrap();
+        for nom in ["pc.pem", "client.pem", "client.key"] {
+            std::fs::remove_file(dossier.join(nom)).unwrap();
+        }
+        std::fs::remove_dir(dossier).unwrap();
+        let diagnostic = String::from_utf8_lossy(&resultat.stderr);
+        assert!(resultat.status.success(), "{diagnostic}");
+        assert!(
+            diagnostic.contains("TLSv1.3") && diagnostic.contains("X25519MLKEM768"),
+            "{diagnostic}"
+        );
+        assert_eq!(String::from_utf8_lossy(&resultat.stdout).trim(), "MBSEQ 0");
+    }
+
+    #[test]
+    fn canal_accepte_les_clients_classiques_tls12_et_tls13() {
+        use rustls::{ClientConfig, ClientConnection, StreamOwned};
+        for version in [&rustls::version::TLS13, &rustls::version::TLS12] {
+            let b = Banc::nouveau();
+            let mut fournisseur = rustls::crypto::aws_lc_rs::default_provider();
+            fournisseur
+                .kx_groups
+                .retain(|g| g.name() == rustls::NamedGroup::secp256r1);
+            let epingle = Arc::new(crate::moteur::CertificatEpingle {
+                attendu: b.hote.pc.certificat.clone(),
+                algorithmes: fournisseur.signature_verification_algorithms,
+            });
+            let config = ClientConfig::builder_with_provider(Arc::new(fournisseur))
+                .with_protocol_versions(&[version])
+                .unwrap()
+                .dangerous()
+                .with_custom_certificate_verifier(epingle)
+                .with_client_auth_cert(vec![b.iphone.certificat.clone()], b.iphone.cle())
+                .unwrap();
+            let connexion =
+                ClientConnection::new(Arc::new(config), "accio-pc".try_into().unwrap()).unwrap();
+            let socket = TcpStream::connect(b.serveur.adresse()).unwrap();
+            socket
+                .set_read_timeout(Some(Duration::from_secs(5)))
+                .unwrap();
+            let mut flux = BufReader::new(StreamOwned::new(connexion, socket));
+            client::envoyer(&mut flux, b"MBSEQ1\n").unwrap();
+            assert_eq!(client::ligne(&mut flux).unwrap(), "MBSEQ 0");
+            assert_eq!(
+                flux.get_ref().conn.protocol_version(),
+                Some(version.version)
+            );
+            assert_eq!(
+                flux.get_ref()
+                    .conn
+                    .negotiated_key_exchange_group()
+                    .map(|g| g.name()),
+                Some(rustls::NamedGroup::secp256r1)
+            );
+        }
+    }
+
+    #[test]
     fn seuls_les_appareils_appaires() {
         let b = Banc::nouveau();
         // Certificat inconnu
@@ -2093,7 +2235,7 @@ mod tests {
         );
         assert!(faux.is_err());
         // Sans certificat d'appareil
-        let fournisseur = Arc::new(rustls::crypto::ring::default_provider());
+        let fournisseur = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
         let epingle = Arc::new(crate::moteur::CertificatEpingle {
             attendu: b.hote.pc.certificat.clone(),
             algorithmes: fournisseur.signature_verification_algorithms,

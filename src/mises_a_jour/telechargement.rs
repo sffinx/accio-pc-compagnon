@@ -229,7 +229,7 @@ pub(crate) fn charger(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use ring::signature::{Ed25519KeyPair, KeyPair};
+    use aws_lc_rs::signature::{Ed25519KeyPair, KeyPair};
 
     #[test]
     #[ignore = "connexion HTTPS réelle au serveur du projet curl"]
@@ -270,7 +270,7 @@ mod tests {
         let versions = racine.join("versions");
         std::fs::create_dir(&versions).unwrap();
         let m = crate::mises_a_jour::tests::paquet_test(&source, b"compagnon");
-        let pkcs8 = Ed25519KeyPair::generate_pkcs8(&ring::rand::SystemRandom::new()).unwrap();
+        let pkcs8 = Ed25519KeyPair::generate_pkcs8(&aws_lc_rs::rand::SystemRandom::new()).unwrap();
         let cle = Ed25519KeyPair::from_pkcs8(pkcs8.as_ref()).unwrap();
         let publier = |m: &super::super::Manifeste| {
             let json = serde_json::to_vec(m).unwrap();
