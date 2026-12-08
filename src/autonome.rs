@@ -18,6 +18,8 @@ use windows::core::{PWSTR, w};
 use windows_service::service::{ServiceAccess, ServiceState};
 use windows_service::service_manager::{ServiceManager, ServiceManagerAccess};
 
+mod natif;
+
 pub fn service_actif() -> Result<bool, String> {
     let scm = ServiceManager::local_computer(None::<&str>, ServiceManagerAccess::CONNECT)
         .map_err(|e| crate::service::erreur_systeme("Consultation des services", e))?;
@@ -180,13 +182,7 @@ impl Drop for Hebergeur {
 fn profil() -> Result<PathBuf, String> {
     let chemin =
         installation_windows::dossiers::connu(&FOLDERID_LocalAppData)?.join("Accio PC - Autonome");
-    std::fs::create_dir_all(&chemin).map_err(|e| format!("Création du profil autonome : {e}"))?;
-    installation_windows::fichiers::ordinaire(&chemin, true)?;
-    let sid = canal::sid_du_processus().ok_or("Compte de la session inconnu.")?;
-    crate::dossiers::appliquer(
-        &chemin,
-        &format!("D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;FA;;;{sid})"),
-    )?;
+    crate::dossiers::proteger_compte(&chemin)?;
     Ok(chemin)
 }
 
@@ -215,7 +211,7 @@ pub fn heberger() -> Result<(), String> {
     }
     let racine = profil()?;
     let compagnon = std::env::current_exe().map_err(|e| e.to_string())?;
-    let paquet = installation_windows::appli::composants(&compagnon)?;
+    let (paquet, moteur_natif) = installation_windows::appli::composants(&compagnon)?;
     let moteur = paquet.join("engine");
     let dossier = racine.join("Moteur");
     let journal = racine.join("autonome.log");
@@ -224,20 +220,43 @@ pub fn heberger() -> Result<(), String> {
     if !occupes.is_empty() {
         return Err(format!("Ports déjà occupés : {}.", occupes.join(", ")));
     }
-    let config = config_moteur::preparer_autonome(&config_moteur::Parametres {
-        moteur: &moteur,
-        identifiants: &dossier.join(config_moteur::FICHIER_IDENTIFIANTS),
-        base,
-        compagnon: &compagnon,
-        detaille: false,
-    })?;
+    let config = if moteur_natif {
+        natif::preparer(&racine, &dossier)?;
+        None
+    } else {
+        Some(config_moteur::preparer_autonome(
+            &config_moteur::Parametres {
+                moteur: &moteur,
+                identifiants: &dossier.join(config_moteur::FICHIER_IDENTIFIANTS),
+                base,
+                compagnon: &compagnon,
+                detaille: false,
+            },
+        )?)
+    };
+    let mut commande = if moteur_natif {
+        natif::commande(&moteur, &racine.join("Natif"), base)?
+    } else {
+        let mut commande = Command::new(moteur.join(config_moteur::EXECUTABLE));
+        commande.arg(
+            &config
+                .as_ref()
+                .ok_or("Configuration du moteur absente.")?
+                .config,
+        );
+        commande
+    };
+    let resume = config
+        .as_ref()
+        .map(|c| c.resume.as_str())
+        .unwrap_or("moteur natif du compte");
     let coeur = coeur::Coeur::nouveau(
         coeur::Config {
             racine: racine.clone(),
             journal: journal.clone(),
             moteur: moteur.clone(),
-            moteur_natif: false,
-            identifiants: Some(config.identifiants),
+            moteur_natif,
+            identifiants: config.as_ref().map(|c| c.identifiants.clone()),
             base,
             reseau: true,
             essai: false,
@@ -245,17 +264,22 @@ pub fn heberger() -> Result<(), String> {
         },
         Box::new(Local(journal.clone())),
     );
-    coeur.journal(&format!("Démarrage autonome, {}", config.resume));
-    let mut enfant = Command::new(moteur.join(config_moteur::EXECUTABLE))
-        .arg(config.config)
-        .current_dir(&moteur)
-        .creation_flags(0x0800_0000)
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(ouvrir_journal(&journal)?)
-        .spawn()
-        .map_err(|e| format!("Démarrage du moteur du compte : {e}"))?;
-    coeur.moteur_lance();
+    coeur.journal(&format!("Démarrage autonome, {resume}"));
+    let mut enfant = MoteurCompte(
+        commande
+            .current_dir(&moteur)
+            .creation_flags(0x0800_0000)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(ouvrir_journal(&journal)?)
+            .spawn()
+            .map_err(|e| format!("Démarrage du moteur du compte : {e}"))?,
+    );
+    if moteur_natif {
+        coeur.attendre_moteur_natif(racine.join("Natif"), base + 1);
+    } else {
+        coeur.moteur_lance();
+    }
     let etat = coeur.clone();
     let log = coeur.clone();
     let pont = reseau::Pont::lancer(
@@ -264,18 +288,23 @@ pub fn heberger() -> Result<(), String> {
             dossier: &racine.join("Reseau"),
             nom: &std::env::var("COMPUTERNAME").map_err(|e| e.to_string())?,
             base,
-            natif: false,
+            natif: moteur_natif,
         },
         move |e| etat.pont_etat(e),
         move |s| log.journal(s),
     )?;
     *coeur.pont.lock().map_err(|_| "Pont réseau inaccessible.")? = Some(pont);
-    let serveur = collage::Serveur::demarrer(
-        Arc::new(collage::HoteService::nouveau(
+    let hote = if moteur_natif {
+        natif::canal(&coeur, &mut enfant.0, &racine, &dossier, base)?
+    } else {
+        collage::HoteService::nouveau(
             coeur.clone(),
             crate::presse_papiers::Agent::local(),
             dossier,
-        )),
+        )
+    };
+    let serveur = collage::Serveur::demarrer(
+        Arc::new(hote),
         Arc::default(),
         (
             std::net::Ipv4Addr::UNSPECIFIED,
@@ -304,7 +333,7 @@ pub fn heberger() -> Result<(), String> {
         if unsafe { WaitForSingleObject(arret.0, 300) } == WAIT_OBJECT_0 {
             break Ok(());
         }
-        if let Some(fin) = enfant.try_wait().map_err(|e| e.to_string())? {
+        if let Some(fin) = enfant.0.try_wait().map_err(|e| e.to_string())? {
             break Err(format!("Le moteur autonome s’est arrêté ({fin})."));
         }
         if !coeur
@@ -320,8 +349,7 @@ pub fn heberger() -> Result<(), String> {
     // SÛRETÉ : l’événement reste ouvert pendant la fermeture des clients.
     let _ = unsafe { SetEvent(arret.0) };
     coeur.moteur_arrete(fin.is_err());
-    let _ = enfant.kill();
-    let _ = enfant.wait();
+    drop(enfant);
     serveur.arreter();
     let arret_pont = coeur
         .pont
@@ -335,4 +363,13 @@ pub fn heberger() -> Result<(), String> {
         .map_err(|_| "Arrêt du canal du compte interrompu.")?;
     coeur.journal("Hébergement autonome arrêté");
     arret_pont.and(fin)
+}
+
+/// Même un échec au démarrage du pont ou du canal ferme le moteur du compte.
+struct MoteurCompte(Child);
+impl Drop for MoteurCompte {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
 }

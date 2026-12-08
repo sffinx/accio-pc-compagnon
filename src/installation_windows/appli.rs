@@ -61,12 +61,13 @@ fn verifier_copie(dossier: &Path) -> Result<String, String> {
     Ok(obtenu)
 }
 
-pub(crate) fn composants(exe: &Path) -> Result<PathBuf, String> {
+pub(crate) fn composants(exe: &Path) -> Result<(PathBuf, bool), String> {
     let parent = exe.parent().ok_or("Emplacement du compagnon inconnu.")?;
     let inclus = parent.join(COMPOSANTS);
     if inclus.try_exists().map_err(|e| e.to_string())? {
-        PaquetVerifie::composants_compte(&inclus)?.verifier_version(&inclus)?;
-        return Ok(inclus);
+        let paquet = PaquetVerifie::composants_compte(&inclus)?;
+        paquet.verifier_version(&inclus)?;
+        return Ok((inclus, paquet.manifeste().moteur_natif));
     }
     let paquet = PaquetVerifie::ouvrir(
         parent,
@@ -75,7 +76,7 @@ pub(crate) fn composants(exe: &Path) -> Result<PathBuf, String> {
         crate::materiel::version_windows()?.build,
     )?;
     paquet.verifier_version(parent)?;
-    Ok(parent.to_path_buf())
+    Ok((parent.to_path_buf(), paquet.manifeste().moteur_natif))
 }
 
 fn installer_dans(

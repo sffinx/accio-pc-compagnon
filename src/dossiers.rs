@@ -32,6 +32,20 @@ const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
 /// Crée `chemin` (son parent doit exister) avec le descripteur `sddl`, ou, s'il existe déjà,
 /// vérifie son propriétaire et réapplique ses droits
 pub fn proteger(chemin: &Path, sddl: &str) -> Result<(), String> {
+    proteger_avec_proprietaire(chemin, sddl, false)
+}
+
+/// Stockage autonome : propriétaire et droits du compte courant, jamais ceux du service.
+pub(crate) fn proteger_compte(chemin: &Path) -> Result<(), String> {
+    let sid = crate::canal::sid_du_processus().ok_or("Compte Windows inconnu.")?;
+    proteger_avec_proprietaire(
+        chemin,
+        &format!("O:{sid}D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;FA;;;{sid})"),
+        true,
+    )
+}
+
+fn proteger_avec_proprietaire(chemin: &Path, sddl: &str, compte: bool) -> Result<(), String> {
     let descripteur = Descripteur::depuis(sddl)?;
     let nom = large(chemin);
     let attributs = SECURITY_ATTRIBUTES {
@@ -55,9 +69,48 @@ pub fn proteger(chemin: &Path, sddl: &str) -> Result<(), String> {
             chemin.display()
         ));
     }
-    verifier_proprietaire(chemin, &nom)?;
+    if compte {
+        verifier_compte(&nom, &descripteur)?;
+    } else {
+        verifier_proprietaire(chemin, &nom)?;
+    }
     // Droits réappliqués, protégés : rien n'est hérité de ProgramData
     appliquer_descripteur(chemin, &nom, &descripteur)
+}
+
+fn verifier_compte(nom: &[u16], attendu: &Descripteur) -> Result<(), String> {
+    use windows::Win32::Security::{EqualSid, GetSecurityDescriptorOwner};
+    let mut voulu = PSID::default();
+    let mut defaut = BOOL(0);
+    // SAFETY: descripteur valide pendant la comparaison des SID.
+    unsafe { GetSecurityDescriptorOwner(attendu.0, &mut voulu, &mut defaut) }
+        .map_err(|e| format!("Propriétaire attendu : {e}"))?;
+    let mut actuel = PSID::default();
+    let mut sd = PSECURITY_DESCRIPTOR::default();
+    // SAFETY: nom terminé par zéro ; allocation Windows libérée après comparaison.
+    unsafe {
+        GetNamedSecurityInfoW(
+            PCWSTR(nom.as_ptr()),
+            SE_FILE_OBJECT,
+            OWNER_SECURITY_INFORMATION,
+            Some(&mut actuel),
+            None,
+            None,
+            None,
+            &mut sd,
+        )
+    }
+    .ok()
+    .map_err(|e| format!("Propriétaire du profil : {e}"))?;
+    // SAFETY: les deux SID pointent dans des descripteurs encore alloués.
+    let meme = unsafe { EqualSid(actuel, voulu) }.is_ok();
+    // SAFETY: allocation rendue par GetNamedSecurityInfoW, libérée une seule fois.
+    unsafe { LocalFree(Some(HLOCAL(sd.0))) };
+    if meme {
+        Ok(())
+    } else {
+        Err("Le profil autonome appartient à un autre compte.".into())
+    }
 }
 
 /// Applique les droits `sddl` (protégés : rien d'hérité) à un fichier ou un dossier existant

@@ -462,6 +462,291 @@ index 000000000..cb86a3f67
 +extern "C" fn NvEncodeAPIGetMaxSupportedVersion(_version: *mut u32) -> u32 {
 +    1 // NV_ENC_ERR_NO_ENCODE_DEVICE
 +}
+diff --git a/crates/host/pf-paths-win/src/lib.rs b/crates/host/pf-paths-win/src/lib.rs
+index 6010e5de2..052e069ff 100644
+--- a/crates/host/pf-paths-win/src/lib.rs
++++ b/crates/host/pf-paths-win/src/lib.rs
+@@ -10,6 +10,7 @@
+ #![cfg(windows)]
+ 
+ pub mod player;
++pub mod user_profile;
+ 
+ use std::path::{Path, PathBuf};
+ 
+@@ -385,6 +386,10 @@ pub fn create_dir_with(path: &Path, sddl: &str) -> Result<()> {
+ /// what lies below re-inherits from it; a child's explicit ACE stays. An account that cannot
+ /// make Administrators the owner changes nothing.
+ pub fn lock_admin_only(path: &Path) -> Result<()> {
++    lock_with(path, ADMIN_ONLY)
++}
++
++fn lock_with(path: &Path, sddl: &str) -> Result<()> {
+     use windows::core::{BOOL, HSTRING};
+     use windows::Win32::Security::Authorization::{SetNamedSecurityInfoW, SE_FILE_OBJECT};
+     use windows::Win32::Security::{
+@@ -392,7 +397,7 @@ pub fn lock_admin_only(path: &Path) -> Result<()> {
+         OWNER_SECURITY_INFORMATION, PROTECTED_DACL_SECURITY_INFORMATION, PSID,
+     };
+ 
+-    let parsed = SecurityAttributes::new(ADMIN_ONLY).map_err(win32_io)?;
++    let parsed = SecurityAttributes::new(sddl).map_err(win32_io)?;
+     let (mut owner, mut dacl) = (PSID::default(), std::ptr::null_mut::<ACL>());
+     let (mut present, mut defaulted) = (BOOL::default(), BOOL::default());
+     // SAFETY: `parsed` owns a valid descriptor for this whole frame; both calls only write
+diff --git a/crates/host/pf-paths-win/src/user_profile.rs b/crates/host/pf-paths-win/src/user_profile.rs
+new file mode 100644
+index 000000000..161e3e91f
+--- /dev/null
++++ b/crates/host/pf-paths-win/src/user_profile.rs
+@@ -0,0 +1,116 @@
++//! Explicit unelevated account storage. Never used by the machine service.
++
++use super::{current_user_sid, other, Result, SecurityInfo};
++use std::path::Path;
++use windows::core::Owned;
++use windows::Win32::Foundation::{HANDLE, HLOCAL};
++use windows::Win32::Security::{
++    GetAce, GetTokenInformation, TokenElevation, ACCESS_ALLOWED_ACE, ACE_HEADER, PSID,
++    TOKEN_ELEVATION, TOKEN_QUERY,
++};
++use windows::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
++
++pub fn require_unelevated() -> Result<()> {
++    let mut raw = HANDLE::default();
++    // SAFETY: pseudo process handle and a live output; Owned closes the returned token.
++    unsafe { OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut raw) }
++        .map_err(super::win32_io)?;
++    // SAFETY: the successful call returned a token owned by this scope.
++    let token = unsafe { Owned::new(raw) };
++    let mut elevation = TOKEN_ELEVATION::default();
++    let mut len = 0;
++    // SAFETY: valid token and a correctly sized writable TOKEN_ELEVATION.
++    unsafe {
++        GetTokenInformation(
++            *token,
++            TokenElevation,
++            Some((&mut elevation as *mut TOKEN_ELEVATION).cast()),
++            size_of::<TOKEN_ELEVATION>() as u32,
++            &mut len,
++        )
++    }
++    .map_err(super::win32_io)?;
++    if elevation.TokenIsElevated != 0 {
++        return Err(other(
++            "profil autonome interdit dans un processus élevé".into(),
++        ));
++    }
++    Ok(())
++}
++
++pub fn descriptor() -> Result<String> {
++    use windows::core::PWSTR;
++    use windows::Win32::Security::Authorization::ConvertSidToStringSidW;
++    let sid = current_user_sid().ok_or_else(|| other("compte Windows inconnu".into()))?;
++    let mut text = PWSTR::null();
++    // SAFETY: sid owns valid SID bytes; Windows allocates the output with LocalAlloc.
++    unsafe { ConvertSidToStringSidW(PSID(sid.as_ptr().cast_mut().cast()), &mut text) }
++        .map_err(super::win32_io)?;
++    // SAFETY: ConvertSidToStringSidW allocated exactly this block with LocalAlloc.
++    let _allocation = unsafe { Owned::new(HLOCAL(text.0.cast())) };
++    // SAFETY: the successful call returned a terminated UTF-16 string, still allocated.
++    let sid = unsafe { text.to_string() }.map_err(|e| other(e.to_string()))?;
++    Ok(format!(
++        "O:{sid}D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;FA;;;{sid})"
++    ))
++}
++
++/// No other account may read or write a secret. Unknown granting ACE types are refused.
++pub fn private(path: &Path) -> bool {
++    let check = || -> Result<bool> {
++        let me = current_user_sid().ok_or_else(|| other("compte Windows inconnu".into()))?;
++        let info = SecurityInfo::read(path, true)?;
++        if info.owner_in(std::slice::from_ref(&me)) != Some(true) || info.dacl.is_null() {
++            return Ok(false);
++        }
++        let mut allowed = super::privileged_sids()?;
++        allowed.push(me);
++        // SAFETY: the descriptor owns this non-null ACL and every ACE returned below.
++        for i in 0..unsafe { (*info.dacl).AceCount } as u32 {
++            let mut ace = std::ptr::null_mut();
++            // SAFETY: i is bounded by the ACL's AceCount and ace is a live output.
++            unsafe { GetAce(info.dacl, i, &mut ace) }.map_err(super::win32_io)?;
++            // SAFETY: a successful GetAce returns an ACE starting with ACE_HEADER.
++            let header = unsafe { &*ace.cast::<ACE_HEADER>() };
++            if header.AceType == 1 {
++                // ACCESS_DENIED_ACE_TYPE only removes access.
++                continue;
++            }
++            if header.AceType != 0 {
++                return Ok(false);
++            }
++            // SAFETY: type 0 is ACCESS_ALLOWED_ACE; its storage lives in info.sd.
++            let entry = unsafe { &*ace.cast::<ACCESS_ALLOWED_ACE>() };
++            let sid = PSID(std::ptr::addr_of!(entry.SidStart).cast_mut().cast());
++            // SAFETY: SidStart begins the SID inside the still-live ACE.
++            if entry.Mask != 0 && unsafe { super::sid_in(sid, &allowed) } != Some(true) {
++                return Ok(false);
++            }
++        }
++        Ok(true)
++    };
++    check().unwrap_or(false)
++}
++
++/// Only an already-owned ordinary object can be locked. No ownership takeover.
++pub fn lock(path: &Path) -> Result<()> {
++    use std::os::windows::fs::MetadataExt;
++    let meta = std::fs::symlink_metadata(path)?;
++    if meta.file_attributes() & 0x400 != 0 || !super::owned_by_current_user(path) {
++        return Err(other("objet du profil autonome non fiable".into()));
++    }
++    super::lock_with(path, &descriptor()?)
++}
++
++pub fn create_dir(path: &Path) -> Result<()> {
++    match super::create_dir_with(path, &descriptor()?) {
++        Ok(()) => Ok(()),
++        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
++            if !std::fs::symlink_metadata(path)?.is_dir() || !private(path) {
++                return Err(other("dossier autonome existant non privé".into()));
++            }
++            lock(path)
++        }
++        Err(e) => Err(e),
++    }
++}
+diff --git a/crates/host/pf-paths/src/lib.rs b/crates/host/pf-paths/src/lib.rs
+index e3e3fc926..447f842cd 100644
+--- a/crates/host/pf-paths/src/lib.rs
++++ b/crates/host/pf-paths/src/lib.rs
+@@ -20,6 +20,8 @@ pub mod restart_deletes;
+ pub mod seat;
+ #[cfg(not(windows))]
+ pub mod tray_autostart;
++#[cfg(windows)]
++pub mod user_profile;
+ 
+ /// `<runtime>/punktfunk-gamescope-ei` (per-user 0700), or `/tmp/…` when there is
+ /// none. `runtime` is the live session's (`pf_host_config::session::runtime_dir`):
+@@ -228,6 +230,9 @@ pub fn create_private_dir(dir: &std::path::Path) -> std::io::Result<()> {
+     }
+     #[cfg(windows)]
+     {
++        if user_profile::contains(dir) {
++            return user_profile::create_dir(dir);
++        }
+         harden_dir(dir)
+     }
+     #[cfg(not(any(unix, windows)))]
+@@ -800,6 +805,9 @@ impl Drop for TmpFile {
+ /// only warns.
+ #[cfg(windows)]
+ fn restrict_to_system_admins(path: &std::path::Path) -> std::io::Result<()> {
++    if user_profile::contains(path) {
++        return pf_paths_win::user_profile::lock(path);
++    }
+     let icacls = system32("icacls.exe");
+     let status = icacls_status(
+         std::process::Command::new(icacls)
+diff --git a/crates/host/pf-paths/src/user_profile.rs b/crates/host/pf-paths/src/user_profile.rs
+new file mode 100644
+index 000000000..c7a85acb4
+--- /dev/null
++++ b/crates/host/pf-paths/src/user_profile.rs
+@@ -0,0 +1,92 @@
++//! One explicit account root, selected before host startup. Service storage stays admin-only.
++
++use std::io::{Error, Result};
++use std::path::{Component, Path, PathBuf};
++use std::sync::OnceLock;
++
++static ROOT: OnceLock<PathBuf> = OnceLock::new();
++
++pub fn initialize(root: &Path) -> Result<()> {
++    pf_paths_win::user_profile::require_unelevated()?;
++    if !super::on_local_disk(root)
++        || root
++            .components()
++            .any(|c| matches!(c, Component::ParentDir | Component::CurDir))
++    {
++        return Err(Error::other(
++            "chemin local absolu requis pour le profil autonome",
++        ));
++    }
++    // Reject junctions along the whole path; do not canonicalize an untrusted target into trust.
++    for path in root.ancestors() {
++        super::reject_reparse_point(path)?;
++    }
++    let parent = root
++        .parent()
++        .ok_or_else(|| Error::other("parent du profil absent"))?;
++    if !pf_paths_win::user_profile::private(parent) {
++        return Err(Error::other("parent du profil autonome non privé"));
++    }
++    pf_paths_win::user_profile::create_dir(root)?;
++    ROOT.set(root.to_path_buf())
++        .map_err(|_| Error::other("profil autonome déjà initialisé"))
++}
++
++pub fn contains(path: &Path) -> bool {
++    ROOT.get().is_some_and(|root| {
++        path.starts_with(root)
++            && !path
++                .components()
++                .any(|c| matches!(c, Component::ParentDir | Component::CurDir))
++    })
++}
++
++pub(super) fn create_dir(path: &Path) -> Result<()> {
++    let root = ROOT
++        .get()
++        .ok_or_else(|| Error::other("profil autonome absent"))?;
++    let relative = path
++        .strip_prefix(root)
++        .map_err(|_| Error::other("hors du profil autonome"))?;
++    let mut current = root.clone();
++    pf_paths_win::user_profile::create_dir(&current)?;
++    for component in relative.components() {
++        if !matches!(component, Component::Normal(_)) {
++            return Err(Error::other("composant de chemin autonome invalide"));
++        }
++        current.push(component);
++        pf_paths_win::user_profile::create_dir(&current)?;
++    }
++    Ok(())
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    #[test]
++    #[ignore = "processus Windows sans élévation requis"]
++    fn account_secrets_stay_private_and_service_storage_stays_separate() {
++        pf_paths_win::user_profile::require_unelevated().unwrap();
++        let parent = std::env::temp_dir().join(format!("accio-account-{}", std::process::id()));
++        pf_paths_win::user_profile::create_dir(&parent).unwrap();
++        let root = parent.join("Natif");
++        initialize(&root).unwrap();
++        assert!(contains(&root.join("identite")));
++        assert!(!contains(&parent.join("Service")));
++        assert!(!contains(&root.join("..\\Service")));
++        assert!(initialize(&root).is_err());
++        let dir = root.join("nested");
++        crate::create_private_dir(&dir).unwrap();
++        let file = dir.join("secret");
++        crate::write_secret_file(&file, b"account secret").unwrap();
++        assert!(pf_paths_win::user_profile::private(&file));
++        assert!(!pf_paths_win::admin_only_acl(&file));
++        crate::replace_secret_file(&file, b"replacement").unwrap();
++        assert_eq!(std::fs::read(&file).unwrap(), b"replacement");
++        assert!(pf_paths_win::user_profile::private(&file));
++        // A path outside the selected root still takes the strict service ACL path.
++        assert!(crate::create_private_dir(&parent.join("Service")).is_err());
++        std::fs::remove_dir_all(parent).unwrap();
++    }
++}
 diff --git a/crates/host/pf-vdisplay/src/lib.rs b/crates/host/pf-vdisplay/src/lib.rs
 index 388f6dfb4..6484402e7 100644
 --- a/crates/host/pf-vdisplay/src/lib.rs
@@ -518,10 +803,10 @@ index bf8259acd..47a303aaf 100644
  // floor and would silently miss the gamescope arm. Use [`capturer_supports_hdr_for`].
 diff --git a/crates/host/punktfunk-host/src/embedded.rs b/crates/host/punktfunk-host/src/embedded.rs
 new file mode 100644
-index 000000000..578a3c15f
+index 000000000..1d9d070e3
 --- /dev/null
 +++ b/crates/host/punktfunk-host/src/embedded.rs
-@@ -0,0 +1,163 @@
+@@ -0,0 +1,168 @@
 +//! Accio owns display topology and device installation. The embedded host only streams
 +//! the monitor explicitly selected by the companion; incomplete launch settings are errors.
 +
@@ -562,7 +847,12 @@ index 000000000..578a3c15f
 +}
 +
 +pub(crate) fn validate() -> Result<()> {
-+    validate_with(|key| std::env::var(key).ok())
++    validate_with(|key| std::env::var(key).ok())?;
++    #[cfg(windows)]
++    if enabled() && std::env::var("PUNKTFUNK_CAPTURE_CONTEXT").as_deref() == Ok("current-user") {
++        pf_paths::user_profile::initialize(&pf_paths::config_dir())?;
++    }
++    Ok(())
 +}
 +
 +/// Embedded launch settings remain explicit, including the selected console monitor.
@@ -925,7 +1215,7 @@ index 000000000..fafa1273f
 +    }
 +}
 diff --git a/crates/host/punktfunk-host/src/host.rs b/crates/host/punktfunk-host/src/host.rs
-index 281edb0dd..504a5da6f 100644
+index 281edb0dd..f23762880 100644
 --- a/crates/host/punktfunk-host/src/host.rs
 +++ b/crates/host/punktfunk-host/src/host.rs
 @@ -265,7 +265,9 @@ pub fn serve(
@@ -939,7 +1229,22 @@ index 281edb0dd..504a5da6f 100644
              profiles
          }
      };
-@@ -366,7 +368,7 @@ pub fn serve(
+@@ -311,7 +313,13 @@ pub fn serve(
+     }
+     // Scan once (cached for `/local/summary`). Warn only when a clash is active;
+     // a dormant leftover logs at INFO so every boot is not a warning.
+-    let conflicts = crate::detect::init();
++    // Accio binds its own native ports and owns no device installation. The generic
++    // GameStream/driver coexistence warning does not describe this embedded profile.
++    let conflicts = if crate::embedded::enabled() {
++        &[][..]
++    } else {
++        crate::detect::init()
++    };
+     if !conflicts.is_empty() {
+         let report = crate::detect::render_report(conflicts);
+         if crate::detect::any_active(conflicts) {
+@@ -366,7 +374,7 @@ pub fn serve(
              tokio::spawn(crate::seats::events::relay_to_owner());
              #[cfg(target_os = "linux")]
              crate::door::publish_owner_key();
@@ -1681,11 +1986,11 @@ index b9efaad55..06dea7c79 100644
      #[cfg(target_os = "linux")]
 diff --git a/crates/host/punktfunk-host/src/windows/accio_identity.rs b/crates/host/punktfunk-host/src/windows/accio_identity.rs
 new file mode 100644
-index 000000000..07a6553f3
+index 000000000..9fd4b68c6
 --- /dev/null
 +++ b/crates/host/punktfunk-host/src/windows/accio_identity.rs
-@@ -0,0 +1,230 @@
-+//! Accio native identity: one DPAPI machine blob in an administrator-only directory.
+@@ -0,0 +1,289 @@
++//! Accio native identity: DPAPI machine/service or account/autonomous, with matching ACLs.
 +//! An unreadable identity never rotates silently. PEM identities require explicit migration.
 +
 +use crate::hostsys::identity::{generate, NativeIdentity, MLDSA_CERT_FILE, MLDSA_KEY_FILE};
@@ -1713,20 +2018,19 @@ index 000000000..07a6553f3
 +pub(crate) fn load(dir: &Path) -> Result<NativeIdentity> {
 +    use std::os::windows::fs::MetadataExt;
 +    let path = dir.join(FILE);
++    let account = pf_paths::user_profile::contains(dir);
 +    match std::fs::symlink_metadata(&path) {
 +        Ok(meta) => {
 +            if !meta.is_file()
 +                || meta.file_attributes() & 0x400 != 0
 +                || meta.len() > MAX_BYTES
-+                || pf_paths_win::is_admin_owned(&path) != Some(true)
-+                || !pf_paths_win::admin_only_acl(&path)
++                || !private_identity(&path, account)
 +            {
 +                bail!("protection de l’identité native invalide");
 +            }
 +            pf_paths::create_private_dir(dir)
 +                .context("protéger le dossier de l’identité native")?;
-+            pf_paths_win::lock_admin_only(&path)
-+                .context("protéger le fichier de l’identité native")?;
++            lock_identity(&path, account).context("protéger le fichier de l’identité native")?;
 +            let encrypted = std::fs::read(&path).context("lire l’identité native chiffrée")?;
 +            decode(&encrypted)
 +        }
@@ -1759,7 +2063,7 @@ index 000000000..07a6553f3
 +                identity,
 +            };
 +            let mut plain = serde_json::to_vec(&stored).context("encoder l’identité native")?;
-+            let encrypted = protect(&plain, true);
++            let encrypted = protect(&plain, true, !account);
 +            erase(&mut plain);
 +            let encrypted = encrypted?;
 +            // Validate DPAPI and both key/certificate pairs before persisting anything.
@@ -1767,16 +2071,31 @@ index 000000000..07a6553f3
 +            pf_paths::write_secret_file(&path, &encrypted)
 +                .context("enregistrer l’identité native chiffrée")?;
 +            // Replace OWNER RIGHTS with explicit SYSTEM/Administrators before the next read.
-+            pf_paths_win::lock_admin_only(&path)
-+                .context("protéger le fichier de l’identité native")?;
++            lock_identity(&path, account).context("protéger le fichier de l’identité native")?;
 +            Ok(verified)
 +        }
 +        Err(e) => Err(e).context("examiner l’identité native"),
 +    }
 +}
 +
++fn private_identity(path: &Path, account: bool) -> bool {
++    if account {
++        pf_paths_win::user_profile::private(path)
++    } else {
++        pf_paths_win::is_admin_owned(path) == Some(true) && pf_paths_win::admin_only_acl(path)
++    }
++}
++
++fn lock_identity(path: &Path, account: bool) -> std::io::Result<()> {
++    if account {
++        pf_paths_win::user_profile::lock(path)
++    } else {
++        pf_paths_win::lock_admin_only(path)
++    }
++}
++
 +fn decode(encrypted: &[u8]) -> Result<NativeIdentity> {
-+    let mut plain = protect(encrypted, false)?;
++    let mut plain = protect(encrypted, false, false)?;
 +    let decoded = serde_json::from_slice::<Stored>(&plain);
 +    erase(&mut plain);
 +    let stored = decoded.context("décoder l’identité native")?;
@@ -1791,7 +2110,7 @@ index 000000000..07a6553f3
 +}
 +
 +/// DPAPI owns the output allocation. Copy it once, wipe plaintext and free it on success.
-+fn protect(bytes: &[u8], encrypt: bool) -> Result<Vec<u8>> {
++fn protect(bytes: &[u8], encrypt: bool, machine: bool) -> Result<Vec<u8>> {
 +    if bytes.is_empty() || bytes.len() as u64 > MAX_BYTES {
 +        bail!("taille de l’identité native invalide");
 +    }
@@ -1813,7 +2132,12 @@ index 000000000..07a6553f3
 +                Some(&entropy),
 +                None,
 +                None,
-+                CRYPTPROTECT_LOCAL_MACHINE | CRYPTPROTECT_UI_FORBIDDEN,
++                CRYPTPROTECT_UI_FORBIDDEN
++                    | if machine {
++                        CRYPTPROTECT_LOCAL_MACHINE
++                    } else {
++                        0
++                    },
 +                &mut output,
 +            )
 +        } else {
@@ -1872,7 +2196,7 @@ index 000000000..07a6553f3
 +            identity,
 +        })
 +        .unwrap();
-+        let mut encrypted = protect(&plain, true).unwrap();
++        let mut encrypted = protect(&plain, true, true).unwrap();
 +        assert_ne!(encrypted, plain);
 +        erase(&mut plain);
 +        assert!(plain.iter().all(|b| *b == 0));
@@ -1884,6 +2208,20 @@ index 000000000..07a6553f3
 +    }
 +
 +    #[test]
++    fn account_identity_uses_current_user_dpapi() {
++        let identity = crate::hostsys::identity::ephemeral().unwrap();
++        let expected = identity.cert_pem.clone();
++        let mut plain = serde_json::to_vec(&Stored {
++            version: 1,
++            identity,
++        })
++        .unwrap();
++        let encrypted = protect(&plain, true, false).unwrap();
++        erase(&mut plain);
++        assert_eq!(decode(&encrypted).unwrap().cert_pem, expected);
++    }
++
++    #[test]
 +    fn existing_pem_is_not_replaced() {
 +        let temp = tempfile::tempdir().unwrap();
 +        let path = temp.path().join("native-key.pem");
@@ -1891,6 +2229,32 @@ index 000000000..07a6553f3
 +        assert!(load(temp.path()).is_err());
 +        assert_eq!(std::fs::read_to_string(path).unwrap(), "clé de laboratoire");
 +        assert!(!temp.path().join(FILE).exists());
++    }
++
++    #[test]
++    #[ignore = "processus Windows sans élévation requis"]
++    fn account_identity_persists_without_rotation_or_plaintext() {
++        pf_paths_win::user_profile::require_unelevated().unwrap();
++        let parent = tempfile::tempdir().unwrap();
++        let profile = parent.path().join("Profil");
++        pf_paths_win::user_profile::create_dir(&profile).unwrap();
++        let dir = profile.join("Natif");
++        pf_paths::user_profile::initialize(&dir).unwrap();
++        let first = load(&dir).unwrap();
++        let second = load(&dir).unwrap();
++        assert_eq!(first.cert_pem, second.cert_pem);
++        assert_eq!(first.key_pem, second.key_pem);
++        assert_eq!(first.mldsa_key_pem, second.mldsa_key_pem);
++        let path = dir.join(FILE);
++        assert!(pf_paths_win::user_profile::private(&path));
++        assert!(!pf_paths_win::admin_only_acl(&path));
++        let mut bytes = std::fs::read(&path).unwrap();
++        assert!(!bytes.windows(11).any(|w| w == b"PRIVATE KEY"));
++        let last = bytes.len() - 1;
++        bytes[last] ^= 1;
++        std::fs::write(&path, &bytes).unwrap();
++        assert!(load(&dir).is_err());
++        assert_eq!(std::fs::read(&path).unwrap(), bytes);
 +    }
 +
 +    #[test]

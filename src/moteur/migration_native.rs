@@ -135,6 +135,20 @@ fn preparer(source: &[u8]) -> Result<Migration, String> {
 /// L'appelant conserve le dossier historique pour le retour arrière et ne relance jamais
 /// cette opération sur un registre natif utilisé. Ne démarre aucun moteur.
 pub fn initialiser(destination: &Path, source: &[u8]) -> Result<usize, String> {
+    initialiser_avec(destination, source, |p| {
+        crate::dossiers::proteger(p, crate::dossiers::SYSTEME)
+    })
+}
+
+pub(crate) fn initialiser_compte(destination: &Path, source: &[u8]) -> Result<usize, String> {
+    initialiser_avec(destination, source, crate::dossiers::proteger_compte)
+}
+
+fn initialiser_avec(
+    destination: &Path,
+    source: &[u8],
+    proteger: impl Fn(&Path) -> Result<(), String>,
+) -> Result<usize, String> {
     let migration = preparer(source)?;
     if !destination.is_absolute() || destination.file_name().is_none() {
         return Err("destination native absolue requise".into());
@@ -142,7 +156,7 @@ pub fn initialiser(destination: &Path, source: &[u8]) -> Result<usize, String> {
     let parent = destination
         .parent()
         .ok_or("parent de la destination absent")?;
-    crate::dossiers::proteger(parent, crate::dossiers::SYSTEME)?;
+    proteger(parent)?;
     if destination
         .try_exists()
         .map_err(|e| format!("destination native : {e}"))?
@@ -158,7 +172,7 @@ pub fn initialiser(destination: &Path, source: &[u8]) -> Result<usize, String> {
     {
         return Err("dossier de préparation déjà présent".into());
     }
-    crate::dossiers::proteger(&travail, crate::dossiers::SYSTEME)?;
+    proteger(&travail)?;
     let resultat = (|| {
         ecrire(
             &travail.join(FICHIER),
