@@ -78,6 +78,9 @@ struct EtatSession {
 #[derive(Serialize, Clone, Default, PartialEq)]
 struct Acces {
     etat: String,
+    // Adresse de routage, transmise seulement au téléphone par TLS mutuel.
+    #[serde(skip)]
+    adresse: String,
     lien: Option<String>,
     compte: Option<String>,
     nom: Option<String>,
@@ -482,6 +485,7 @@ impl Coeur {
                     r.etat.clone()
                 },
                 lien: texte(&r.lien),
+                adresse: r.adresse.clone(),
                 compte: texte(&r.compte),
                 nom: texte(&r.nom),
                 expiration: r.expiration,
@@ -498,6 +502,7 @@ impl Coeur {
             e.acces.etat = "demarrage".into();
             e.acces.lien = None;
             e.acces.relais = false;
+            e.acces.adresse.clear();
         });
     }
 
@@ -729,7 +734,8 @@ impl Coeur {
                 "appareil": e.session.appareil,
                 "definition": e.session.definition,
             },
-            "acces": {"etat": e.acces.etat, "expiration": e.acces.expiration},
+            "acces": {"etat": e.acces.etat, "expiration": e.acces.expiration,
+                "adresse": e.acces.adresse},
             "appareils": e.appareils.iter().map(|a| json!({
                 "nom": a.nom,
                 "derniere_connexion": a.derniere_connexion,
@@ -1474,6 +1480,7 @@ mod tests {
         c.pont_etat(&EtatReseau {
             etat: "connexion-requise".into(),
             lien: "https://exemple.invalid/a/cle".into(),
+            adresse: "100.64.0.10".into(),
             ..Default::default()
         });
         let s = sortie();
@@ -1487,6 +1494,12 @@ mod tests {
         let texte = crate::diagnostic::rediger(&c.contenu_diagnostic());
         assert!(!texte.contains("exemple.invalid"), "{texte}");
         assert!(texte.contains("Accès partout : connexion-requise"));
+        assert!(!texte.contains("100.64.0.10"));
+        assert!(r["donnees"]["acces"]["adresse"].is_null());
+        assert_eq!(c.vue_pc()["acces"]["adresse"], "100.64.0.10");
+        assert!(c.vue_pc()["acces"]["lien"].is_null());
+        c.pont_arrete();
+        assert_eq!(c.vue_pc()["acces"]["adresse"], "");
         let _ = std::fs::remove_dir_all(&d);
     }
 }
