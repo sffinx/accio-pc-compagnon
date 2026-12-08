@@ -186,7 +186,7 @@ fn registre_accepte_par_moteur_reel_et_revocation_persistante() {
         let cible = d.join("natif");
         assert_eq!(initialiser(&cible, &source).unwrap(), 1);
         for etape in 0..3 {
-            let (mut processus, natif) = demarrer_moteur(&exe, &ecran, &cible);
+            let (mut processus, natif, _) = demarrer_moteur(&exe, &ecran, &cible);
             let natif = std::sync::Arc::new(natif);
             let coeur = crate::coeur::Coeur::nouveau(
                 crate::coeur::Config {
@@ -253,6 +253,212 @@ fn registre_accepte_par_moteur_reel_et_revocation_persistante() {
     }
 }
 
+/// Première association réelle, sans capture ni modification des pilotes de la machine.
+#[test]
+#[ignore = "moteur et client QUIC explicites, droits administrateur, dossier temporaire"]
+fn association_native_par_code_manuel_et_annulation() {
+    use crate::canal::Gestionnaire;
+    use std::io::BufReader;
+    use std::net::{TcpListener, TcpStream};
+    use std::os::windows::process::CommandExt;
+    use std::process::{Command, Stdio};
+    use std::sync::Arc;
+    use std::time::{Duration, Instant};
+
+    let exe = std::env::var_os("ACCIO_NATIVE_MIGRATION_EXE").expect("moteur explicite");
+    let client = std::env::var_os("ACCIO_NATIVE_PAIRING_EXE").expect("client QUIC explicite");
+    let ecran = std::env::var("ACCIO_NATIVE_MIGRATION_MONITOR").expect("écran explicite");
+    assert!(Path::new(&exe).is_absolute() && Path::new(&client).is_absolute());
+    let d = std::env::temp_dir().join(format!("accio-association-reelle-{}", std::process::id()));
+    assert!(!d.exists());
+    crate::dossiers::proteger(&d, crate::dossiers::SYSTEME).unwrap();
+    let resultat = std::panic::catch_unwind(|| {
+        let cible = d.join("natif");
+        initialiser(&cible, &source(vec![])).unwrap();
+        let (mut processus, natif, port) = demarrer_moteur(&exe, &ecran, &cible);
+        let natif = Arc::new(natif);
+        let coeur = crate::coeur::Coeur::nouveau(
+            crate::coeur::Config {
+                racine: d.clone(),
+                journal: d.join("service.log"),
+                moteur: d.clone(),
+                identifiants: None,
+                base: 48989,
+                reseau: false,
+                essai: true,
+                autonome: true,
+                moteur_natif: true,
+            },
+            Box::new(SansActionMachine),
+        );
+        coeur.moteur_natif_lance(natif.clone()).unwrap();
+        let canal = crate::coeur::Canal(coeur.clone());
+        let sortie = crate::canal::tests_sortie();
+        for scenario in 0..3 {
+            let reponse = canal.traiter(&json!({"id":1,"demande":"association.demarrer"}), &sortie);
+            assert_eq!(reponse["ok"], true);
+            let code = crate::code_manuel::normaliser(reponse["donnees"]["code"].as_str().unwrap())
+                .unwrap();
+            let boite = coeur.code_manuel().unwrap();
+            let ecoute = TcpListener::bind("127.0.0.1:0").unwrap();
+            let adresse = ecoute.local_addr().unwrap();
+            let serveur = std::thread::spawn(move || {
+                let (mut flux, _) = ecoute.accept().unwrap();
+                flux.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+                let mut lecture = BufReader::new(flux.try_clone().unwrap());
+                assert_eq!(
+                    crate::collage::lire_ligne(&mut lecture, 64)
+                        .unwrap()
+                        .as_deref(),
+                    Some("ACCIOCODE1")
+                );
+                boite.repondre(&mut lecture, &mut flux).unwrap();
+            });
+            let mut flux = TcpStream::connect(adresse).unwrap();
+            flux.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+            let contenu = crate::code_manuel::demander(
+                &code,
+                &mut BufReader::new(flux.try_clone().unwrap()),
+                &mut flux,
+            )
+            .unwrap()
+            .unwrap();
+            serveur.join().unwrap();
+            let contenu: Value = serde_json::from_slice(&contenu).unwrap();
+            assert_eq!(contenu["moteur"], "natif");
+            assert_eq!(
+                contenu["empreinte"],
+                empreinte(
+                    &crate::identite::dechiffrer_natif(
+                        &std::fs::read(cible.join(crate::identite::FICHIER_NATIF)).unwrap()
+                    )
+                    .unwrap()
+                    .certificat
+                )
+            );
+            let jeton = if scenario == 0 {
+                "AAAAAAAAAAAAAAAA"
+            } else {
+                contenu["jeton"].as_str().unwrap()
+            };
+            if scenario == 1 {
+                assert_eq!(
+                    canal.traiter(&json!({"id":2,"demande":"association.annuler"}), &sortie)["ok"],
+                    true
+                );
+            }
+            let identite = rcgen::generate_simple_self_signed(vec!["telephone".into()]).unwrap();
+            let cert = identite.cert.pem();
+            let cle = identite.signing_key.serialize_pem();
+            let mut enfant = Processus(
+                Command::new(&client)
+                    .stdin(Stdio::piped())
+                    .creation_flags(0x08000000)
+                    .spawn()
+                    .unwrap(),
+            );
+            let mut entree = enfant.0.stdin.take().unwrap();
+            writeln!(
+                entree,
+                "{} {port} {jeton} {} {} {}",
+                contenu["empreinte"].as_str().unwrap(),
+                cert.len(),
+                cle.len(),
+                u8::from(scenario == 2)
+            )
+            .unwrap();
+            entree.write_all(cert.as_bytes()).unwrap();
+            entree.write_all(cle.as_bytes()).unwrap();
+            drop(entree);
+            let fin = Instant::now() + Duration::from_secs(25);
+            loop {
+                if let Some(statut) = enfant.0.try_wait().unwrap() {
+                    if !statut.success() {
+                        let etat = canal.traiter(&json!({"id":9,"demande":"etat"}), &sortie);
+                        eprintln!("État association : {}", etat["donnees"]["association"]);
+                    }
+                    assert!(statut.success(), "client QUIC : {statut}");
+                    break;
+                }
+                assert!(Instant::now() < fin, "délai du client QUIC dépassé");
+                std::thread::sleep(Duration::from_millis(50));
+            }
+            assert!(natif.sessions().unwrap().is_empty());
+            if scenario < 2 {
+                assert!(natif.appareils().unwrap().is_empty());
+            } else {
+                assert_eq!(
+                    natif.appareil(identite.cert.der()).unwrap().as_deref(),
+                    Some("iPhone")
+                );
+                let etat = canal.traiter(&json!({"id":3,"demande":"etat"}), &sortie);
+                assert_eq!(etat["donnees"]["association"]["etat"], "appaire");
+                use crate::collage::{Evenements, Hote, HoteService, Serveur, client};
+                use rustls::pki_types::{PrivateKeyDer, PrivatePkcs8KeyDer};
+                let hote = Arc::new(
+                    HoteService::nouveau_natif(
+                        coeur.clone(),
+                        crate::presse_papiers::Agent::local(),
+                        cible.clone(),
+                        natif.clone(),
+                        port,
+                    )
+                    .unwrap(),
+                );
+                let certificat_pc = hote.identite().unwrap().certificat.clone();
+                let serveur = Serveur::demarrer(
+                    hote,
+                    Arc::new(Evenements::default()),
+                    "127.0.0.1:0".parse().unwrap(),
+                )
+                .unwrap();
+                let connecter = || {
+                    client::connecter(
+                        serveur.adresse(),
+                        certificat_pc.clone(),
+                        identite.cert.der().clone(),
+                        PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(
+                            identite.signing_key.serialize_der(),
+                        )),
+                    )
+                };
+                let mut flux = connecter().unwrap();
+                client::envoyer(
+                    &mut flux,
+                    b"ACCIO1\n{\"type\":\"bonjour\",\"protocole\":1}\n",
+                )
+                .unwrap();
+                let bonjour: Value =
+                    serde_json::from_str(&client::ligne(&mut flux).unwrap()).unwrap();
+                assert_eq!(bonjour["type"], "bonjour");
+                let pc: Value = serde_json::from_str(&client::ligne(&mut flux).unwrap()).unwrap();
+                assert_eq!(pc["diffusion"]["moteur"], "natif");
+                assert_eq!(pc["diffusion"]["port"], port);
+                assert_eq!(pc["diffusion"]["empreinte"], contenu["empreinte"]);
+                drop(flux);
+                natif
+                    .retirer_identifiant(&empreinte(identite.cert.der()))
+                    .unwrap();
+                assert!(natif.appareil(identite.cert.der()).unwrap().is_none());
+                if let Ok(mut flux) = connecter() {
+                    let _ = client::envoyer(&mut flux, b"ACCIO1\n");
+                    assert!(client::ligne(&mut flux).is_err());
+                }
+                serveur.arreter();
+            }
+        }
+        coeur.moteur_arrete(false);
+        processus.arreter();
+        let (mut relance, natif, _) = demarrer_moteur(&exe, &ecran, &cible);
+        assert!(natif.appareils().unwrap().is_empty());
+        relance.arreter();
+    });
+    std::fs::remove_dir_all(d).unwrap();
+    if let Err(erreur) = resultat {
+        std::panic::resume_unwind(erreur);
+    }
+}
+
 struct SansActionMachine;
 impl crate::coeur::Service for SansActionMachine {
     fn relever_ecran(&self) -> Result<(), String> {
@@ -261,7 +467,9 @@ impl crate::coeur::Service for SansActionMachine {
     fn relancer_moteur(&self) {
         panic!("aucune relance par le cœur dans ce test")
     }
-    fn journal(&self, _: &str) {}
+    fn journal(&self, message: &str) {
+        eprintln!("{message}");
+    }
 }
 
 struct Processus(std::process::Child);
@@ -281,7 +489,7 @@ fn demarrer_moteur(
     exe: &std::ffi::OsStr,
     ecran: &str,
     dossier: &Path,
-) -> (Processus, crate::moteur::natif::Natif) {
+) -> (Processus, crate::moteur::natif::Natif, u16) {
     use std::os::windows::process::CommandExt;
     use std::process::{Command, Stdio};
     use std::time::{Duration, Instant};
@@ -328,7 +536,7 @@ fn demarrer_moteur(
             Ok(natif)
         })();
         if let Ok(natif) = connexion {
-            return (processus, natif);
+            return (processus, natif, port_natif);
         }
         assert!(
             Instant::now() < limite,

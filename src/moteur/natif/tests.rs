@@ -15,7 +15,7 @@ const ETAT: &str =
 fn association_native_lie_le_jeton_et_le_certificat() {
     let jeton = "ABCDEFGHIJKLMNOP";
     let fp = "42".repeat(32);
-    let demande = json!({"id":7,"name":jeton,"fingerprint":fp,"source":"lan",
+    let demande = json!({"id":0,"name":jeton,"fingerprint":fp,"source":"lan",
         "relayed":false,"unfamiliar_origin":false,"origin":null});
     let (cert, port, fil) = serveur(
         vec![
@@ -26,7 +26,7 @@ fn association_native_lie_le_jeton_et_le_certificat() {
                 reponse: json!([demande]).to_string(),
             },
             Echange {
-                route: "POST /api/v1/native/pending/7/approve".into(),
+                route: "POST /api/v1/native/pending/0/approve".into(),
                 corps: Some(json!({"name":"iPhone","expected_fingerprint":fp,
                 "expected_name":jeton,"grants":511})),
                 statut: 200,
@@ -54,7 +54,6 @@ fn association_native_refuse_les_demandes_ambigues_ou_relayees() {
         ("unfamiliar_origin", json!(true)),
         ("origin", json!("https://example.invalid")),
         ("fingerprint", json!("bad")),
-        ("id", json!(0)),
     ] {
         let mut d = demande.clone();
         d[cle] = valeur;

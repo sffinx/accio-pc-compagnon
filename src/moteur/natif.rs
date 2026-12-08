@@ -181,7 +181,6 @@ impl Natif {
             return Ok(None);
         };
         if correspondantes.next().is_some()
-            || d.id == 0
             || d.fingerprint.len() != 64
             || !d.fingerprint.bytes().all(|c| c.is_ascii_hexdigit())
             || d.source != "lan"

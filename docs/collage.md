@@ -305,14 +305,14 @@ sont explicitement fournis par la migration locale ; aucun fichier présent ne
 déclenche ce choix. Une identité différente est refusée dès la construction et
 à la relecture. L’autorisation des téléphones et la révocation continuent à venir
 du moteur natif. Son registre doit donc avoir reçu les appareils conservés avant
-la bascule ; ce transfert et le service installé restent à raccorder.
+la bascule ; le service effectue ce transfert une seule fois.
 
 Le test Windows à deux identités distinctes vérifie TLS mutuel avec l’ancien
 certificat, annonce du nouveau, révocation, puis remplacement du certificat
 historique refusé. Il ne modifie aucun magasin de certificats Windows.
 
-Le service accepte un profil natif explicite `--natif <dossier>` avec `--essai`
-pendant la migration. Il initialise le registre une seule fois, relève la cible
+Le service accepte un profil natif explicite `--natif <dossier>`.
+Il initialise le registre une seule fois, relève la cible
 actuelle dans la console, lance le moteur sous SYSTEM dans cette session et attend
 son contrôle HTTPS épinglé. Le canal conserve le certificat historique lorsqu'un
 profil est migré ; les autorisations sont relues auprès du moteur natif. Aucun
@@ -322,5 +322,32 @@ compte du service sont écartées, y compris les jetons et options d'association
 Le banc en VM du 7 décembre a validé deux démarrages du véritable service, l'état
 prêt, l'identité stable et l'arrêt sans processus orphelin, avec le moteur Release
 issu de GitHub. Secure Boot, HVCI, Defender et SAC en évaluation sont restés actifs.
-Ce banc ne valide pas encore un flux ni le cycle des modes d'écran : le profil
-standard de l'installateur reste inchangé tant que ce raccordement est incomplet.
+Ce banc ne valide pas à lui seul un flux ni le cycle des modes d’écran. Le manifeste
+signé sélectionne maintenant explicitement le paquet natif avec `moteur_natif`.
+
+## Première association native
+
+Le QR `ACCIO:2` garde les mêmes champs et la même présentation que `ACCIO:1`.
+Le code manuel garde SPAKE2 et ajoute `moteur: "natif"` à sa boîte authentifiée.
+L’application sonde le certificat QUIC, vérifie les 128 bits du QR ou les 256 bits
+de la boîte, puis épingle les 256 bits avant d’envoyer le jeton aléatoire du QR.
+La demande d’accès prouve la clé du téléphone et ne démarre aucun flux.
+
+Le compagnon accepte une seule demande locale directe portant ce jeton. Il donne
+à l’API administrative l’empreinte et le nom observés, revérifiés avant approbation.
+L’identifiant numérique de la file peut être zéro et ne constitue aucune preuve.
+Les routes de lecture et d’approbation sont présentes dans le profil embarqué ;
+elles restent protégées par le contrôle administratif local. Une demande ambiguë,
+relayée ou issue d’une page est refusée. L’annulation et l’approbation sont sérialisées.
+
+Sur un PC migré, le canal conserve le certificat historique par défaut. Le SNI
+`accio.<32 premiers chiffres hexadécimaux du SHA-256>.<32 suivants>` sélectionne
+l’identité native. Ce nom n’accorde aucune confiance : chaque client vérifie son
+certificat épinglé, et le serveur exige toujours un téléphone autorisé.
+L’application récupère le certificat complet en vérifiant son SHA-256, puis attend
+les métadonnées authentifiées du canal Accio avant de terminer l’association.
+
+Le banc réel `association_native_par_code_manuel_et_annulation` vérifie le code
+manuel, le refus d’un mauvais jeton, l’annulation, l’approbation, le canal TLS et
+la révocation persistante après relance. Ce banc ne lance aucun flux et n’installe
+aucun pilote. Les essais physiques iPhone et les performances restent distincts.

@@ -1027,7 +1027,7 @@ index 9ca7d0026..5d8f5a7c7 100644
      // `play`'s environment is the game's: no encoder opt-in of the host's in it.
      #[cfg(target_os = "linux")]
 diff --git a/crates/host/punktfunk-host/src/mgmt.rs b/crates/host/punktfunk-host/src/mgmt.rs
-index 07d49bc62..675484770 100644
+index 07d49bc62..3f395fd63 100644
 --- a/crates/host/punktfunk-host/src/mgmt.rs
 +++ b/crates/host/punktfunk-host/src/mgmt.rs
 @@ -254,15 +254,16 @@ pub async fn run(
@@ -1143,7 +1143,7 @@ index 07d49bc62..675484770 100644
          .routes(routes!(profiles::enumerate_profiles))
          .routes(routes!(seating::get_seating, seating::put_seating))
          .routes(routes!(seating::get_seats_doctor))
-@@ -710,7 +733,47 @@ fn api_router_parts() -> (Router<Arc<MgmtState>>, utoipa::openapi::OpenApi) {
+@@ -710,7 +733,49 @@ fn api_router_parts() -> (Router<Arc<MgmtState>>, utoipa::openapi::OpenApi) {
          .routes(routes!(update::force_update_check))
          .routes(routes!(update::apply_update))
          .routes(routes!(actions::list_actions))
@@ -1151,7 +1151,7 @@ index 07d49bc62..675484770 100644
 +        .routes(routes!(actions::invoke_action))
 +}
 +
-+/// Accio exposes association and stream control, without installers or system configuration.
++/// Accio exposes pairing, pending approval and stream control, without system configuration.
 +fn embedded_api_router_parts() -> (Router<Arc<MgmtState>>, utoipa::openapi::OpenApi) {
 +    let routes = OpenApiRouter::new()
 +        .routes(routes!(host::get_health))
@@ -1159,6 +1159,8 @@ index 07d49bc62..675484770 100644
 +        .routes(routes!(native::get_native_pairing))
 +        .routes(routes!(native::arm_native_pairing))
 +        .routes(routes!(native::disarm_native_pairing))
++        .routes(routes!(native::list_pending_devices))
++        .routes(routes!(native::approve_pending_device))
 +        .routes(routes!(
 +            native::list_native_clients,
 +            native::unpair_all_native_clients
@@ -1370,10 +1372,10 @@ index 13dcb80eb..3dbb1be37 100644
  async fn native_pairing_arm_show_and_unpair() {
      let np = Arc::new(
 diff --git a/crates/host/punktfunk-host/src/mgmt/tests/routes.rs b/crates/host/punktfunk-host/src/mgmt/tests/routes.rs
-index 395e150fb..c06c017d5 100644
+index 395e150fb..528bb09b3 100644
 --- a/crates/host/punktfunk-host/src/mgmt/tests/routes.rs
 +++ b/crates/host/punktfunk-host/src/mgmt/tests/routes.rs
-@@ -1,5 +1,22 @@
+@@ -1,5 +1,24 @@
  //! The route table: every route's lanes, the seat proxy and the checked-in OpenAPI document.
  
 +#[test]
@@ -1383,6 +1385,8 @@ index 395e150fb..c06c017d5 100644
 +    let paths = document["paths"].as_object().unwrap();
 +    assert!(paths.contains_key("/api/v1/native/pair/arm"));
 +    assert!(paths.contains_key("/api/v1/native/clients/{fingerprint}"));
++    assert!(paths.contains_key("/api/v1/native/pending"));
++    assert!(paths.contains_key("/api/v1/native/pending/{id}/approve"));
 +    for path in paths.keys() {
 +        assert!(
 +            path.starts_with("/api/v1/native/")
@@ -1396,7 +1400,7 @@ index 395e150fb..c06c017d5 100644
  use super::*;
  
  /// Every live route has an explicit plugin/cert classification. A new route fails until a
-@@ -636,6 +653,26 @@ fn plugin_allowlist_matches_whole_segments_only() {
+@@ -636,6 +655,26 @@ fn plugin_allowlist_matches_whole_segments_only() {
      }
  }
  
