@@ -128,14 +128,14 @@ pub fn regles_installation(p: &Programmes, essai: bool) -> Result<Vec<Regle>, St
     nommer_installation(regles(p)?, p, essai)
 }
 
-/// Punktfunk n’expose que QUIC ; le canal Accio et le pont gardent leurs règles existantes.
+/// Punktfunk expose QUIC et sa découverte mDNS sur le réseau local uniquement.
 pub fn regles_natives(p: &Programmes) -> Result<Vec<Regle>, String> {
     let media = crate::ports::port(p.base, 9).ok_or("port média natif invalide")?;
     let mut liste = regles(p)?;
     liste.retain(|r| r.programme != p.moteur || r.protocole != Protocole::Tcp);
     for r in &mut liste {
         if r.programme == p.moteur {
-            r.ports = Some(media.to_string());
+            r.ports = Some(format!("{media},5353"));
         }
     }
     Ok(liste)
@@ -610,14 +610,14 @@ mod tests {
     }
 
     #[test]
-    fn natif_limite_au_media_et_au_canal_sans_administration() {
+    fn natif_limite_au_media_mdns_et_canal_sans_administration() {
         let p = programmes(48989);
         let r = regles_natives(&p).unwrap();
         assert_eq!(r.len(), 3);
         let media: Vec<_> = r.iter().filter(|r| r.programme == p.moteur).collect();
         assert_eq!(media.len(), 1);
         assert_eq!(media[0].protocole, Protocole::Udp);
-        assert_eq!(media[0].ports.as_deref(), Some("48998"));
+        assert_eq!(media[0].ports.as_deref(), Some("48998,5353"));
         assert!(media[0].local);
         let canal = r.iter().find(|r| r.programme == p.compagnon).unwrap();
         assert_eq!(canal.ports.as_deref(), Some("48986"));

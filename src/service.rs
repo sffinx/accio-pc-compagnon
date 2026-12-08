@@ -1284,7 +1284,7 @@ fn creer_processus(
         let admin = crate::ports::port(base, 1).ok_or("port administratif natif invalide")?;
         let media = crate::ports::port(base, 9).ok_or("port média natif invalide")?;
         large(&format!(
-            "\"{}\" serve --mgmt-bind 127.0.0.1:{admin} --native-port {media} --no-mdns",
+            "\"{}\" serve --mgmt-bind 127.0.0.1:{admin} --native-port {media}",
             chemin.display()
         ))
     } else {

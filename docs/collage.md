@@ -7,6 +7,10 @@ et l'étend par des messages versionnés et le code manuel d'association.
 
 ## Transport
 
+- Découverte native : annonce mDNS `_punktfunk._udp` du moteur, autorisée en UDP 5353
+  depuis le réseau local uniquement. Son port média vaut base + 9 ; l’application en déduit
+  le port du code (base − 3), même avant le premier appairage. L’annonce ne donne aucune
+  confiance à un certificat : le code SPAKE2 et l’épinglage restent obligatoires.
 - TCP, port de base − 3 (base : port HTTP du moteur d'Accio PC, choisi par `src/ports.rs`,
   48989 par défaut, donc 48986). Le service écoute sur toutes les adresses ; le pare-feu
   (« Accio PC - collage (TCP) ») ne l'ouvre qu'au réseau local. Accès partout : le pont réseau
