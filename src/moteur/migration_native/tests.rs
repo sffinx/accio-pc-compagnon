@@ -267,6 +267,9 @@ fn association_native_par_code_manuel_et_annulation() {
 
     let exe = std::env::var_os("ACCIO_NATIVE_MIGRATION_EXE").expect("moteur explicite");
     let client = std::env::var_os("ACCIO_NATIVE_PAIRING_EXE").expect("client QUIC explicite");
+    let cle_rsa = std::env::var_os("ACCIO_NATIVE_PAIRING_RSA_KEY")
+        .expect("clé RSA éphémère du banc iOS explicite");
+    let cle_rsa = std::fs::read_to_string(cle_rsa).expect("lecture de la clé RSA du banc");
     let ecran = std::env::var("ACCIO_NATIVE_MIGRATION_MONITOR").expect("écran explicite");
     assert!(Path::new(&exe).is_absolute() && Path::new(&client).is_absolute());
     let d = std::env::temp_dir().join(format!("accio-association-reelle-{}", std::process::id()));
@@ -347,7 +350,14 @@ fn association_native_par_code_manuel_et_annulation() {
                     true
                 );
             }
-            let identite = rcgen::generate_simple_self_signed(vec!["telephone".into()]).unwrap();
+            // Même algorithme client que CryptoManager sur iOS, sans clé persistante de téléphone.
+            let signing_key = rcgen::KeyPair::from_pem(&cle_rsa).unwrap();
+            assert_eq!(signing_key.algorithm(), &rcgen::PKCS_RSA_SHA256);
+            let cert = rcgen::CertificateParams::new(vec!["telephone".into()])
+                .unwrap()
+                .self_signed(&signing_key)
+                .unwrap();
+            let identite = rcgen::CertifiedKey { cert, signing_key };
             let cert = identite.cert.pem();
             let cle = identite.signing_key.serialize_pem();
             let mut enfant = Processus(

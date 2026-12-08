@@ -351,3 +351,7 @@ Le banc réel `association_native_par_code_manuel_et_annulation` vérifie le cod
 manuel, le refus d’un mauvais jeton, l’annulation, l’approbation, le canal TLS et
 la révocation persistante après relance. Ce banc ne lance aucun flux et n’installe
 aucun pilote. Les essais physiques iPhone et les performances restent distincts.
+Le lanceur fournit une clé RSA 2048 éphémère au format PKCS#8 PEM dans
+`ACCIO_NATIVE_PAIRING_RSA_KEY`, sous des permissions administrateur/SYSTEM,
+puis la supprime. Le banc utilise ainsi le même algorithme que l’identité iOS,
+y compris pour la première demande QUIC, et ne lit aucune clé de téléphone.
