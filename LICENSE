@@ -18,9 +18,6 @@ Parties sous leur propre licence :
 
 - Portions amont de Punktfunk (`moteur-natif/accio.patch`) : MIT, mentions conservées dans
   `moteur-natif/LICENSE-MIT`. Le moteur reste un programme distinct du compagnon.
-- Moteur de streaming : `moteur/`, `outils/construire-moteur.ps1` et `licences/moteur/` font
-  partie du code source du moteur, programme distinct du compagnon, sous GNU GPL-3.0
-  (`licences/moteur/LICENCE-GPL-3.0.txt` ; détail dans `licences/moteur/SOURCE.md`).
 - Pilote d'écran virtuel (`pilote/ecran-virtuel/`) : dérivé de logiciels sous licence MIT, dont
   les mentions sont conservées (`pilote/ecran-virtuel/LICENSE-amont` et en-têtes des fichiers).
   Les modifications d'Accio PC relèvent du présent avis.
@@ -47,9 +44,6 @@ Parts under their own license:
 
 - Upstream Punktfunk portions (`moteur-natif/accio.patch`): MIT, notices preserved in
   `moteur-natif/LICENSE-MIT`. The engine remains a program separate from the companion.
-- Streaming engine: `moteur/`, `outils/construire-moteur.ps1` and `licences/moteur/` are part of
-  the source code of the engine, a program separate from the companion, under the GNU GPL-3.0
-  (`licences/moteur/LICENCE-GPL-3.0.txt`; details in `licences/moteur/SOURCE.md`).
 - Virtual display driver (`pilote/ecran-virtuel/`): derived from software under the MIT license,
   whose notices are kept (`pilote/ecran-virtuel/LICENSE-amont` and file headers). The Accio PC
   modifications are covered by this notice.

@@ -101,7 +101,7 @@ jobs:
       - name: Essai de l'exécutable
         run: ./target/release/accio-pc.exe materiel
 
-      - name: Aucun nom Sunshine ni Moonlight dans l'exécutable
+      - name: Vérifier les noms du produit dans l’exécutable
         shell: pwsh
         run: ./outils/verifier-noms.ps1 -Chemins target/release/accio-pc.exe
 

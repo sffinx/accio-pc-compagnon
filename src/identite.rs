@@ -6,8 +6,7 @@
 //! - Le moteur crée l'identité à son premier lancement, à l'installation : clé RSA 2048 et
 //!   certificat auto-signé, dans son dossier de config (réservé au système et aux
 //!   administrateurs).
-//! - La clé est chiffrée par DPAPI avec la clé de la machine (`cle.dpapi`, correctif
-//!   `moteur/correctifs/04-cle-dpapi.patch`). Elle n'est jamais écrite en clair. Même entropie
+//! - La clé est chiffrée par DPAPI avec la clé de la machine (`cle.dpapi`, format historique). Elle n'est jamais écrite en clair. Même entropie
 //!   ici et dans le moteur.
 //! - Appareils appairés : ceux de l'état du moteur (`etat.json`, `root.named_devices`), activés.
 //!   L'état est relu à chaque connexion : un appareil retiré est refusé aussitôt.

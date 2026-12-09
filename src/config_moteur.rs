@@ -1,24 +1,9 @@
-//! Configuration du moteur de streaming, écrite par le service avant chaque lancement.
+//! Formats historiques de configuration et primitives DPAPI.
 //!
-//! Le moteur est `accio-pc-moteur.exe`, compilé par `outils/construire-moteur.ps1` depuis le
-//! source de Sunshine v2026.914.233613, noms remplacés (voir `moteur/LISEZMOI.md`). Ses noms de
-//! réglages sont ceux d'origine. Tout ce qu'il lit est dans un dossier réservé au système et
-//! aux administrateurs (`ProgramData\Accio PC\Moteur` en production), écrit en atomique :
-//! - `moteur.conf` : ses réglages, donnés en argument au lancement ;
-//! - `applis.json` : une seule appli, « Bureau » (l'appli iPhone prend la seule appli du PC) ;
-//! - `identifiants.dpapi` : port, utilisateur et mot de passe aléatoires de son interface
-//!   d'administration, chiffrés par DPAPI (clé de la machine), pour le service ;
-//! - ses propres fichiers : accès haché (`acces.json`), appareils appairés (`etat.json`),
-//!   certificat et clé, journal (`moteur.log`).
-//!
-//! Réglages qui comptent (raisons dans `texte_config`) : port de base choisi par `ports`,
-//! administration réservée au PC, flux chiffré même sur le réseau local (le pont réseau arrive
-//! par la boucle locale), aucune icône de notification, aucun réglage d'écran du moteur (les
-//! commandes de session du compagnon s'en chargent), carte et encodeur choisis d'après le
-//! matériel (`Materiel::carte_encodeur`, la même carte que l'écran virtuel).
-//!
-//! Le moteur lit sa config dans la page de code ANSI et coupe une ligne au premier `#` : chaque
-//! valeur doit être en ASCII, sans `#` ni retour à la ligne, sinon la config est refusée.
+//! Les nouvelles distributions utilisent le moteur natif. Ces formats sont encore lus par
+//! les outils de migration et les anciens bancs de laboratoire ; ils ne constituent pas une
+//! recette de compilation du moteur actuel. Les identités et reçus existants doivent rester
+//! récupérables pendant le retrait progressif de ces adaptateurs.
 
 use std::path::{Path, PathBuf};
 
@@ -37,7 +22,7 @@ pub const FICHIER_ACCES: &str = "acces.json";
 pub const FICHIER_ETAT: &str = "etat.json";
 pub const CERTIFICAT: &str = "certificat.pem";
 /// Clé privée du moteur, chiffrée par DPAPI avec la clé de la machine (correctif
-/// `moteur/correctifs/04-cle-dpapi.patch` : le moteur la lit et la crée ainsi ; voir `identite`)
+/// format historique ; voir `identite`)
 pub const CLE: &str = "cle.dpapi";
 /// Clé en clair des installations d'avant le chiffrement : chiffrée puis effacée par `preparer`
 pub const CLE_EN_CLAIR: &str = "cle.pem";

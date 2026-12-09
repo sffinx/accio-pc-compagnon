@@ -1,5 +1,5 @@
 //! Hébergement dans le compte connecté. Le service reste prioritaire.
-use crate::{canal, coeur, collage, config_moteur, installation_windows, ports, reseau};
+use crate::{canal, coeur, collage, installation_windows, ports, reseau};
 use std::io::{Read, Write};
 use std::os::windows::{io::AsRawHandle, process::CommandExt};
 use std::path::{Path, PathBuf};
@@ -212,6 +212,9 @@ pub fn heberger() -> Result<(), String> {
     let racine = profil()?;
     let compagnon = std::env::current_exe().map_err(|e| e.to_string())?;
     let (paquet, moteur_natif) = installation_windows::appli::composants(&compagnon)?;
+    if !moteur_natif {
+        return Err("Ce paquet doit être mis à jour avec le moteur natif.".into());
+    }
     let moteur = paquet.join("engine");
     let dossier = racine.join("Moteur");
     let journal = racine.join("autonome.log");
@@ -220,43 +223,15 @@ pub fn heberger() -> Result<(), String> {
     if !occupes.is_empty() {
         return Err(format!("Ports déjà occupés : {}.", occupes.join(", ")));
     }
-    let config = if moteur_natif {
-        natif::preparer(&racine, &dossier)?;
-        None
-    } else {
-        Some(config_moteur::preparer_autonome(
-            &config_moteur::Parametres {
-                moteur: &moteur,
-                identifiants: &dossier.join(config_moteur::FICHIER_IDENTIFIANTS),
-                base,
-                compagnon: &compagnon,
-                detaille: false,
-            },
-        )?)
-    };
-    let mut commande = if moteur_natif {
-        natif::commande(&moteur, &racine.join("Natif"), base)?
-    } else {
-        let mut commande = Command::new(moteur.join(config_moteur::EXECUTABLE));
-        commande.arg(
-            &config
-                .as_ref()
-                .ok_or("Configuration du moteur absente.")?
-                .config,
-        );
-        commande
-    };
-    let resume = config
-        .as_ref()
-        .map(|c| c.resume.as_str())
-        .unwrap_or("moteur natif du compte");
+    natif::preparer(&racine, &dossier)?;
+    let mut commande = natif::commande(&moteur, &racine.join("Natif"), base)?;
     let coeur = coeur::Coeur::nouveau(
         coeur::Config {
             racine: racine.clone(),
             journal: journal.clone(),
             moteur: moteur.clone(),
-            moteur_natif,
-            identifiants: config.as_ref().map(|c| c.identifiants.clone()),
+            moteur_natif: true,
+            identifiants: None,
             base,
             reseau: true,
             essai: false,
@@ -264,7 +239,7 @@ pub fn heberger() -> Result<(), String> {
         },
         Box::new(Local(journal.clone())),
     );
-    coeur.journal(&format!("Démarrage autonome, {resume}"));
+    coeur.journal("Démarrage autonome, moteur natif du compte");
     let mut enfant = MoteurCompte(
         commande
             .current_dir(&moteur)
@@ -275,11 +250,7 @@ pub fn heberger() -> Result<(), String> {
             .spawn()
             .map_err(|e| format!("Démarrage du moteur du compte : {e}"))?,
     );
-    if moteur_natif {
-        coeur.attendre_moteur_natif(racine.join("Natif"), base + 1);
-    } else {
-        coeur.moteur_lance();
-    }
+    coeur.attendre_moteur_natif(racine.join("Natif"), base + 1);
     let etat = coeur.clone();
     let log = coeur.clone();
     let pont = reseau::Pont::lancer(
@@ -288,21 +259,13 @@ pub fn heberger() -> Result<(), String> {
             dossier: &racine.join("Reseau"),
             nom: &std::env::var("COMPUTERNAME").map_err(|e| e.to_string())?,
             base,
-            natif: moteur_natif,
+            natif: true,
         },
         move |e| etat.pont_etat(e),
         move |s| log.journal(s),
     )?;
     *coeur.pont.lock().map_err(|_| "Pont réseau inaccessible.")? = Some(pont);
-    let hote = if moteur_natif {
-        natif::canal(&coeur, &mut enfant.0, &racine, &dossier, base)?
-    } else {
-        collage::HoteService::nouveau(
-            coeur.clone(),
-            crate::presse_papiers::Agent::local(),
-            dossier,
-        )
-    };
+    let hote = natif::canal(&coeur, &mut enfant.0, &racine, &dossier, base)?;
     let serveur = collage::Serveur::demarrer(
         Arc::new(hote),
         Arc::default(),

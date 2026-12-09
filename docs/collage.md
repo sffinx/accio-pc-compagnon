@@ -31,7 +31,7 @@ et l'étend par des messages versionnés et le code manuel d'association.
   et exécute le transport de production avec une identité cliente RSA 2048.
 - TLS 1.3 ou 1.2 (rustls). Le PC présente **le certificat du moteur** : celui que l'appli a
   épinglé à l'appairage (et dont le QR code porte l'empreinte). Sa clé est chiffrée par DPAPI
-  avec la clé de la machine (`cle.dpapi`, correctif `moteur/correctifs/04-cle-dpapi.patch`) ;
+  avec la clé de la machine (`cle.dpapi`, format historique) ;
   le compagnon la lit avec la même entropie (`src/identite.rs`).
 - L'appli présente son certificat d'appairage. Le PC ne l'accepte que s'il est, octet pour octet,
   celui d'un appareil appairé au moteur et activé (`etat.json` du moteur, relu à chaque
