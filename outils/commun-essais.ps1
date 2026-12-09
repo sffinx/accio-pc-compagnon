@@ -81,24 +81,16 @@ function Invoke-AccioPC([string] $Exe, [string[]] $Arguments, [int] $Secondes = 
     }
 }
 
-# Essais élevés restés figés (lancés par « pwsh -EncodedCommand » avec un de ces scripts) et
-# Moonlight lancés par eux : arrêtés. Le processus courant et son parent sont épargnés. Rend
-# les lignes à noter.
-function Stop-EssaisFiges([string] $DossierMoonlight) {
+# Essais élevés restés figés : le processus courant et son parent sont épargnés.
+# Les autres programmes du PC ne sont jamais arrêtés par cet auxiliaire.
+function Stop-EssaisFiges() {
     $epargnes = @($PID, (Get-CimInstance Win32_Process -Filter "ProcessId = $PID").ParentProcessId)
     foreach ($p in Get-CimInstance Win32_Process -Filter "Name = 'pwsh.exe'") {
         if ($p.ProcessId -in $epargnes -or $p.CommandLine -notmatch '-EncodedCommand\s+(\S+)') { continue }
         $texte = try { [Text.Encoding]::Unicode.GetString([Convert]::FromBase64String($Matches[1])) } catch { '' }
-        if ($texte -match 'essai-(ecran|session|service)-admin\.ps1') {
+        if ($texte -match 'essai-(ecran|modes)-admin\.ps1') {
             Stop-Process -Id $p.ProcessId -Force
             "Reste : essai figé arrêté (processus $($p.ProcessId), lancé le $($p.CreationDate))"
-        }
-    }
-    if ($DossierMoonlight) {
-        $moonlight = Join-Path $DossierMoonlight 'Moonlight.exe'
-        foreach ($p in Get-CimInstance Win32_Process -Filter "Name = 'Moonlight.exe'" | Where-Object { $_.ExecutablePath -eq $moonlight }) {
-            Stop-Process -Id $p.ProcessId -Force
-            "Reste : Moonlight arrêté (processus $($p.ProcessId))"
         }
     }
 }
@@ -126,64 +118,6 @@ function Remove-RestesEssai([string] $Exe, [string] $Sortie, [string] $Nom) {
     $notes
 }
 
-# --- Traces visibles du moteur (nom « Sunshine » jamais montré à l'utilisateur) ---
-
-Add-Type -Namespace AccioEssais -Name Fenetres -UsingNamespace System.Text, System.Collections.Generic -MemberDefinition @'
-public delegate bool Rappel(System.IntPtr h, System.IntPtr l);
-[System.Runtime.InteropServices.DllImport("user32.dll")] public static extern bool EnumWindows(Rappel f, System.IntPtr l);
-[System.Runtime.InteropServices.DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(System.IntPtr h, out uint pid);
-[System.Runtime.InteropServices.DllImport("user32.dll", CharSet = System.Runtime.InteropServices.CharSet.Unicode)] public static extern int GetClassNameW(System.IntPtr h, StringBuilder s, int n);
-[System.Runtime.InteropServices.DllImport("user32.dll", CharSet = System.Runtime.InteropServices.CharSet.Unicode)] public static extern int GetWindowTextW(System.IntPtr h, StringBuilder s, int n);
-[System.Runtime.InteropServices.DllImport("user32.dll")] public static extern bool IsWindowVisible(System.IntPtr h);
-public static List<string> De(uint processus) {
-    var l = new List<string>();
-    EnumWindows((h, x) => {
-        uint p; GetWindowThreadProcessId(h, out p);
-        if (p == processus) {
-            var c = new StringBuilder(256); GetClassNameW(h, c, 256);
-            var t = new StringBuilder(256); GetWindowTextW(h, t, 256);
-            l.Add(string.Format("{0} « {1} » {2}", c, t, IsWindowVisible(h) ? "visible" : "cachée"));
-        }
-        return true;
-    }, System.IntPtr.Zero);
-    return l;
-}
-'@ -ErrorAction SilentlyContinue
-
-# Icônes de notification que Windows a vues (Paramètres › Barre des tâches › autres icônes) :
-# une clé par programme qui en a affiché une. Rend { Cle ; Exe }.
-function Get-IconesNotification {
-    @(Get-ChildItem 'HKCU:\Control Panel\NotifyIconSettings' -ErrorAction SilentlyContinue | ForEach-Object {
-        [pscustomobject]@{ Cle = $_.PSChildName; Exe = (Get-ItemProperty $_.PSPath).ExecutablePath }
-    })
-}
-
-# Ce que l'utilisateur peut voir du moteur en marche : description et produit (Gestionnaire des
-# tâches, colonnes Nom et Description), fenêtres, icône de notification, journal. `$IconesAvant` :
-# Get-IconesNotification relevé avant le lancement. Rend les lignes à noter ; chaque ligne qui
-# montre une trace commence par « TRACE ».
-function Get-TracesMoteur([string] $ExeMoteur, [string] $JournalMoteur, [string] $SortieMoteur, $IconesAvant) {
-    $notes = @()
-    $infos = (Get-Item $ExeMoteur).VersionInfo
-    $champs = 'FileDescription', 'ProductName', 'CompanyName', 'LegalCopyright', 'OriginalFilename', 'InternalName', 'Comments'
-    $texte = ($champs | ForEach-Object { "$_ « $($infos.$_) »" }) -join ', '
-    $notes += "$(if (($champs | ForEach-Object { $infos.$_ }) -match 'sunshine|lizardbyte') { 'TRACE ' })Ressources du moteur : $texte"
-    foreach ($p in @(Get-CimInstance Win32_Process -Filter "Name = '$(Split-Path $ExeMoteur -Leaf)'" | Where-Object { $_.ExecutablePath -eq $ExeMoteur })) {
-        $fenetres = [AccioEssais.Fenetres]::De([uint32]$p.ProcessId)
-        $nommees = @($fenetres | Where-Object { $_ -match 'sunshine' })
-        $visibles = @($fenetres | Where-Object { $_ -match ' visible$' })
-        $notes += "$(if ($visibles) { 'TRACE ' })Fenêtres du moteur (processus $($p.ProcessId)) : $($fenetres.Count), visibles $($visibles.Count), nommées « Sunshine » (cachées, invisibles pour l'utilisateur) $($nommees.Count)$(if ($fenetres) { ' : ' + ($fenetres -join ' | ') })"
-    }
-    $nouvelles = @(Get-IconesNotification | Where-Object { $_.Cle -notin $IconesAvant.Cle -and $_.Exe -match 'accio-pc-moteur|sunshine' })
-    $notes += "$(if ($nouvelles) { 'TRACE ' })Nouvelles icônes de notification du moteur : $($nouvelles.Count)$(if ($nouvelles) { ' : ' + ($nouvelles.Exe -join ', ') })"
-    $journal = @(Get-Content $JournalMoteur -ErrorAction SilentlyContinue)
-    $icone = @($journal | Select-String 'system tray' -SimpleMatch)
-    $notes += "$(if ($icone) { 'TRACE ' })Icône de notification démarrée par le moteur : $($icone.Count -gt 0)"
-    $inconnus = @(Get-Content $SortieMoteur -ErrorAction SilentlyContinue | Select-String 'Unrecognized configurable option')
-    $notes += "Réglages inconnus du moteur : $($inconnus.Count)$(if ($inconnus) { ' : ' + (($inconnus | ForEach-Object { $_.Line.Trim() }) -join ' | ') })"
-    $notes
-}
-
 # --- Canal de l'interface (service d'essai) ---
 
 # Une demande au canal, par `$exe` (accio-pc.exe du script appelant) ; rend la réponse (objet) et
@@ -201,77 +135,3 @@ function Invoke-Canal([string] $demande, [string] $parametres) {
     }
 }
 function Get-Etat { (Invoke-Canal 'etat').Reponse.donnees }
-
-# --- Gestionnaire des tâches, tel que l'utilisateur le voit ---
-
-# Ouvre le Gestionnaire des tâches (lancé élevé, comme pour un administrateur), cherche le
-# processus par son numéro, relève les noms affichés dans les onglets Processus et Détails
-# (Automation UI) et fait une capture de chaque onglet (`$Capture-processus.png`,
-# `-details.png`), puis le referme sur l'onglet Processus. `$Attendus` : nom attendu par onglet
-# (Processus : la description du programme ; Détails : le nom du fichier). Sauté s'il est déjà
-# ouvert (celui de l'utilisateur n'est pas touché). Rend les lignes à noter ; « TRACE » si un nom
-# interdit apparaît ou si le nom attendu manque.
-function Get-GestionnaireTaches([int] $Processus, [hashtable] $Attendus, [string] $Capture) {
-    if (Get-Process Taskmgr -ErrorAction SilentlyContinue) { return @('Gestionnaire des tâches déjà ouvert : vérification sautée') }
-    Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes, System.Drawing
-    $A = [Windows.Automation.AutomationElement]
-    $marcheur = [Windows.Automation.TreeWalker]::ControlViewWalker
-    function Get-Noeuds($racine) {
-        $file = [Collections.Generic.Queue[object]]::new(); $file.Enqueue($racine); $l = [Collections.Generic.List[object]]::new()
-        while ($file.Count -and $l.Count -lt 5000) {
-            $e = $file.Dequeue()
-            try { $c = $e.Current; $l.Add([pscustomobject]@{ E = $e; Type = $c.ControlType.ProgrammaticName; Nom = $c.Name }) } catch { continue }
-            try { $f = $marcheur.GetFirstChild($e); while ($f) { $file.Enqueue($f); $f = $marcheur.GetNextSibling($f) } } catch { }
-        }
-        $l
-    }
-    function Save-Capture($fenetre, [string] $chemin) {
-        $r = $fenetre.Current.BoundingRectangle
-        $image = [Drawing.Bitmap]::new([int]$r.Width, [int]$r.Height)
-        $g = [Drawing.Graphics]::FromImage($image)
-        $g.CopyFromScreen([int]$r.X, [int]$r.Y, 0, 0, $image.Size)
-        $g.Dispose(); $image.Save($chemin); $image.Dispose()
-    }
-    $notes = @()
-    $p = Start-Process taskmgr.exe -PassThru
-    try {
-        $fenetre = $null
-        for ($i = 0; $i -lt 60 -and -not $fenetre; $i++) {
-            Start-Sleep -Milliseconds 250
-            $fenetre = $A::RootElement.FindFirst([Windows.Automation.TreeScope]::Children, [Windows.Automation.PropertyCondition]::new($A::ProcessIdProperty, $p.Id))
-        }
-        if (-not $fenetre) { return @('Gestionnaire des tâches : fenêtre introuvable') }
-        Start-Sleep -Seconds 2
-        $noeuds = Get-Noeuds $fenetre
-        $recherche = $noeuds | Where-Object Type -eq 'ControlType.Edit' | Select-Object -First 1
-        if (-not $recherche) { return @('Gestionnaire des tâches : zone de recherche introuvable') }
-        $recherche.E.GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern).SetValue("$Processus")
-        foreach ($onglet in 'Processus', 'Détails') {
-            $nav = Get-Noeuds $fenetre | Where-Object { $_.Type -eq 'ControlType.ListItem' -and $_.Nom -eq $onglet } | Select-Object -First 1
-            if ($nav) { $nav.E.GetCurrentPattern([Windows.Automation.SelectionItemPattern]::Pattern).Select() }
-            Start-Sleep -Seconds 3
-            # Tous les éléments, quel que soit leur type (lignes de l'onglet Détails comprises)
-            $vus = @(Get-Noeuds $fenetre | Where-Object Nom | ForEach-Object Nom |
-                Where-Object { $_ -match 'accio|sunshine|moonlight|diffusion' } | Sort-Object -Unique)
-            $interdits = @($vus | Where-Object { $_ -match 'sunshine|moonlight' })
-            $fichier = "$Capture-$(if ($onglet -eq 'Processus') { 'processus' } else { 'details' }).png"
-            Save-Capture $fenetre $fichier
-            # La grille de l'onglet Détails n'expose pas ses lignes à Automation UI (essai du
-            # 2026-12-03) : seule sa capture les montre
-            $lisible = $vus -or $onglet -ne 'Détails'
-            $trace = $interdits -or ($lisible -and -not ($vus -contains $Attendus[$onglet]))
-            $texte = if ($vus) { ($vus | ForEach-Object { "« $_ »" }) -join ', ' } elseif ($lisible) { 'aucun nom' } else { "lignes non lisibles par Automation UI, attendu « $($Attendus[$onglet]) » : voir la capture" }
-            $notes += "$(if ($trace) { 'TRACE ' })Gestionnaire des tâches, onglet $onglet, processus $Processus : $texte (capture $(Split-Path $fichier -Leaf))"
-        }
-        # Rendu comme trouvé : onglet Processus, recherche vide
-        $nav = Get-Noeuds $fenetre | Where-Object { $_.Type -eq 'ControlType.ListItem' -and $_.Nom -eq 'Processus' } | Select-Object -First 1
-        if ($nav) { $nav.E.GetCurrentPattern([Windows.Automation.SelectionItemPattern]::Pattern).Select() }
-        $recherche.E.GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern).SetValue('')
-    }
-    catch { $notes += "Gestionnaire des tâches : vérification interrompue ($($_.Exception.Message))" }
-    finally {
-        Start-Sleep -Milliseconds 500
-        Get-Process Taskmgr -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
-    }
-    $notes
-}

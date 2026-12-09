@@ -239,4 +239,4 @@ En mode autonome, le tube du compte inclut le numéro de session et le SID. Le c
 
 Vérifications : `accio-pc essai-canal versions`, `accio-pc essai-collage <adresse> <certificat-pc>
 <certificat-client> <clé-client> versions`. Aucun état de compte affiché par ces vérifications.
-`outils/essai-collage.ps1 -Service` les exécute dans le service d'essai, avec les anciens échanges.
+`outils/essai-collage-service.ps1` décrit le banc historique du service ; son adaptation au profil natif reste à valider.

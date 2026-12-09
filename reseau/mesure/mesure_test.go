@@ -4,7 +4,7 @@ package mesure
 //
 // Deux nœuds dans ce processus (« pc » et « iphone »), un serveur de coordination et un relais
 // DERP de test, locaux : aucun compte, aucun réseau extérieur. Un faux moteur de streaming envoie
-// des paquets de 1040 octets (taille des paquets vidéo de Moonlight hors réseau local) au relais du
+// des paquets de 1040 octets (taille de référence du banc vidéo hors réseau local) au relais du
 // PC, qui les passe au nœud « iphone » par Tailscale, comme le compagnon le fera vers l'iPhone.
 //
 // Mesuré à 15, 30, 60 et 100 Mb/s : débit reçu, pertes, temps CPU du processus. Le temps CPU
@@ -152,7 +152,7 @@ func mesurerTailscale(t *testing.T, ctx context.Context, pc, tel *tsnet.Server, 
 	}
 	defer arret()
 
-	// L'« iphone » se signale au PC (comme le client Moonlight), puis reçoit la vidéo
+	// L'« iphone » se signale au PC (comme le client de diffusion), puis reçoit la vidéo
 	conn, err := tel.Dial(ctx, "udp", netip.AddrPortFrom(ipPC, portVideo).String())
 	if err != nil {
 		t.Fatal(err)

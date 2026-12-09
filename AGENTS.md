@@ -34,7 +34,7 @@ Dépôt public : aucun secret, identifiant, adresse de machine ou diagnostic per
   `cargo test` et Clippy à la racine incluent la crate. Pas de dépendance externe ajoutée pour elle.
 
 
-- Essai du collage par le service : `outils/essai-collage.ps1 -Service`, élevé et caché.
+- Banc historique du collage par le service, à adapter et revalider avec le profil natif : `outils/essai-collage-service.ps1`, élevé et caché.
   Aucun pilote installé et aucun compte requis. Certificat client synthétique dans le seul
   moteur d'essai ; arrêt si un service d'essai, son dossier ou un pilote d'essai existe déjà.
   Le 3 décembre 2026 : migration DPAPI, collage et copie entre sessions, ACCIO1, règle du

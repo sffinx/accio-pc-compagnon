@@ -67,7 +67,7 @@ function Get-AutresVirtuels {
     @(& $exe essai-ecran lister 2>$null | Where-Object { $_ -match '\|\s*(Root\\[^|]+?)\s*\|\s*branché\s*$' -and $Matches[1] -ne 'Root\AccioVDD' })
 }
 
-Stop-EssaisFiges $null | ForEach-Object { Write-Note $_ }
+Stop-EssaisFiges | ForEach-Object { Write-Note $_ }
 Remove-RestesEssai $exe $sortieEssais $nom | ForEach-Object { Write-Note $_ }
 if (-not (Wait-Condition { (Get-AutresVirtuels).Count -eq 0 } 300)) {
     Write-Note "Annulé : un autre écran virtuel est allumé ($((Get-AutresVirtuels) -join ' ; ')), une session d'un autre logiciel serait coupée."

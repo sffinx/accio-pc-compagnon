@@ -1,5 +1,5 @@
 ﻿# Icône Windows d'Accio PC (ressources/accio-pc.ico), tirée de l'icône de l'appli iPhone
-# (dépôt moonlight-ios-bureau, Limelight/Images.xcassets/AppIcon.appiconset/AppIcon.png,
+# (dépôt accio-pc-ios, AccioPC/Images.xcassets/AppIcon.appiconset/AppIcon.png,
 # 1024 × 1024) : même foyer, même flamme, coins arrondis.
 #
 #   pwsh -File outils/icone.ps1 -Source <AppIcon.png>

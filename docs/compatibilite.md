@@ -7,6 +7,8 @@ marcher est **détecté et dit clairement** à l'utilisateur, jamais une panne s
 Statut : **à faire**, **fait** (code), **vérifié** (essai réel), **ici impossible** (matériel
 absent de ce PC de développement : à signaler à chaque version).
 
+> Référence historique des essais antérieurs à la migration du moteur. Les mentions « fait » et « vérifié » ci-dessous ne valent pas validation Punktfunk. Les recettes et paramètres de l’ancien moteur restent décrits ici pour conserver les résultats, pas pour être réappliqués. Les validations natives courantes sont consignées dans le journal de mission.
+
 ## Système
 
 | Cas | À faire | Statut |
@@ -14,7 +16,7 @@ absent de ce PC de développement : à signaler à chaque version).
 | Windows 11 Famille, Pro, Entreprise, Éducation (22H2 et plus) | Même installation partout ; Windows Sandbox seulement en Pro pour les essais | à faire |
 | Windows 10 | Le moteur exige Windows 11 (conception 3.1). Décision du 2026-12-03 : refus clair à l'installation pour l'instant ; prise en charge étudiée plus tard | à faire |
 | Mode S | Installation impossible hors du Store : refus clair | à faire |
-| Smart App Control actif | Il **bloque** tout exécutable non signé : signature obligatoire (SignPath), message clair tant qu'elle manque | à faire |
+| Smart App Control actif | Acceptation fondée sur le verdict de la politique active ; ne pas assimiler absence de signature commerciale et blocage systématique. Pour l’alpha, suivre le parcours administré documenté, avec consentement distinct et validation en VM | à faire |
 | Processeur ARM64 (Snapdragon) | Pilote d'écran ARM64 (le dérivé le permet) ; moteur et encodeur à vérifier : sinon refus clair | ici impossible |
 | Langue de Windows autre que le français | Aucun nom de groupe ou de compte écrit en toutes lettres : SID seulement ; interface en français, puis anglais | fait pour le service, le canal, le pare-feu et les dossiers (SDDL : SID seulement) ; interface à faire |
 | Nom de compte ou chemin avec accents, espaces, caractères non latins | Chemins en UTF-16 partout | fait (essais sur ce PC, chemins accentués) |
@@ -39,7 +41,7 @@ absent de ce PC de développement : à signaler à chaque version).
 | PC sans écran branché | L'écran virtuel suffit ; `ecran.modes` : `cote`, `meme` et `telquel` en `aucun_ecran` | fait (essais unitaires) ; ici impossible (écran branché) |
 | Plusieurs écrans, HDR, haute fréquence, portrait, échelle de 100 à 300 % | Disposition d'avant restaurée telle quelle ; HDR de la session selon l'appareil | à faire |
 | Autre logiciel d'écran virtuel (Parsec, SudoVDA, Virtual Display Driver) | Coexistence : installation sans les redémarrer (vérifié), session sans les toucher | vérifié pour l'installation |
-| Autre logiciel qui rallume les écrans (gestion d'écran d'un autre Sunshine) | Détecté dans le diagnostic (constaté sur ce PC, conception 3.6) | à faire |
+| Autre logiciel qui rallume les écrans (gestion d’écran d’un autre logiciel de diffusion) | Détecté dans le diagnostic (constaté sur ce PC, conception 3.6) | à faire |
 
 ## Comptes et sessions
 
@@ -55,7 +57,7 @@ absent de ce PC de développement : à signaler à chaque version).
 
 | Cas | À faire | Statut |
 |---|---|---|
-| Ports déjà pris (autre Sunshine, Apollo, profil personnel sur 48984-49010) | **Détecter et choisir une plage libre**, la même pour le moteur, le pont et le pare-feu, et l'annoncer à l'appli (QR code) | fait (`src/ports.rs`, `src/config_moteur.rs`) ; vérifié : plage du profil personnel vue prise, 48889 choisie, moteur sur TCP 48884, 48889, 48890 et 48910 (essai du service du 2026-12-03) |
+| Ports déjà pris (autre logiciel de diffusion, profil personnel sur 48984-49010) | **Détecter et choisir une plage libre**, la même pour le moteur, le pont et le pare-feu, et l'annoncer à l'appli (QR code) | fait (`src/ports.rs`, `src/config_moteur.rs`) ; vérifié : plage du profil personnel vue prise, 48889 choisie, moteur sur TCP 48884, 48889, 48890 et 48910 (essai du service du 2026-12-03) |
 | Tailscale officiel déjà installé | Coexistence : notre nœud intégré à côté | vérifié (essai réel du 2026-12-02) |
 | Réseau d'entreprise, proxy, Tailscale bloqué | L'accès partout le dit ; le réseau local reste possible | à faire |
 | IPv6 seulement, VPN, Wi-Fi | À essayer ; adresses lues sans supposer IPv4 | à faire |
@@ -79,4 +81,4 @@ absent de ce PC de développement : à signaler à chaque version).
 | Dossiers squattés sous ProgramData | Refusés (`src/dossiers.rs`) | vérifié |
 | Clé privée du moteur (aussi celle du collage) | Chiffrée par DPAPI avec la clé de la machine (`cle.dpapi`) ; un ancien `cle.pem` est chiffré, relu et comparé avant effacement | vérifié par le service sous le compte système le 2026-12-03, certificat conservé ; copie chiffrée corrompue ou différente : migration refusée, ancienne clé conservée (essai unitaire) |
 | Appli Accio PC actuelle (collage) | Anciens messages inchangés, même certificat présenté | vérifié avec le client d'essai et OpenSSL (TLS 1.3 et 1.2) ; avec l'appli : à faire |
-| Sunshine ou Tailscale déjà installés par l'utilisateur | Détectés, jamais modifiés | moteur : aucun fichier, port, profil NVIDIA ni réglage partagé avec un Sunshine (le nôtre est renommé, profil « Accio PC ») ; vérifié avec deux Sunshine personnels en marche pendant les essais du 2026-12-03, `ProgramData\Sunshine` inchangé. Détection pour le diagnostic : à faire |
+| Autre logiciel de diffusion ou Tailscale déjà installé | Jamais modifié | Le profil Accio PC doit rester indépendant. Coexistence observée avec deux profils personnels lors des essais du 3 décembre ; diagnostic et nouvelle validation native à compléter. |
