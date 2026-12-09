@@ -32,32 +32,9 @@ jobs:
         working-directory: ${{ matrix.module }}
 
   moteur:
-    if: github.ref_name == github.event.repository.default_branch
     runs-on: windows-latest
-    permissions:
-      contents: write
-      actions: write
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-      - name: Examiner les avis et préparer la référence amont
+      - name: Examiner les références et les avis du moteur natif
         shell: pwsh
-        run: ./outils/veille-amont.ps1 -Preparer
-      - name: Préparer une branche et lancer sa compilation
-        shell: pwsh
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          $ErrorActionPreference = 'Stop'
-          $PSNativeCommandUseErrorActionPreference = $true
-          if (!(git status --porcelain -- moteur/amont.json)) { return }
-          $amont = Get-Content -Raw moteur/amont.json | ConvertFrom-Json
-          $branche = "veille/moteur-$($amont.commit)"
-          if (!(git ls-remote --heads origin "refs/heads/$branche")) {
-              git switch -c $branche
-              git config user.name 'github-actions[bot]'
-              git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
-              git add -- moteur/amont.json
-              git commit -m "Préparer le moteur $($amont.version) pour validation"
-              git push origin "HEAD:refs/heads/$branche"
-          }
-          gh workflow run ci.yml --ref $branche
+        run: ./outils/veille-amont.ps1

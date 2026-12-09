@@ -111,63 +111,6 @@ jobs:
           path: target/release/accio-pc.exe
           retention-days: 14
 
-  moteur:
-    name: Moteur de streaming (MSYS2)
-    # Même image que la compilation Windows d'origine du moteur
-    runs-on: windows-2022
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-
-      # Outils du moteur, comme sa compilation d'origine, sans ceux de l'interface web, de
-      # l'icône de notification, de la documentation et des paquets d'installation
-      - uses: msys2/setup-msys2@66cd2cce69caa17b53920067426061ca1de3a884 # v2.32.0
-        id: msys2
-        with:
-          msystem: UCRT64
-          update: true
-          install: >-
-            git
-            mingw-w64-ucrt-x86_64-boost
-            mingw-w64-ucrt-x86_64-cmake
-            mingw-w64-ucrt-x86_64-cppwinrt
-            mingw-w64-ucrt-x86_64-curl-winssl
-            mingw-w64-ucrt-x86_64-gcc
-            mingw-w64-ucrt-x86_64-miniupnpc
-            mingw-w64-ucrt-x86_64-ninja
-            mingw-w64-ucrt-x86_64-nlohmann-json
-            mingw-w64-ucrt-x86_64-onevpl
-            mingw-w64-ucrt-x86_64-openssl
-            mingw-w64-ucrt-x86_64-opus
-            mingw-w64-ucrt-x86_64-toolchain
-            mingw-w64-ucrt-x86_64-MinHook
-
-      # Dossier de travail court : les chemins de Boost et des sous-modules sont longs
-      - name: Compilation et vérification (aucun nom Sunshine ni Moonlight)
-        shell: pwsh
-        run: ./outils/construire-moteur.ps1 -Msys2 '${{ steps.msys2.outputs.msys2-location }}' -Travail 'D:\m' -Sortie target/engine
-
-      - name: Rapport de construction
-        if: always()
-        shell: pwsh
-        run: |
-          New-Item -ItemType Directory -Force target/rapport-moteur | Out-Null
-          foreach ($f in 'D:\m\construction.txt', 'D:\m\compilation.log') {
-            if (Test-Path $f) { Copy-Item $f target/rapport-moteur }
-          }
-
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: moteur
-          path: target/engine/
-          retention-days: 14
-
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        if: always()
-        with:
-          name: rapport-moteur
-          path: target/rapport-moteur/
-          retention-days: 14
-
   pilote:
     name: Pilote d'écran virtuel (WDK)
     # Le WDK est éprouvé avec Visual Studio 2022 (comme dans le projet d'origine) : image 2022

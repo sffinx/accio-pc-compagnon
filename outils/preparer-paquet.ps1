@@ -6,7 +6,7 @@ param(
     [Parameter(Mandatory)][string]$Moteur,
     [string]$InventaireMoteur = (Join-Path $Moteur 'fichiers-moteur.json'),
     [string]$ConfigurationMoteur = (Join-Path $Moteur 'installation-moteur.json'),
-    [string]$LicencesMoteur = (Join-Path $PSScriptRoot '../licences/moteur'),
+    [Parameter(Mandatory)][string]$LicencesMoteur,
     [Parameter(Mandatory)][string]$Pilote,
     [string]$CertificatAlpha,
     [Parameter(Mandatory)][string]$Manette,
@@ -49,11 +49,11 @@ if ($PSBoundParameters.ContainsKey('ConfigurationMoteur') -or (Test-Path -Litera
 } elseif ($avecEditeurs) {
     throw 'La configuration du moteur est nécessaire pour préparer une distribution.'
 }
-if ($moteurNatif -and ($profilNvidia -or $coordinationDiffusion)) {
-    throw 'Options historiques incompatibles avec le moteur natif.'
+if (!$moteurNatif) {
+    throw 'Seul le moteur natif est admis dans un nouveau paquet Accio PC.'
 }
-if ($moteurNatif -and !$PSBoundParameters.ContainsKey('LicencesMoteur')) {
-    throw 'Les licences du moteur natif doivent être fournies explicitement.'
+if ($profilNvidia -or $coordinationDiffusion) {
+    throw 'Options historiques incompatibles avec le moteur natif.'
 }
 $fichiers = [ordered]@{
     'accio-pc.exe' = $Compagnon
@@ -93,11 +93,11 @@ if ($PSBoundParameters.ContainsKey('CertificatAlpha')) {
 }
 if ($liste.Length -gt 1MB) { throw 'Inventaire du moteur trop grand.' }
 $relatifs = Get-Content -LiteralPath $liste.FullName -Raw | ConvertFrom-Json -NoEnumerate
-$executableMoteur = if ($moteurNatif) { 'punktfunk-host.exe' } else { 'accio-pc-moteur.exe' }
+$executableMoteur = 'punktfunk-host.exe'
 if ($relatifs -isnot [array] -or $relatifs.Count -gt 1024 -or $relatifs -notcontains $executableMoteur) {
     throw 'Inventaire du moteur incomplet ou invalide.'
 }
-if ($moteurNatif -and ($relatifs -notcontains 'punktfunk-capture-worker.exe' -or $relatifs -contains 'accio-pc-moteur.exe')) {
+if ($relatifs -notcontains 'punktfunk-capture-worker.exe' -or $relatifs -contains 'accio-pc-moteur.exe') {
     throw 'Inventaire du moteur natif incohérent.'
 }
 foreach ($relatif in $relatifs) {
@@ -155,7 +155,7 @@ try {
         if ($uri.Scheme -ne 'https' -or $uri.UserInfo -or $uri.Query -or $uri.Fragment) { throw 'Adresse HTTPS de publication invalide.' }
         $manifeste.source_mise_a_jour = $SourceMiseAJour
     }
-    if ($moteurNatif) { $manifeste.moteur_natif = $true }
+    $manifeste.moteur_natif = $true
     if ($avecEditeurs) {
         $manifeste.editeurs = [ordered]@{ ecran = $EditeursEcran; manette = $EditeursManette }
     }

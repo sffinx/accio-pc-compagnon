@@ -146,10 +146,13 @@ et les paquets sans cette déclaration continuent avec leurs arguments d'origine
 
 La tâche `veille.yml` prévoit un audit hebdomadaire et un lancement manuel. Chaque module Go et
 le verrou Rust sont audités indépendamment. Dependabot propose les versions des bibliothèques
-sur des branches soumises à la CI. `outils/veille-amont.ps1` consulte les publications et les avis
-du moteur, du client mobile et du réseau. Le moteur compilé est épinglé par version et commit
-dans `moteur/amont.json`. En présence d'une nouvelle version, la tâche prépare une branche et
-demande sa compilation. Toute fusion demande une décision distincte.
+sur des branches soumises à la CI. `outils/veille-amont.ps1` consulte les révisions et les avis
+publics de Punktfunk et du réseau. Le moteur intégré est épinglé par révision, arbre adapté
+et empreinte du patch dans `moteur-natif/source.json`. Un écart amont est signalé sans modifier
+ces références : les adaptations Windows et iOS doivent être validées ensemble. La CI ne
+compile plus le moteur historique. Les nouveaux paquets exigent `moteur_natif: true`, les deux
+exécutables natifs et un inventaire explicite de leurs licences. Les anciennes versions restent
+lisibles par le socle pour la migration et la restauration ; cela ne valide pas leur redistribution.
 
 ## Commandes système
 
