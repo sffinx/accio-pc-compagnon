@@ -147,7 +147,7 @@ fn texte_selon_mode(r: &Reglages, autonome: bool) -> Result<String, String> {
             if r.detaille { "debug" } else { "info" }
         ),
         // L'écran de chaque session est fait par le compagnon : le moteur ne garde aucun réglage
-        // d'écran en attente (un autre Sunshine du PC de développement rallumait tous les écrans
+        // d'écran en attente (un autre service du PC de développement rallumait tous les écrans
         // en n'arrivant pas à annuler le sien)
         "dd_configuration_option = disabled".into(),
     ];

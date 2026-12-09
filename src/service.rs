@@ -1,6 +1,6 @@
 //! Service Windows du compagnon : garde le moteur de streaming en marche dans la session ouverte.
 //!
-//! Même conception que le service de Sunshine (`tools/sunshinesvc.cpp`, v2026.914.233613) :
+//! Supervision du moteur dans la session Windows :
 //! - le moteur tourne sous le compte système, dans la session de la console : il voit aussi
 //!   l'écran de verrouillage et les fenêtres d'autorisation de Windows ;
 //! - il est placé dans un objet tâche « tuer à la fermeture » : si le service s'arrête ou meurt,
@@ -80,8 +80,7 @@ pub struct ReseauService {
 }
 
 /// Moteur et canal de l'interface : fichier des identifiants chiffrés du moteur, sa config étant
-/// dans le même dossier (voir `config_moteur`) ; `essai` : service d'essai (association de
-/// Moonlight, voir `coeur::Config`)
+/// dans le même dossier ; `essai` active les observations réservées au laboratoire.
 pub struct CanalService {
     pub identifiants: PathBuf,
     pub essai: bool,
@@ -95,7 +94,6 @@ struct Reglages {
     journal: PathBuf,
     reseau: Option<ReseauService>,
     canal: CanalService,
-    coordination_diffusion: bool,
 }
 
 static REGLAGES: OnceLock<Reglages> = OnceLock::new();
@@ -125,7 +123,6 @@ pub fn executer(
     journal: &Path,
     reseau: Option<ReseauService>,
     canal: CanalService,
-    coordination_diffusion: bool,
 ) -> Result<(), String> {
     REGLAGES
         .set(Reglages {
@@ -134,7 +131,6 @@ pub fn executer(
             journal: journal.into(),
             reseau,
             canal,
-            coordination_diffusion,
         })
         .map_err(|_| "service déjà lancé")?;
     service_dispatcher::start(nom, entree_service)
@@ -197,6 +193,9 @@ fn etat(state: ServiceState, accepte: ServiceControlAccept) -> ServiceStatus {
 }
 
 fn boucle(r: &'static Reglages) -> Result<(), String> {
+    if r.canal.natif.is_none() {
+        return Err("Configuration native requise : mettre à jour le compagnon.".into());
+    }
     let arret = evenement(true)?;
     // Changement de session : un événement par destinataire (réarmement automatique)
     let session = evenement(false)?;
@@ -276,17 +275,6 @@ fn boucle(r: &'static Reglages) -> Result<(), String> {
         .unwrap_or_else(|| base_des_ports(r));
     // Identifiants de l'interface du moteur, pour le cœur ; la config est réécrite avant chaque
     // lancement (`surveiller`)
-    let identifiants = if r.canal.natif.is_some() {
-        None
-    } else {
-        match preparer_moteur(r, base) {
-            Ok(p) => Some(p.identifiants),
-            Err(e) => {
-                journaliser(r, &format!("Moteur non configuré : {e}"));
-                None
-            }
-        }
-    };
     let coeur = crate::coeur::Coeur::nouveau(
         crate::coeur::Config {
             racine: r
@@ -297,7 +285,7 @@ fn boucle(r: &'static Reglages) -> Result<(), String> {
             moteur: r.moteur.clone(),
             moteur_natif: r.canal.natif.is_some(),
             base,
-            identifiants,
+            identifiants: None,
             reseau: r.reseau.is_some(),
             essai: r.canal.essai,
             autonome: false,
@@ -544,18 +532,6 @@ fn superviser_collage(
 }
 
 /// Config du moteur écrite, identifiants créés s'il n'en a pas (`config_moteur`)
-fn preparer_moteur(r: &Reglages, base: u16) -> Result<crate::config_moteur::Preparation, String> {
-    let compagnon = std::env::current_exe().map_err(|e| format!("accio-pc.exe : {e}"))?;
-    crate::config_moteur::preparer(&crate::config_moteur::Parametres {
-        moteur: &r.moteur,
-        identifiants: &r.canal.identifiants,
-        base,
-        compagnon: &compagnon,
-        detaille: r.canal.essai,
-    })
-}
-
-/// Initialisation unique : ne jamais réimporter un registre natif existant après révocation.
 fn preparer_natif(r: &Reglages, dossier: &Path) -> Result<(), String> {
     use std::io::Read;
     if !dossier.is_absolute() {
@@ -661,7 +637,7 @@ fn surveiller(
             preparer_natif(r, dossier)
                 .map(|()| (dossier.clone(), "profil natif de laboratoire".to_owned()))
         } else {
-            preparer_moteur(r, base).map(|p| (p.config, p.resume))
+            Err("Configuration native requise.".into())
         } {
             Ok(p) => p,
             Err(e) => {
@@ -687,7 +663,7 @@ fn surveiller(
         if let Some(dossier) = &r.canal.natif {
             coeur.attendre_moteur_natif(dossier.clone(), base + 1);
         } else {
-            coeur.moteur_lance();
+            return Err("Configuration native requise.".into());
         }
         journaliser(
             r,
@@ -956,7 +932,7 @@ fn arreter_moteur(r: &Reglages, m: &MoteurLance) {
         && unsafe { WaitForSingleObject(m.processus, DELAI_ARRET_PROPRE) } == WAIT_OBJECT_0;
     if !propre {
         journaliser(r, "Arrêt forcé du moteur");
-        // SAFETY: handle du moteur valide ; ERROR_PROCESS_ABORTED comme le service de Sunshine.
+        // SAFETY: handle du moteur valide ; le code signale un arrêt forcé du processus.
         let _ = unsafe { TerminateProcess(m.processus, 1067) };
     }
 }
@@ -1031,17 +1007,13 @@ pub fn envoyer_ctrl_c(pid: u32) -> Result<(), String> {
 
 fn lancer_moteur(r: &Reglages, id_session: u32, config: &Path) -> Result<MoteurLance, String> {
     let jeton = jeton_pour_session(id_session)?;
-    let moniteur = if r.canal.natif.is_some() {
-        match relever_cible_native(jeton, config) {
-            Ok(nom) => Some(nom),
-            Err(e) => {
-                // SAFETY: jeton ouvert ici, aucun processus n'a encore été lancé.
-                let _ = unsafe { CloseHandle(jeton) };
-                return Err(e);
-            }
+    let moniteur = match relever_cible_native(jeton, config) {
+        Ok(nom) => nom,
+        Err(e) => {
+            // SAFETY: jeton ouvert ici, aucun processus n'a encore été lancé.
+            let _ = unsafe { CloseHandle(jeton) };
+            return Err(e);
         }
-    } else {
-        None
     };
     let tache = match tache_moteur() {
         Ok(t) => t,
@@ -1062,7 +1034,7 @@ fn lancer_moteur(r: &Reglages, id_session: u32, config: &Path) -> Result<MoteurL
             return Err(e);
         }
     };
-    match creer_processus(r, config, moniteur.as_deref(), jeton, tache, journal) {
+    match creer_processus(r, config, &moniteur, jeton, tache, journal) {
         Ok((processus, fil, pid)) => Ok(MoteurLance {
             processus,
             fil,
@@ -1258,24 +1230,15 @@ fn environnement_natif(
 fn creer_processus(
     r: &Reglages,
     config: &Path,
-    moniteur: Option<&str>,
+    moniteur: &str,
     jeton: HANDLE,
     tache: HANDLE,
     journal: HANDLE,
 ) -> Result<(HANDLE, HANDLE, u32), String> {
-    let chemin = r.moteur.join(if moniteur.is_some() {
-        "punktfunk-host.exe"
-    } else {
-        crate::config_moteur::EXECUTABLE
-    });
+    let chemin = r.moteur.join("punktfunk-host.exe");
     let exe = large(&chemin.to_string_lossy());
     let dossier = large(&r.moteur.to_string_lossy());
-    let coordination = if r.coordination_diffusion {
-        " --coordination-diffusion-v1"
-    } else {
-        ""
-    };
-    let mut ligne = if moniteur.is_some() {
+    let mut ligne = {
         let base = r
             .reseau
             .as_ref()
@@ -1287,14 +1250,8 @@ fn creer_processus(
             "\"{}\" serve --mgmt-bind 127.0.0.1:{admin} --native-port {media}",
             chemin.display()
         ))
-    } else {
-        large(&format!(
-            "\"{}\" \"{}\"{coordination}",
-            chemin.display(),
-            config.display()
-        ))
     };
-    let environnement = if let Some(moniteur) = moniteur {
+    let environnement = {
         let base = r
             .reseau
             .as_ref()
@@ -1310,8 +1267,6 @@ fn creer_processus(
             &std::env::current_exe().map_err(|e| e.to_string())?,
             administration,
         )
-    } else {
-        environnement_moteur(std::env::vars_os(), &r.journal)
     };
     let mut bureau = large("winsta0\\default");
 

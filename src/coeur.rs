@@ -24,7 +24,6 @@ use crate::canal::{self, Gestionnaire, Sortie};
 use crate::code_manuel::CodeManuel;
 use crate::config_moteur::{self, Identifiants};
 use crate::ecran_session::{self, Mode, Possibilite};
-use crate::moteur::Moteur;
 use crate::moteur::natif::Natif;
 use crate::reseau::{Commande, EtatReseau, Pont};
 
@@ -41,8 +40,7 @@ pub struct Config {
     pub base: u16,
     /// Pont réseau configuré
     pub reseau: bool,
-    /// Service d'essai : l'association accepte aussi une demande venue de ce PC (Moonlight ne
-    /// porte pas le jeton) et donne son code dans la réponse
+    /// Laboratoire : affiche les données temporaires nécessaires aux bancs explicites.
     pub essai: bool,
     pub autonome: bool,
 }
@@ -176,14 +174,12 @@ const DUREE_ASSOCIATION: Duration = Duration::from_secs(5 * 60);
 /// Sélection explicite du service ; une erreur native ne relance jamais l'ancien moteur.
 #[derive(Clone)]
 enum ControleMoteur {
-    Historique(Arc<Moteur>),
     Natif(Arc<Natif>),
 }
 
 impl ControleMoteur {
     fn appareils(&self) -> Result<Vec<crate::moteur::Appareil>, String> {
         match self {
-            Self::Historique(m) => m.appareils(),
             Self::Natif(m) => {
                 let mut ids = std::collections::HashSet::new();
                 m.appareils()?
@@ -208,7 +204,6 @@ impl ControleMoteur {
 
     fn retirer(&self, id: &str) -> Result<bool, String> {
         match self {
-            Self::Historique(m) => m.retirer(id),
             Self::Natif(m) => m.retirer_identifiant(id).map(|()| true),
         }
     }
@@ -337,25 +332,6 @@ impl Coeur {
 
     // --- Événements venus du service ---
 
-    /// Moteur lancé : prêt dès que son interface répond (90 s au plus)
-    pub fn moteur_lance(&self) {
-        let Some(identifiants) = self.config.identifiants.clone() else {
-            if let Err(e) = self.debut_lancement() {
-                self.journal(&e);
-            }
-            return;
-        };
-        self.attendre_controle(move || {
-            Moteur::ouvrir(
-                &identifiants.config,
-                identifiants.port,
-                &identifiants.utilisateur,
-                &identifiants.mot_de_passe,
-            )
-            .map(|m| ControleMoteur::Historique(Arc::new(m)))
-        });
-    }
-
     /// Même supervision que le moteur historique, avec identité native locale protégée.
     pub fn attendre_moteur_natif(&self, dossier: PathBuf, port: u16) {
         self.attendre_controle(move || {
@@ -366,7 +342,6 @@ impl Coeur {
     pub fn moteur_natif(&self) -> Option<Arc<Natif>> {
         match self.controle_moteur()? {
             ControleMoteur::Natif(m) => Some(m),
-            ControleMoteur::Historique(_) => None,
         }
     }
 
@@ -772,9 +747,8 @@ impl Coeur {
                 self.generation_moteur.load(Ordering::Acquire),
             )
         };
-        let (empreinte_pc, natif) = match &moteur {
-            ControleMoteur::Historique(m) => (*m.empreinte(), false),
-            ControleMoteur::Natif(m) => (*m.empreinte(), true),
+        let empreinte_pc = match &moteur {
+            ControleMoteur::Natif(m) => *m.empreinte(),
         };
         let port = self.config.base;
         let adresse = match crate::association::adresse_locale() {
@@ -782,15 +756,11 @@ impl Coeur {
             None if self.config.essai => std::net::Ipv4Addr::LOCALHOST,
             None => return Err("Aucun réseau.".into()),
         };
-        let a = if natif {
-            crate::association::Association::nouvelle_native(&empreinte_pc, adresse, port)
-        } else {
-            crate::association::Association::nouvelle(&empreinte_pc, adresse, port)
-        }
-        .map_err(|e| {
-            self.journal(&format!("Association impossible : {e}"));
-            "Association impossible pour le moment.".to_owned()
-        })?;
+        let a = crate::association::Association::nouvelle_native(&empreinte_pc, adresse, port)
+            .map_err(|e| {
+                self.journal(&format!("Association impossible : {e}"));
+                "Association impossible pour le moment.".to_owned()
+            })?;
         let qr = a.qr_svg().map_err(|e| {
             self.journal(&format!("QR code impossible : {e}"));
             "Association impossible pour le moment.".to_owned()
@@ -808,7 +778,7 @@ impl Coeur {
             "code": a.code(),
             "port": port,
             "nom": nom,
-            "moteur": if natif { "natif" } else { "historique" },
+            "moteur": "natif",
         }))
         .map_err(|e| {
             self.journal(&format!("Code manuel impossible : {e}"));
@@ -837,7 +807,6 @@ impl Coeur {
         self.journal("Association : en attente de l'appareil");
         let moi = self.moi.upgrade().ok_or("service en cours d'arrêt")?;
         std::thread::spawn(move || match moteur {
-            ControleMoteur::Historique(m) => moi.attendre_appairage(a, m, annulee),
             ControleMoteur::Natif(m) => moi.attendre_appairage_natif(a, m, annulee, generation),
         });
         Ok(donnees)
@@ -913,95 +882,6 @@ impl Coeur {
                 }
             }
         }
-    }
-
-    /// Attend la demande d'appairage qui porte le jeton du QR code, puis donne le code au moteur
-    fn attendre_appairage(
-        &self,
-        a: crate::association::Association,
-        moteur: Arc<Moteur>,
-        annulee: Arc<AtomicBool>,
-    ) {
-        let fin = Instant::now() + DUREE_ASSOCIATION;
-        let etat = |etat: &'static str, appareil: Option<String>| {
-            if !annulee.load(Ordering::Acquire) {
-                self.modifier(|e| e.association = EtatAssociation { etat, appareil });
-            }
-        };
-        while Instant::now() < fin && !annulee.load(Ordering::Acquire) {
-            let demandes = match moteur.demandes_appairage() {
-                Ok(d) => d,
-                Err(e) => {
-                    self.journal(&format!("Association : moteur injoignable ({e})"));
-                    std::thread::sleep(Duration::from_secs(1));
-                    continue;
-                }
-            };
-            let demande = crate::association::choisir_demande(&demandes, a.jeton()).or_else(|| {
-                // Essai : Moonlight n'envoie pas le jeton ; seule une demande venue de ce PC
-                self.config
-                    .essai
-                    .then(|| {
-                        demandes.iter().find(|d| {
-                            d.address
-                                .parse::<std::net::IpAddr>()
-                                .is_ok_and(|ip| ip.is_loopback())
-                        })
-                    })
-                    .flatten()
-            });
-            if let Some(d) = demande {
-                let existants = self
-                    .etat
-                    .lock()
-                    .map(|e| {
-                        e.appareils
-                            .iter()
-                            .map(|x| x.nom.clone())
-                            .collect::<Vec<_>>()
-                    })
-                    .unwrap_or_default();
-                let nom = nom_unique(&existants);
-                // Le moteur ne répond qu'à la fin de tout l'appairage, jusqu'à 10 s plus tard
-                // (`ping_timeout`, `nvhttp::pin`) : autant que le délai de lecture de son
-                // interface. Sans réponse, l'appareil est cherché dans la liste.
-                let resultat = match moteur.appairer(&d.id, a.code(), &nom) {
-                    Err(e) => {
-                        self.journal(&format!(
-                            "Association : {e} ; appareil cherché dans la liste"
-                        ));
-                        let fin = Instant::now() + Duration::from_secs(15);
-                        let mut trouve = false;
-                        while !trouve && Instant::now() < fin {
-                            trouve = moteur
-                                .appareils()
-                                .is_ok_and(|l| l.iter().any(|x| x.name == nom));
-                            if !trouve {
-                                std::thread::sleep(Duration::from_millis(500));
-                            }
-                        }
-                        trouve
-                    }
-                    Ok(r) => r,
-                };
-                if resultat {
-                    self.journal("Association : appareil appairé");
-                    self.rafraichir_appareils();
-                    etat("appaire", Some(nom));
-                } else {
-                    self.journal("Association : appairage non terminé par l'appareil");
-                    etat("refusee", None);
-                }
-                self.liberer_association(&annulee);
-                return;
-            }
-            std::thread::sleep(Duration::from_millis(500));
-        }
-        if !annulee.load(Ordering::Acquire) {
-            self.journal("Association : délai dépassé");
-            etat("expiree", None);
-        }
-        self.liberer_association(&annulee);
     }
 
     /// Oublie l'association terminée, si c'est toujours la sienne

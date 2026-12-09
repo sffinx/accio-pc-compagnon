@@ -8,14 +8,11 @@
 
 use std::io::{ErrorKind, Read, Write};
 use std::net::{IpAddr, Ipv4Addr, SocketAddr, TcpStream};
-use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
-use base64::Engine as _;
 use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier};
 use rustls::crypto::{WebPkiSupportedAlgorithms, verify_tls12_signature, verify_tls13_signature};
-use rustls::pki_types::pem::PemObject;
 use rustls::pki_types::{CertificateDer, ServerName, UnixTime};
 use rustls::{ClientConfig, ClientConnection, DigitallySignedStruct, SignatureScheme, StreamOwned};
 use serde::Deserialize;
@@ -51,27 +48,6 @@ pub struct Moteur {
 }
 
 impl Moteur {
-    /// `config` : dossier de configuration du moteur, qui contient son certificat
-    /// (`config_moteur::CERTIFICAT`) ; `port` : son port de base, l'interface est sur `port + 1`.
-    pub fn ouvrir(
-        config: &Path,
-        port: u16,
-        utilisateur: &str,
-        mot_de_passe: &str,
-    ) -> Result<Self, String> {
-        let chemin = config.join(crate::config_moteur::CERTIFICAT);
-        let certificat = CertificateDer::from_pem_file(&chemin).map_err(|e| {
-            format!(
-                "certificat du moteur illisible ({}) : {e}",
-                chemin.display()
-            )
-        })?;
-        let jeton = base64::engine::general_purpose::STANDARD
-            .encode(format!("{utilisateur}:{mot_de_passe}"));
-        let port_web = port.checked_add(1).ok_or("port du moteur invalide")?;
-        Self::avec_certificat(certificat, port_web, format!("Basic {jeton}"))
-    }
-
     /// Transport HTTPS local commun ; l’autorisation est préparée par chaque protocole.
     fn avec_certificat(
         certificat: CertificateDer<'static>,
@@ -105,48 +81,6 @@ impl Moteur {
     /// SHA-256 du certificat du moteur : l'iPhone le reçoit par le QR code pour reconnaître ce PC
     pub fn empreinte(&self) -> &[u8; 32] {
         &self.empreinte
-    }
-
-    pub fn demandes_appairage(&self) -> Result<Vec<DemandeAppairage>, String> {
-        #[derive(Deserialize)]
-        struct Reponse {
-            pairings: Vec<DemandeAppairage>,
-        }
-        let r: Reponse = serde_json::from_value(self.requete("GET", "/api/pin", None)?)
-            .map_err(|e| format!("réponse inattendue du moteur : {e}"))?;
-        Ok(r.pairings)
-    }
-
-    /// Donne le code à la demande `id` ; vrai si l'appareil est appairé
-    pub fn appairer(&self, id: &str, code: &str, nom: &str) -> Result<bool, String> {
-        let r = self.requete(
-            "POST",
-            "/api/pin",
-            Some(json!({ "pairing_id": id, "pin": code, "name": nom })),
-        )?;
-        Ok(r["status"].as_bool() == Some(true))
-    }
-
-    pub fn appareils(&self) -> Result<Vec<Appareil>, String> {
-        #[derive(Deserialize)]
-        struct Reponse {
-            named_certs: Vec<Appareil>,
-        }
-        let r: Reponse = serde_json::from_value(self.requete("GET", "/api/clients/list", None)?)
-            .map_err(|e| format!("réponse inattendue du moteur : {e}"))?;
-        Ok(r.named_certs)
-    }
-
-    pub fn retirer(&self, uuid: &str) -> Result<bool, String> {
-        let r = self.requete("POST", "/api/clients/unpair", Some(json!({ "uuid": uuid })))?;
-        Ok(r["status"].as_bool() == Some(true))
-    }
-
-    /// Ferme l'appli en cours, comme un appareil qui quitte : les commandes de fin de session
-    /// s'exécutent
-    pub fn fermer_appli(&self) -> Result<bool, String> {
-        let r = self.requete("POST", "/api/apps/close", Some(json!({})))?;
-        Ok(r["status"].as_bool() == Some(true))
     }
 
     /// Une requête, une connexion : l'interface sert peu, et jamais en continu

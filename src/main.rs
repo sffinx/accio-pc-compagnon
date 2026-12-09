@@ -1,22 +1,17 @@
 //! Accio PC, compagnon PC : point d'entrée.
 //!
 //! - `accio-pc materiel [--json]` : le matériel utile au streaming.
-//! - `accio-pc essai-association [--retirer-ensuite]` : prototype de l'association par QR code,
-//!   avec le moteur d'essai d'`outils/moteur-essai.ps1` (développement seulement).
 //! - `accio-pc essai-service installer|retirer` : service d'essai qui lance le moteur construit
 //!   par `outils/construire-moteur.ps1` (`target\engine`), avec la config qu'il lui écrit, dans la
 //!   session ouverte (droits d'administrateur).
 //! - `accio-pc essai-ecran installer <inf> | afficher <largeur> <hauteur> <hz> | masquer | retirer` :
 //!   écran virtuel d'Accio PC (droits d'administrateur).
-//! - `accio-pc essai-moteur fermer-appli [--service]` : ferme l'appli en cours du moteur d'essai,
-//!   ou avec `--service` de celui du service d'essai (droits d'administrateur).
 //! - `accio-pc essai-reseau [--base <port>] [--natif]` : pont réseau vers le moteur d'essai,
 //!   commandes au clavier ; `accio-pc-reseau.exe` doit être à côté (voir `reseau/pont`).
 //! - `accio-pc service --nom <nom> --moteur <dossier> --journal <fichier> --identifiants <fichier>
-//!   [--reseau <dossier> --base <port>] [--essai]` : lancé par Windows ; `--moteur` : dossier de
-//!   `accio-pc-moteur.exe` ; `--identifiants` : identifiants chiffrés de l'interface du moteur,
-//!   créés au besoin, sa config étant écrite dans le même dossier (`config_moteur`) ; avec
-//!   `--reseau`, le service lance aussi le pont réseau.
+//!   --natif <profil> [--reseau <dossier> --base <port>] [--essai]` : lancé par Windows ;
+//!   `--moteur` contient les exécutables natifs. Le chemin des anciens identifiants sert
+//!   uniquement à reprendre une identité existante, sans relancer son ancien protocole.
 //! - `accio-pc arreter-moteur <pid>` : lancé par le service, arrête le moteur proprement.
 //! - `accio-pc session-ecran debut [<largeur> <hauteur> <hz>] | fin` : lancé par le moteur au début
 //!   et à la fin de chaque session (commandes de préparation, élevées) ; écran du PC selon le mode
@@ -36,11 +31,9 @@
 //!
 //! Le reste suit les étapes du document de conception (voir `AGENTS.md`).
 
-use accio_pc::{
-    association, collage, config_moteur, ecran_session, materiel, moteur, ports, reseau,
-};
 #[cfg(windows)]
 use accio_pc::{canal, dossiers, ecran_virtuel, pare_feu, presse_papiers, service};
+use accio_pc::{collage, config_moteur, ecran_session, materiel, ports, reseau};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::time::{Duration, Instant};
@@ -52,10 +45,8 @@ const USAGE: &str = "Usage : accio-pc materiel [--json]
        accio-pc socle activer
        accio-pc socle retirer [--donnees]
        accio-pc application demarrer|etat|installer|retirer
-       accio-pc essai-association [--retirer-ensuite]
        accio-pc essai-service installer|retirer
        accio-pc essai-reseau [--base <port>] [--natif]
-       accio-pc essai-moteur fermer-appli [--service]
        accio-pc essai-ecran installer <inf> | afficher <largeur> <hauteur> <hz> [--journal] | masquer | lister | disposition | retirer
        accio-pc essai-ecran miroir <largeur> <hauteur> <hz> | choix <appareil> <mode>
        accio-pc essai-canal [<demande> [<paramètres JSON>] | ecouter <secondes>]
@@ -146,15 +137,6 @@ fn main() -> ExitCode {
             Some(moteur) => accio_pc::installation_windows::essai::executer(Path::new(moteur)),
             None => Err("Dossier du moteur d'essai attendu.".into()),
         }),
-        Some("essai-association") => {
-            match essai_association(args.iter().any(|a| a == "--retirer-ensuite")) {
-                Ok(()) => ExitCode::SUCCESS,
-                Err(e) => {
-                    eprintln!("Association impossible : {e}");
-                    ExitCode::FAILURE
-                }
-            }
-        }
         #[cfg(windows)]
         Some("service") => {
             let valeur = |cle: &str| {
@@ -194,7 +176,6 @@ fn main() -> ExitCode {
                         &journal,
                         reseau,
                         canal,
-                        args.iter().any(|a| a == "--coordination-diffusion-v1"),
                     ))
                 }
                 (_, _, _, _, Err(e)) => resultat(Err(e)),
@@ -228,7 +209,6 @@ fn main() -> ExitCode {
             }
             ExitCode::SUCCESS
         }
-        Some("essai-moteur") => resultat(essai_moteur(&args[1..])),
         #[cfg(windows)]
         Some("essai-service") => resultat(essai_service(args.get(1).map(String::as_str))),
         #[cfg(windows)]
@@ -316,7 +296,7 @@ fn essai_service(action: Option<&str>) -> Result<(), String> {
     match action {
         Some("installer") => {
             let moteur = moteur_construit()?;
-            if !moteur.join(config_moteur::EXECUTABLE).is_file() {
+            if !moteur.join("punktfunk-host.exe").is_file() {
                 return Err(format!(
                     "moteur absent de {} (outils/construire-moteur.ps1)",
                     moteur.display()
@@ -337,7 +317,7 @@ fn essai_service(action: Option<&str>) -> Result<(), String> {
                 base,
             };
             let canal = service::CanalService {
-                natif: None,
+                natif: Some(racine.join("Moteur/Punktfunk")),
                 identifiants: identifiants_essai()?,
                 essai: true,
             };
@@ -933,127 +913,6 @@ fn afficher_materiel(json: bool) -> ExitCode {
     ExitCode::SUCCESS
 }
 
-/// Moteur d'essai décrit par `outils/moteur-essai.ps1`
-#[derive(serde::Deserialize)]
-struct MoteurEssai {
-    port: u16,
-    utilisateur: String,
-    mot_de_passe: String,
-    config: PathBuf,
-}
-
-/// Le moteur d'essai, décrit par `outils/moteur-essai.ps1`, et son interface
-fn ouvrir_moteur_essai() -> Result<(MoteurEssai, moteur::Moteur), String> {
-    let infos = dossier_dev()?.join("moteur").join("accio-essai.json");
-    let texte = std::fs::read_to_string(&infos).map_err(|e| {
-        format!(
-            "{} : {e} (lancer d'abord outils/moteur-essai.ps1)",
-            infos.display()
-        )
-    })?;
-    let essai: MoteurEssai =
-        serde_json::from_str(texte.trim_start_matches('\u{feff}')).map_err(|e| e.to_string())?;
-    let moteur = moteur::Moteur::ouvrir(
-        &essai.config,
-        essai.port,
-        &essai.utilisateur,
-        &essai.mot_de_passe,
-    )?;
-    Ok((essai, moteur))
-}
-
-/// Le moteur du service d'essai et son interface (identifiants chiffrés : droits
-/// d'administrateur)
-#[cfg(windows)]
-fn ouvrir_moteur_service() -> Result<moteur::Moteur, String> {
-    let i = config_moteur::lire_identifiants(&identifiants_essai()?)?;
-    moteur::Moteur::ouvrir(&i.config, i.port, &i.utilisateur, &i.mot_de_passe)
-}
-
-/// `essai-moteur fermer-appli [--service]` : ferme l'appli en cours du moteur d'essai (ou de celui
-/// du service d'essai), comme un appareil qui quitte (les commandes de fin de session
-/// s'exécutent)
-fn essai_moteur(args: &[String]) -> Result<(), String> {
-    match args.first().map(String::as_str) {
-        Some("fermer-appli") => {
-            let moteur = if args.iter().any(|a| a == "--service") {
-                #[cfg(windows)]
-                {
-                    ouvrir_moteur_service()?
-                }
-                #[cfg(not(windows))]
-                return Err("service d'essai : Windows seulement".into());
-            } else {
-                ouvrir_moteur_essai()?.1
-            };
-            let fermee = moteur.fermer_appli()?;
-            println!(
-                "Appli du moteur {}",
-                if fermee { "fermée" } else { "non fermée" }
-            );
-            Ok(())
-        }
-        _ => Err("essai-moteur fermer-appli [--service]".into()),
-    }
-}
-
-fn essai_association(retirer_ensuite: bool) -> Result<(), String> {
-    let dossier = dossier_dev()?;
-    let (essai, moteur) = ouvrir_moteur_essai()?;
-    let avant: Vec<String> = moteur.appareils()?.into_iter().map(|a| a.uuid).collect();
-    let adresse = association::adresse_locale().unwrap_or(std::net::Ipv4Addr::LOCALHOST);
-    let assoc = association::Association::nouvelle(moteur.empreinte(), adresse, essai.port)?;
-    let chemin_qr = dossier.join("association.svg");
-    std::fs::write(&chemin_qr, assoc.qr_svg()?)
-        .map_err(|e| format!("{} : {e}", chemin_qr.display()))?;
-    println!("QR code : {}", chemin_qr.display());
-    println!("Contenu : {}", assoc.contenu());
-    println!("Code d'appairage : {}", assoc.code());
-    println!("Appareils déjà appairés : {}", avant.len());
-    println!("En attente d'une demande d'appairage (5 minutes)…");
-
-    let fin = Instant::now() + Duration::from_secs(5 * 60);
-    while Instant::now() < fin {
-        let demandes = moteur.demandes_appairage()?;
-        // Moonlight n'envoie pas le jeton (son nom d'appareil est toujours « roth ») : l'essai
-        // accepte aussi une demande venue de ce PC. Le produit n'accepte que le jeton.
-        let demande = association::choisir_demande(&demandes, assoc.jeton()).or_else(|| {
-            demandes.iter().find(|d| {
-                d.address
-                    .parse::<std::net::IpAddr>()
-                    .is_ok_and(|a| a.is_loopback())
-            })
-        });
-        if let Some(d) = demande {
-            println!("Demande reçue de {} (nom « {} »)", d.address, d.name);
-            if !moteur.appairer(&d.id, assoc.code(), "Essai d'association")? {
-                return Err("le moteur a refusé le code".into());
-            }
-            let apres = moteur.appareils()?;
-            println!("Appairé. Appareils appairés : {}", apres.len());
-            for a in &apres {
-                println!("  {} ({})", a.name, a.uuid);
-            }
-            if retirer_ensuite {
-                for a in apres.iter().filter(|a| !avant.contains(&a.uuid)) {
-                    let ok = moteur.retirer(&a.uuid)?;
-                    println!(
-                        "Retrait de « {} » : {}",
-                        a.name,
-                        if ok { "fait" } else { "refusé" }
-                    );
-                }
-                println!("Appareils appairés : {}", moteur.appareils()?.len());
-            }
-            return Ok(());
-        }
-        std::thread::sleep(Duration::from_millis(500));
-    }
-    Err("aucune demande d'appairage en 5 minutes".into())
-}
-
-/// Vérification réelle du contrat, sans publier l'état ou le lien du compte.
-#[cfg(windows)]
 fn verifier_versions_canal() -> Result<(), String> {
     use accio_pc_protocole::Offre;
     use serde_json::json;
