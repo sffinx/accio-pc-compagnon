@@ -776,7 +776,7 @@ index fb26b88..6dec3a7 100644
          if !self.inited {
              // No live session yet: the lazy open runs at the new rate.
 diff --git a/crates/host/pf-encode-session/src/drive.rs b/crates/host/pf-encode-session/src/drive.rs
-index 80d1683..128fd1d 100644
+index 80d1683..6fcb1a3 100644
 --- a/crates/host/pf-encode-session/src/drive.rs
 +++ b/crates/host/pf-encode-session/src/drive.rs
 @@ -164,6 +164,8 @@ impl<'a> Drive<'a> {
@@ -884,24 +884,29 @@ index 80d1683..128fd1d 100644
              if owed.composed {
                  self.report.note_stamps(owed.qpc, owed.qpc_pts);
              }
-@@ -831,6 +879,8 @@ struct Report {
+@@ -831,6 +879,11 @@ struct Report {
      enc_sum_us: u64,
      enc_max_us: u64,
      enc_over: u64,
 +    /// Frames in a row past their slot; carries across windows.
 +    late_run: u64,
++    /// Frames and late frames of the current two-second span, and when it began.
++    span: (u64, u64, u64),
++    span_now: u64,
      gap_change: GapChange,
  }
  
-@@ -853,6 +903,7 @@ impl Report {
+@@ -853,6 +906,9 @@ impl Report {
              enc_sum_us: 0,
              enc_max_us: 0,
              enc_over: 0,
 +            late_run: 0,
++            span: (0, 0, 0),
++            span_now: 0,
              gap_change: GapChange::default(),
          }
      }
-@@ -869,6 +920,22 @@ impl Report {
+@@ -869,6 +925,41 @@ impl Report {
          self.enc_sum_us += us;
          self.enc_max_us = self.enc_max_us.max(us);
          self.enc_over += u64::from(us > self.period_us);
@@ -910,31 +915,94 @@ index 80d1683..128fd1d 100644
 +        } else {
 +            0
 +        };
++        if self.span.2 == 0 {
++            self.span.2 = now;
++        }
++        self.span.0 += 1;
++        self.span.1 += u64::from(us > self.period_us);
++        self.span_now = now;
 +    }
 +
 +    /// A quarter second of frames in a row past their slot: the preset is too slow for this
 +    /// GPU at this mode. Once per run.
++    ///
++    /// Scattered late frames count too: at 120 fps, 1 to 2.5 % of frames past their slot
++    /// (12/2026, P4 on an RTX 3070 at 2442 x 1230 4:4:4) never made a quarter-second run, yet
++    /// each one held the picture a frame and the pointer stuttered. Over two seconds, at least
++    /// 1 % and three frames late eases the preset as well.
 +    fn persistently_late(&mut self) -> bool {
 +        let n = (250_000 / self.period_us.max(1)).max(8);
 +        if self.late_run >= n {
 +            self.late_run = 0;
++            self.span = (0, 0, 0);
 +            return true;
++        }
++        let (frames, late, since) = self.span;
++        if since != 0 && self.span_now.saturating_sub(since) >= 2 * self.hz {
++            self.span = (0, 0, 0);
++            if late >= 3 && late * 100 >= frames {
++                return true;
++            }
 +        }
 +        false
      }
  
      /// One published chunk, stamped `qpc` at compose and `now` at publish.
-@@ -905,8 +972,10 @@ impl Report {
+@@ -905,8 +996,10 @@ impl Report {
          );
          // The stamps carry across windows; only the counts start over.
          let gap_change = core::mem::take(&mut self.gap_change);
-+        let late_run = self.late_run;
++        let (late_run, span, span_now) = (self.late_run, self.span, self.span_now);
          *self = Self::new(self.hz, self.period_us);
          self.gap_change = gap_change;
-+        self.late_run = late_run;
++        (self.late_run, self.span, self.span_now) = (late_run, span, span_now);
          self.since = now;
      }
  }
+diff --git a/crates/host/pf-encode-session/src/drive/tests.rs b/crates/host/pf-encode-session/src/drive/tests.rs
+index badf615..8aa51cc 100644
+--- a/crates/host/pf-encode-session/src/drive/tests.rs
++++ b/crates/host/pf-encode-session/src/drive/tests.rs
+@@ -6,6 +6,7 @@
+ //! waits on a clock, so a run is the same every time.
+ 
+ use std::collections::VecDeque;
++use super::Report;
+ use std::ffi::c_void;
+ use std::mem::offset_of;
+ use std::os::windows::io::RawHandle;
+@@ -492,3 +493,31 @@ fn a_stream_takes_its_fraction_from_the_panel() {
+         );
+     }
+ }
++
++/// 120 fps, one frame in 60 past its slot (12/2026 on an RTX 3070): no quarter-second run, yet
++/// the preset eases after two seconds; a clean span does not.
++#[test]
++fn scattered_late_frames_ease_the_preset() {
++    let hz = 10_000_000;
++    let period = 8_333;
++    let tick = hz / 120;
++    let mut r = Report::new(hz, period);
++    let mut now = hz;
++    let mut eased = false;
++    for i in 0..300 {
++        now += tick;
++        let took = if i % 60 == 0 { 9_500 } else { 5_000 };
++        r.note_encoded(now - took * hz / 1_000_000, now);
++        eased |= r.persistently_late();
++    }
++    assert!(eased);
++
++    let mut r = Report::new(hz, period);
++    let mut eased = false;
++    for _ in 0..300 {
++        now += tick;
++        r.note_encoded(now - 5_000 * hz / 1_000_000, now);
++        eased |= r.persistently_late();
++    }
++    assert!(!eased);
++}
 diff --git a/crates/host/pf-encode-win/src/windows/nvenc.rs b/crates/host/pf-encode-win/src/windows/nvenc.rs
 index 1c8461a..d3ad593 100644
 --- a/crates/host/pf-encode-win/src/windows/nvenc.rs
@@ -2577,6 +2645,27 @@ index 3bf665e..85d0784 100644
                  if !offer(&input_tx, ClientInput::Event(ev)) {
                      break;
                  }
+diff --git a/crates/host/punktfunk-host/src/native/knobs.rs b/crates/host/punktfunk-host/src/native/knobs.rs
+index 479b345..44c2372 100644
+--- a/crates/host/punktfunk-host/src/native/knobs.rs
++++ b/crates/host/punktfunk-host/src/native/knobs.rs
+@@ -74,10 +74,14 @@ impl HostKnobs {
+                 .and_then(|s| s.trim().parse::<u64>().ok())
+                 .filter(|&ms| ms > 0)
+                 .map(Duration::from_millis),
++            // Accio PC: off unless asked. On an iPhone (VideoToolbox) the pictures sent while
++            // acked references were engaged after a Wi-Fi loss burst never showed: three frozen
++            // pictures in ten seconds (12/2026, references 85 frames back on average). Recovery
++            // then goes through a full picture, which every decoder shows.
+             acked_refs: match std::env::var("PUNKTFUNK_ACKED_REFS").as_deref() {
+                 Ok("on") => Some(true),
+-                Ok("off") => Some(false),
+-                _ => None,
++                Ok("auto") => None,
++                _ => Some(false),
+             },
+             idd_adaptive: pf_host_config::env_on("PUNKTFUNK_IDD_ADAPTIVE").unwrap_or(true),
+             #[cfg(target_os = "windows")]
 diff --git a/crates/host/punktfunk-host/src/native/stream/pipeline.rs b/crates/host/punktfunk-host/src/native/stream/pipeline.rs
 index bfbc049..7e15763 100644
 --- a/crates/host/punktfunk-host/src/native/stream/pipeline.rs
