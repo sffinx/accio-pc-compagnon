@@ -597,6 +597,35 @@ fn autorisation_suit_rotation_expiration_et_droits() {
         )
         .is_err()
     );
+    // Passé à ML-DSA-87 : la clé classique reste reconnue sur le canal seulement, qui exige
+    // alors la preuve hybride de la clé confirmée.
+    let pq = |credential: &str, next: Option<&str>, algo: &str| -> Appareil {
+        serde_json::from_value(json!({"name":"Téléphone","fingerprint":fp,
+            "credential":credential,"next_credential":next,"key_algorithm":algo}))
+        .expect("appareil")
+    };
+    let mldsa = "33".repeat(32);
+    assert_eq!(
+        appareil_canal_dans(&[pq(&mldsa, None, "mldsa87")], der, 100).unwrap(),
+        Some(("Téléphone".into(), IdentitePq::Confirmee([0x33; 32])))
+    );
+    assert_eq!(
+        appareil_par_empreinte(&[pq(&mldsa, None, "mldsa87")], &fp, 100).unwrap(),
+        None
+    );
+    assert_eq!(
+        appareil_canal_dans(&[pq(&fp, Some(&mldsa), "p256")], der, 100).unwrap(),
+        Some(("Téléphone".into(), IdentitePq::EnAttente([0x33; 32])))
+    );
+    assert_eq!(
+        appareil_canal_dans(&[pq(&fp, None, "p256")], der, 100).unwrap(),
+        Some(("Téléphone".into(), IdentitePq::Aucune))
+    );
+    // Rotation vers une autre clé classique : l'ancienne ne prouve plus rien, même au canal.
+    assert_eq!(
+        appareil_canal_dans(&[pq(&mldsa, None, "p384")], der, 100).unwrap(),
+        None
+    );
     // Un ancien moteur qui ne fournit pas les clés actuelles ne peut pas autoriser le canal.
     assert!(
         serde_json::from_value::<Appareil>(json!({"name":"Téléphone","fingerprint":fp})).is_err()

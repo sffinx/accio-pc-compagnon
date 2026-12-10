@@ -38,6 +38,7 @@ use serde_json::{Map, Value, json};
 use crate::code_manuel::{self, CodeManuel, Issue};
 use crate::ecran_session::{EtatEcran, Mode, Possibilite};
 use crate::identite::Identite;
+use accio_pc_securite::preuve::{self, IdentitePq, Preuve, Retenue, Role};
 
 /// Écart du port du canal depuis la base (`ports`)
 pub const ECART: i32 = -3;
@@ -84,6 +85,10 @@ pub trait Hote: Send + Sync + 'static {
     }
     /// Nom dans le moteur de l'appareil appairé et activé qui présente ce certificat
     fn appareil(&self, certificat: &[u8]) -> Result<Option<String>, String>;
+    /// [`Hote::appareil`], avec ce que le moteur retient de l'identité ML-DSA-87 de l'appareil
+    fn appareil_pq(&self, certificat: &[u8]) -> Result<Option<(String, IdentitePq)>, String> {
+        Ok(self.appareil(certificat)?.map(|n| (n, IdentitePq::Aucune)))
+    }
     fn presse_papiers(&self) -> &dyn PressePapiers;
     /// Vrai après fermeture native ; faux lorsque cet hôte utilise le protocole historique.
     fn fermer_bureau(&self) -> Result<bool, String> {
@@ -674,19 +679,28 @@ fn servir_tls(p: &Arc<Partage>, sock: TcpStream, debut: Instant) {
         .peer_certificates()
         .and_then(|c| c.first())
         .map(|c| c.as_ref().to_vec());
-    let appareil = match certificat.as_deref().map(|c| p.hote.appareil(c)) {
-        Some(Ok(Some(nom))) => nom,
+    let (appareil, pq) = match certificat.as_deref().map(|c| p.hote.appareil_pq(c)) {
+        Some(Ok(Some(trouve))) => trouve,
         _ => {
             p.refuser("appareil inconnu ou retiré");
             return;
         }
     };
     let mut lecteur = BufReader::new(canal);
+    let entete = match preambule_hybride(p, &mut lecteur, pq) {
+        Ok(entete) => entete,
+        Err(e) => {
+            p.refuser(&format!("{appareil} : {e}"));
+            lecteur.get_mut().fermer();
+            return;
+        }
+    };
     let r = demande(
         p,
         &mut lecteur,
         &appareil,
         certificat.as_deref().unwrap_or_default(),
+        entete,
     );
     let canal = lecteur.get_mut();
     canal.fermer();
@@ -695,6 +709,76 @@ fn servir_tls(p: &Arc<Partage>, sock: TcpStream, debut: Instant) {
             "Collage : échange avec {appareil} interrompu ({e})"
         ));
     }
+}
+
+/// Entête de la preuve hybride, suivi de la taille de son corps
+const ENTETE_PREUVE: &str = "ACCIOPQ1 ";
+
+/// La valeur exportée de cette connexion TLS, que signent les preuves hybrides.
+fn exportateur(conn: &ServerConnection) -> Result<[u8; preuve::EXPORTATEUR], String> {
+    conn.export_keying_material([0u8; preuve::EXPORTATEUR], preuve::ETIQUETTE, None)
+        .map_err(|e| format!("exportateur TLS : {e}"))
+}
+
+/// Préambule de la preuve hybride ([`accio_pc_securite::preuve`]), puis l'entête de la demande.
+///
+/// L'appli commence par `ACCIOPQ1 <octets>` et sa preuve ML-DSA-87. Le PC répond de même :
+/// un octet ([`Retenue`] : ce qu'il retient de cette clé), puis sa propre preuve s'il a une
+/// identité ML-DSA-87. Vient ensuite la demande habituelle. Un appareil dont l'identité
+/// ML-DSA-87 est confirmée doit toujours prouver : sa clé classique seule ne suffit plus. Un
+/// appareil qui n'en a pas encore passe sans préambule (transition, anciennes applis).
+fn preambule_hybride(
+    p: &Arc<Partage>,
+    lecteur: &mut BufReader<Canal>,
+    pq: IdentitePq,
+) -> Result<String, String> {
+    let entete = lire_ligne(lecteur, ENTETE_MAX)?.ok_or("connexion fermée")?;
+    let Some(taille) = entete.strip_prefix(ENTETE_PREUVE) else {
+        if let IdentitePq::Confirmee(_) = pq {
+            return Err("preuve post-quantique absente pour un appareil passé à ML-DSA-87".into());
+        }
+        return Ok(entete);
+    };
+    let taille = taille
+        .parse::<usize>()
+        .ok()
+        .filter(|n| *n <= Preuve::MAX && taille.bytes().all(|b| b.is_ascii_digit()))
+        .ok_or("taille de preuve refusée")?;
+    let corps = lire_corps(lecteur, taille)?;
+    let recue = Preuve::decoder(&corps)?;
+    let ex = exportateur(&lecteur.get_ref().conn)?;
+    let empreinte = preuve::empreinte(&recue.certificat);
+    let retenue = match pq {
+        IdentitePq::Confirmee(attendue) => {
+            preuve::verifier(&recue, &attendue, Role::Appareil, &ex)?;
+            Retenue::Confirmee
+        }
+        IdentitePq::EnAttente(attendue) if attendue == empreinte => {
+            preuve::verifier(&recue, &attendue, Role::Appareil, &ex)?;
+            Retenue::EnAttente
+        }
+        // Clé pas encore retenue : signature vérifiée, sans engagement du PC.
+        _ => {
+            preuve::verifier_signature(&recue, Role::Appareil, &ex)?;
+            Retenue::Non
+        }
+    };
+    let signataire = p
+        .hote
+        .identite_native()
+        .and_then(|i| i.mldsa.clone())
+        .or_else(|| p.hote.identite().ok().and_then(|i| i.mldsa.clone()));
+    let mut reponse = vec![retenue as u8];
+    if let Some(s) = signataire {
+        reponse.extend(s.prouver(Role::Pc, &ex)?.encoder());
+    }
+    let canal = lecteur.get_mut();
+    canal
+        .write_all(format!("{ENTETE_PREUVE}{}\n", reponse.len()).as_bytes())
+        .and_then(|()| canal.write_all(&reponse))
+        .and_then(|()| canal.flush())
+        .map_err(|e| erreur_io(&e))?;
+    lire_ligne(lecteur, ENTETE_MAX)?.ok_or_else(|| "connexion fermée".into())
 }
 
 fn lire_corps(lecteur: &mut impl Read, taille: usize) -> Result<Vec<u8>, String> {
@@ -728,9 +812,9 @@ fn demande(
     lecteur: &mut BufReader<Canal>,
     appareil: &str,
     certificat: &[u8],
+    entete: String,
 ) -> Result<(), String> {
     let session = p.evenements.session.load(Ordering::Acquire);
-    let entete = lire_ligne(lecteur, ENTETE_MAX)?.ok_or("connexion fermée")?;
     let (nom, taille) = decoder_entete(&entete)?;
     let hote = &p.hote;
     let console = if matches!(nom, "MBCLIP1" | "MBCOPY1" | "MBSEQ1") {
@@ -1130,6 +1214,43 @@ pub mod client {
 
     pub fn ligne(flux: &mut BufReader<Flux>) -> Result<String, String> {
         super::lire_ligne(flux, super::MESSAGE_MAX)?.ok_or_else(|| "connexion fermée".into())
+    }
+
+    /// Préambule de la preuve hybride, comme l'appli : la preuve ML-DSA-87 de l'appareil, puis
+    /// la réponse du PC, ce qu'il retient de cette clé et sa propre preuve, vérifiée ici pour
+    /// cette connexion. L'appelant compare l'empreinte de la preuve du PC à celle qu'il épingle.
+    pub fn prouver(
+        flux: &mut BufReader<Flux>,
+        signataire: &accio_pc_securite::preuve::Signataire,
+    ) -> Result<(u8, Option<accio_pc_securite::preuve::Preuve>), String> {
+        use accio_pc_securite::preuve::{self, Preuve, Role};
+        let ex = flux
+            .get_ref()
+            .conn
+            .export_keying_material([0u8; preuve::EXPORTATEUR], preuve::ETIQUETTE, None)
+            .map_err(|e| format!("exportateur TLS : {e}"))?;
+        let corps = signataire.prouver(Role::Appareil, &ex)?.encoder();
+        let mut message = format!("{}{}\n", super::ENTETE_PREUVE, corps.len()).into_bytes();
+        message.extend(corps);
+        envoyer(flux, &message)?;
+        let entete = ligne(flux)?;
+        let n = entete
+            .strip_prefix(super::ENTETE_PREUVE)
+            .and_then(|n| n.parse::<usize>().ok())
+            .filter(|n| (1..=1 + Preuve::MAX).contains(n))
+            .ok_or_else(|| format!("réponse inattendue : {entete}"))?;
+        let mut reponse = vec![0u8; n];
+        flux.read_exact(&mut reponse)
+            .map_err(|e| format!("lecture : {e}"))?;
+        let pc = match reponse.get(1..) {
+            Some(p) if !p.is_empty() => {
+                let p = Preuve::decoder(p)?;
+                preuve::verifier_signature(&p, Role::Pc, &ex)?;
+                Some(p)
+            }
+            _ => None,
+        };
+        Ok((reponse[0], pc))
     }
 
     /// `MBCOPY1` : texte du presse-papiers du PC
@@ -1572,6 +1693,13 @@ impl Hote for HoteService {
         )
     }
 
+    fn appareil_pq(&self, certificat: &[u8]) -> Result<Option<(String, IdentitePq)>, String> {
+        if let Some(moteur) = &self.natif {
+            return moteur.appareil_canal(certificat);
+        }
+        Ok(self.appareil(certificat)?.map(|n| (n, IdentitePq::Aucune)))
+    }
+
     fn presse_papiers(&self) -> &dyn PressePapiers {
         &self.presse_papiers
     }
@@ -1707,6 +1835,8 @@ mod tests {
         pc: Certifie,
         native: Mutex<Option<Arc<Identite>>>,
         appareils: Mutex<Vec<(Vec<u8>, String)>>,
+        /// Identité ML-DSA-87 que le faux moteur retient pour chaque appareil
+        pq: Mutex<IdentitePq>,
         presse: FauxPressePapiers,
         etat: Mutex<Value>,
         ecran: Mutex<Option<EtatEcran>>,
@@ -1729,6 +1859,7 @@ mod tests {
             Ok(Arc::new(Identite {
                 certificat: self.pc.certificat.clone(),
                 cle: self.pc.cle(),
+                mldsa: None,
             }))
         }
         fn appareil(&self, certificat: &[u8]) -> Result<Option<String>, String> {
@@ -1739,6 +1870,10 @@ mod tests {
                 .iter()
                 .find(|(c, _)| c == certificat)
                 .map(|(_, n)| n.clone()))
+        }
+        fn appareil_pq(&self, certificat: &[u8]) -> Result<Option<(String, IdentitePq)>, String> {
+            let pq = *self.pq.lock().expect("verrou");
+            Ok(self.appareil(certificat)?.map(|n| (n, pq)))
         }
         fn presse_papiers(&self) -> &dyn PressePapiers {
             &self.presse
@@ -1792,6 +1927,7 @@ mod tests {
                 pc: Certifie::nouveau("accio-pc"),
                 native: Mutex::new(None),
                 appareils: Mutex::new(vec![(iphone.certificat.to_vec(), "iPhone".into())]),
+                pq: Mutex::new(IdentitePq::Aucune),
                 presse: FauxPressePapiers::default(),
                 etat: Mutex::new(json!({"nom": "PC", "moteur": "pret"})),
                 ecran: Mutex::new(None),
@@ -1850,6 +1986,7 @@ mod tests {
         *b.hote.native.lock().unwrap() = Some(Arc::new(Identite {
             certificat: native.certificat.clone(),
             cle: native.cle(),
+            mldsa: None,
         }));
         let connecter = |certificat_pc: CertificateDer<'static>, nom: String, qui: &Certifie| {
             let mut flux = client::connecter_avec_nom(
@@ -2108,6 +2245,47 @@ mod tests {
         assert_eq!(client::ligne(&mut flux).expect("réponse"), "MBSEQ 0");
     }
 
+    /// L'appli calcule l'exportateur de la preuve hybride avec OpenSSL : même valeur des deux côtés.
+    #[test]
+    #[ignore = "OpenSSL 3.5+ explicite et connexion locale"]
+    fn exportateur_de_preuve_identique_avec_openssl() {
+        use std::process::{Command, Stdio};
+        let openssl = std::env::var_os("ACCIO_TEST_OPENSSL").expect("chemin OpenSSL explicite");
+        let pc = Certifie::nouveau("accio-pc");
+        let config =
+            ServerConfig::builder_with_provider(accio_pc_securite::tls::fournisseur_partage())
+                .with_protocol_versions(accio_pc_securite::tls::VERSIONS)
+                .unwrap()
+                .with_no_client_auth()
+                .with_single_cert(vec![pc.certificat.clone()], pc.cle())
+                .unwrap();
+        let ecoute = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let adresse = ecoute.local_addr().unwrap();
+        let serveur = std::thread::spawn(move || {
+            let (mut sock, _) = ecoute.accept().unwrap();
+            let mut conn = ServerConnection::new(Arc::new(config)).unwrap();
+            while conn.is_handshaking() {
+                conn.complete_io(&mut sock).unwrap();
+            }
+            let ex = exportateur(&conn).unwrap();
+            conn.send_close_notify();
+            let _ = conn.complete_io(&mut sock);
+            ex
+        });
+        let sortie = Command::new(openssl)
+            .args(["s_client", "-connect", &adresse.to_string(), "-tls1_3"])
+            .args(["-groups", "X25519MLKEM768", "-keymatexportlen", "32"])
+            .arg("-keymatexport")
+            .arg(std::str::from_utf8(preuve::ETIQUETTE).unwrap())
+            .stdin(Stdio::null())
+            .output()
+            .unwrap();
+        let ex = serveur.join().unwrap();
+        let texte = String::from_utf8_lossy(&sortie.stdout);
+        let attendu: String = ex.iter().map(|o| format!("{o:02X}")).collect();
+        assert!(texte.contains(&attendu), "{texte}");
+    }
+
     #[test]
     #[ignore = "OpenSSL 3.5+ explicite, identités éphémères et connexion locale"]
     fn canal_hybride_interopere_avec_openssl() {
@@ -2184,6 +2362,91 @@ mod tests {
             "{diagnostic}"
         );
         assert_eq!(String::from_utf8_lossy(&resultat.stdout).trim(), "MBSEQ 0");
+    }
+
+    fn signataire_mldsa() -> accio_pc_securite::preuve::Signataire {
+        let cle = rcgen::KeyPair::generate_for(&rcgen::PKCS_ML_DSA_87).expect("clé");
+        let c = rcgen::CertificateParams::new(vec!["accio".into()])
+            .expect("paramètres")
+            .self_signed(&cle)
+            .expect("certificat");
+        accio_pc_securite::preuve::Signataire::depuis_pem(&c.pem(), &cle.serialize_pem())
+            .expect("identité ML-DSA-87")
+    }
+
+    /// Donne au PC du banc une identité ML-DSA-87, à côté de son certificat P-256.
+    fn pc_hybride(b: &Banc) -> Arc<accio_pc_securite::preuve::Signataire> {
+        let s = Arc::new(signataire_mldsa());
+        *b.hote.native.lock().unwrap() = Some(Arc::new(Identite {
+            certificat: b.hote.pc.certificat.clone(),
+            cle: b.hote.pc.cle(),
+            mldsa: Some(Arc::clone(&s)),
+        }));
+        s
+    }
+
+    #[test]
+    fn preuve_hybride_dans_les_deux_sens() {
+        let b = Banc::nouveau();
+        let appli = signataire_mldsa();
+        // PC sans identité ML-DSA-87 : il répond sans preuve, la demande suit.
+        let mut f = b.client(&b.iphone).unwrap();
+        let (retenue, pc) = client::prouver(&mut f, &appli).unwrap();
+        assert_eq!((retenue, pc), (Retenue::Non as u8, None));
+        client::envoyer(&mut f, b"MBSEQ1\n").unwrap();
+        assert!(client::ligne(&mut f).unwrap().starts_with("MBSEQ "));
+        let cle_pc = pc_hybride(&b);
+        for (pq, attendu) in [
+            (IdentitePq::Aucune, Retenue::Non),
+            (IdentitePq::EnAttente(appli.empreinte()), Retenue::EnAttente),
+            (IdentitePq::Confirmee(appli.empreinte()), Retenue::Confirmee),
+        ] {
+            *b.hote.pq.lock().unwrap() = pq;
+            let mut f = b.client(&b.iphone).unwrap();
+            let (retenue, pc) = client::prouver(&mut f, &appli).unwrap();
+            assert_eq!(retenue, attendu as u8);
+            let pc = pc.expect("preuve du PC");
+            assert_eq!(preuve::empreinte(&pc.certificat), cle_pc.empreinte());
+            client::envoyer(&mut f, b"MBSEQ1\n").unwrap();
+            assert!(client::ligne(&mut f).unwrap().starts_with("MBSEQ "));
+        }
+        // Une ancienne appli, sans préambule, passe tant que rien n'est confirmé.
+        *b.hote.pq.lock().unwrap() = IdentitePq::EnAttente(appli.empreinte());
+        assert!(!b.refuse(&b.iphone));
+    }
+
+    #[test]
+    fn appareil_passe_a_mldsa87_doit_prouver_avec_sa_cle() {
+        let b = Banc::nouveau();
+        pc_hybride(&b);
+        let appli = signataire_mldsa();
+        *b.hote.pq.lock().unwrap() = IdentitePq::Confirmee(appli.empreinte());
+        // Clé classique seule : refusée, sans repli.
+        assert!(b.refuse(&b.iphone));
+        assert!(
+            b.journal().contains("preuve post-quantique absente"),
+            "{}",
+            b.journal()
+        );
+        // Preuve d'une autre clé ML-DSA-87 : refusée.
+        let mut f = b.client(&b.iphone).unwrap();
+        assert!(client::prouver(&mut f, &signataire_mldsa()).is_err());
+        // Preuve rejouée d'une autre connexion : refusée, l'exportateur diffère.
+        let ancienne = appli
+            .prouver(Role::Appareil, &[0; preuve::EXPORTATEUR])
+            .unwrap();
+        let mut f = b.client(&b.iphone).unwrap();
+        let corps = ancienne.encoder();
+        let mut message = format!("{ENTETE_PREUVE}{}\n", corps.len()).into_bytes();
+        message.extend(corps);
+        client::envoyer(&mut f, &message).unwrap();
+        assert!(client::ligne(&mut f).is_err());
+        // La bonne clé passe.
+        let mut f = b.client(&b.iphone).unwrap();
+        assert_eq!(
+            client::prouver(&mut f, &appli).unwrap().0,
+            Retenue::Confirmee as u8
+        );
     }
 
     #[test]

@@ -13,6 +13,8 @@ description = "Cryptographie commune d'Accio PC, portable : signatures hybrides,
 aws-lc-rs = "1.19"
 # TLS 1.3 seulement : la fonction `tls12` n'est pas demandée.
 rustls = { version = "0.23.48", default-features = false, features = ["aws_lc_rs", "std"] }
+# Vérification d'une signature par la clé d'un certificat (preuve hybride).
+webpki = { package = "rustls-webpki", version = "0.103.17", default-features = false, features = ["aws-lc-rs", "std"] }
 
 [features]
 # Outil de publication (génération de la clé ML-DSA-87, signature hybride d'un manifeste).
@@ -25,4 +27,4 @@ path = "src/bin/accio-publication.rs"
 required-features = ["outil-publication"]
 
 [dev-dependencies]
-rcgen = { version = "0.14", default-features = false, features = ["aws_lc_rs"] }
+rcgen = { version = "0.14", default-features = false, features = ["aws_lc_rs", "pem"] }

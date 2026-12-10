@@ -2,6 +2,7 @@
 //! Le certificat et le jeton viennent du stockage protégé du compagnon, jamais du réseau.
 
 use super::{CertificateDer, Deserialize, Moteur, json};
+use accio_pc_securite::preuve::IdentitePq;
 
 /// Réglages d'encodage communs à tous les lancements du moteur.
 ///
@@ -49,6 +50,31 @@ pub struct Appareil {
     pub next_credential: Option<String>,
     pub grants: Option<u32>,
     pub expires_unix: Option<i64>,
+    /// `p256`, `p384` ou `mldsa87` : algorithme de la clé qui prouve l'appareil. Absent des
+    /// moteurs plus anciens.
+    #[serde(default)]
+    pub key_algorithm: Option<String>,
+}
+
+impl Appareil {
+    /// L'appareil est passé à son identité ML-DSA-87 : `credential` la nomme.
+    fn passe_a_mldsa87(&self) -> bool {
+        self.key_algorithm.as_deref() == Some("mldsa87")
+            && !self.credential.eq_ignore_ascii_case(&self.fingerprint)
+    }
+
+    /// Ce que le moteur retient de l'identité ML-DSA-87 de l'appareil.
+    fn identite_pq(&self) -> IdentitePq {
+        if self.passe_a_mldsa87()
+            && let Some(e) = empreinte_hex(&self.credential)
+        {
+            return IdentitePq::Confirmee(e);
+        }
+        match self.next_credential.as_deref().and_then(empreinte_hex) {
+            Some(e) => IdentitePq::EnAttente(e),
+            None => IdentitePq::Aucune,
+        }
+    }
 }
 
 /// Demande chiffrée d’un appareil non encore associé. Le nom peut porter le secret du QR.
@@ -244,13 +270,23 @@ impl Natif {
     /// Le canal Accio donne tous les contrôles : seuls les appareils pleinement autorisés
     /// y entrent. Relire le moteur à chaque vérification respecte révocation et rotation.
     pub fn appareil(&self, certificat: &[u8]) -> Result<Option<String>, String> {
+        Ok(self.appareil_canal(certificat)?.map(|(nom, _)| nom))
+    }
+
+    /// Pour le canal Accio : l'appareil de ce certificat classique et ce que le moteur retient
+    /// de son identité ML-DSA-87. Un appareil passé à ML-DSA-87 garde sa clé classique pour le
+    /// canal, où elle ne suffit plus : le canal exige alors la preuve hybride.
+    pub fn appareil_canal(
+        &self,
+        certificat: &[u8],
+    ) -> Result<Option<(String, IdentitePq)>, String> {
         let appareils = self.appareils()?;
         let maintenant = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map_err(|_| "horloge du PC invalide")?
             .as_secs();
         let maintenant = i64::try_from(maintenant).map_err(|_| "horloge du PC invalide")?;
-        appareil_autorise(&appareils, certificat, maintenant)
+        appareil_canal_dans(&appareils, certificat, maintenant)
     }
 
     /// Résout une identité déjà authentifiée par le moteur, pour sa commande locale de session.
@@ -281,21 +317,26 @@ impl Natif {
     }
 }
 
+#[cfg(test)]
 fn appareil_autorise(
     appareils: &[Appareil],
     certificat: &[u8],
     maintenant: i64,
 ) -> Result<Option<String>, String> {
+    Ok(appareil_canal_dans(appareils, certificat, maintenant)?.map(|(nom, _)| nom))
+}
+
+fn appareil_canal_dans(
+    appareils: &[Appareil],
+    certificat: &[u8],
+    maintenant: i64,
+) -> Result<Option<(String, IdentitePq)>, String> {
     if certificat.is_empty() {
         return Ok(None);
     }
-    let empreinte = aws_lc_rs::digest::digest(&aws_lc_rs::digest::SHA256, certificat);
-    let empreinte: &[u8; 32] = empreinte
-        .as_ref()
-        .try_into()
-        .map_err(|_| "empreinte du certificat invalide")?;
-    let empreinte = hex(empreinte);
-    appareil_par_empreinte(appareils, &empreinte, maintenant)
+    let empreinte = accio_pc_securite::preuve::empreinte(certificat);
+    Ok(chercher(appareils, &hex(&empreinte), maintenant, true)?
+        .map(|a| (a.name.clone(), a.identite_pq())))
 }
 
 fn appareil_par_empreinte(
@@ -303,18 +344,34 @@ fn appareil_par_empreinte(
     empreinte: &str,
     maintenant: i64,
 ) -> Result<Option<String>, String> {
-    if empreinte.len() != 64 || !empreinte.bytes().all(|c| c.is_ascii_hexdigit()) {
+    Ok(chercher(appareils, empreinte, maintenant, false)?.map(|a| a.name.clone()))
+}
+
+/// L'appareil pleinement autorisé que prouve `empreinte` : sa clé vivante ou sa clé retenue.
+/// Pour le canal (`canal`), aussi la clé classique d'un appareil passé à ML-DSA-87 : le canal
+/// exige alors la preuve hybride ([`Appareil::identite_pq`]).
+fn chercher<'a>(
+    appareils: &'a [Appareil],
+    empreinte: &str,
+    maintenant: i64,
+    canal: bool,
+) -> Result<Option<&'a Appareil>, String> {
+    if empreinte_hex(empreinte).is_none() {
         return Err("empreinte de session invalide".into());
     }
-    let mut nom = None;
+    let mut trouve = None;
     for appareil in appareils {
         // Ces empreintes sont publiques ; la preuve de possession reste la signature TLS.
         for valeur in std::iter::once(&appareil.credential).chain(appareil.next_credential.iter()) {
-            if valeur.len() != 64 || !valeur.bytes().all(|c| c.is_ascii_hexdigit()) {
+            if empreinte_hex(valeur).is_none() {
                 return Err("empreinte d’un appareil natif invalide".into());
             }
         }
-        let correspond = appareil.credential.eq_ignore_ascii_case(empreinte)
+        let classique = canal
+            && appareil.passe_a_mldsa87()
+            && appareil.fingerprint.eq_ignore_ascii_case(empreinte);
+        let correspond = classique
+            || appareil.credential.eq_ignore_ascii_case(empreinte)
             || appareil
                 .next_credential
                 .as_ref()
@@ -322,7 +379,7 @@ fn appareil_par_empreinte(
         if !correspond {
             continue;
         }
-        if nom.is_some() {
+        if trouve.is_some() {
             return Err("identité native attribuée à plusieurs appareils".into());
         }
         if appareil.grants.unwrap_or(0x1ff) != 0x1ff
@@ -330,9 +387,21 @@ fn appareil_par_empreinte(
         {
             return Ok(None);
         }
-        nom = Some(appareil.name.clone());
+        trouve = Some(appareil);
     }
-    Ok(nom)
+    Ok(trouve)
+}
+
+/// 64 chiffres hexadécimaux en 32 octets
+fn empreinte_hex(texte: &str) -> Option<[u8; 32]> {
+    if texte.len() != 64 || !texte.bytes().all(|c| c.is_ascii_hexdigit()) {
+        return None;
+    }
+    let mut e = [0u8; 32];
+    for (i, o) in e.iter_mut().enumerate() {
+        *o = u8::from_str_radix(texte.get(2 * i..2 * i + 2)?, 16).ok()?;
+    }
+    Some(e)
 }
 
 fn hex(octets: &[u8; 32]) -> String {

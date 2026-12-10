@@ -40,6 +40,19 @@ et l'étend par des messages versionnés et le code manuel d'association.
 - L'appli présente son certificat d'appairage. Le PC ne l'accepte que s'il est, octet pour octet,
   celui d'un appareil appairé au moteur et activé (`etat.json` du moteur, relu à chaque
   connexion). Signatures de la poignée de main vérifiées par rustls. Aucune reprise de session.
+- Preuve hybride (`ACCIOPQ1`, `securite/src/preuve.rs`) : juste après la poignée de main,
+  l'appli envoie `ACCIOPQ1 <octets>\n` puis sa preuve : longueur du certificat sur 2 octets,
+  son certificat ML-DSA-87 (DER), puis sa signature ML-DSA-87 (4 627 octets) de
+  `Accio PC - preuve hybride v1\0` || `A` || exportateur TLS (RFC 8446 §7.5, étiquette
+  `EXPORTER-Accio-preuve-hybride-v1`, 32 octets, sans contexte). Le PC répond `ACCIOPQ1 <octets>\n`,
+  un octet (0 : clé non retenue par le moteur, 1 : retenue à confirmer, 2 : confirmée), puis sa
+  propre preuve, rôle `P`, avec l'identité ML-DSA-87 du moteur natif. La demande habituelle suit.
+  L'exportateur dépend de toute la poignée de main : une preuve ne sert que pour sa connexion.
+- Un appareil que le moteur a fait passer à ML-DSA-87 (`key_algorithm` `mldsa87`) garde sa clé
+  classique pour le canal, qui exige alors sa preuve avec la clé confirmée : sans elle, ou avec
+  une autre clé, la connexion est refusée et le journal le dit. Un appareil sans clé ML-DSA-87
+  retenue passe encore sans préambule (transition, anciennes applis). Coût : environ 12 Ko et
+  une signature ML-DSA-87 par sens et par connexion, et un aller-retour de plus.
 - Appareil retiré du moteur : refusé à la connexion suivante ; une connexion `ACCIO1` ouverte se
   ferme dans les 5 s.
 - Une demande entière (anciens messages) : 10 s au plus. Écriture : 5 s au plus.
