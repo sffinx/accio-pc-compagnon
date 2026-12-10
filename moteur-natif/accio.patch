@@ -2369,10 +2369,10 @@ index ce796ad..2b78719 100644
          ev.kind,
          InputKind::KeyUp | InputKind::MouseButtonUp | InputKind::TouchUp | InputKind::TextInput
 diff --git a/crates/host/punktfunk-host/src/native/handshake.rs b/crates/host/punktfunk-host/src/native/handshake.rs
-index 0a414ee..2417a61 100644
+index 0a414ee..1ef3fc1 100644
 --- a/crates/host/punktfunk-host/src/native/handshake.rs
 +++ b/crates/host/punktfunk-host/src/native/handshake.rs
-@@ -717,6 +717,26 @@ pub(super) async fn negotiate(
+@@ -717,6 +717,28 @@ pub(super) async fn negotiate(
          chroma,
          ..
      } = verdict;
@@ -2396,10 +2396,12 @@ index 0a414ee..2417a61 100644
 +    } else {
 +        chroma
 +    };
++    // The welcome, the session plan and the encoder read the stored verdict, not this local.
++    let verdict = Verdict { chroma, ..verdict };
      if owner_stream
          .is_some_and(|o| crate::vdisplay::admission::joined_hdr(o, session_hdr).is_none())
      {
-@@ -2209,6 +2229,13 @@ fn pcm_parts(n: &Negotiation<'_>) -> bool {
+@@ -2209,6 +2231,13 @@ fn pcm_parts(n: &Negotiation<'_>) -> bool {
              .has(punktfunk_core::quic::v2::registry::FEATURE_PCM_PARTS)
  }
  
@@ -2413,7 +2415,7 @@ index 0a414ee..2417a61 100644
  #[cfg(test)]
  pub(crate) mod tests {
      use super::*;
-@@ -2788,6 +2815,15 @@ pub(crate) mod tests {
+@@ -2788,6 +2817,15 @@ pub(crate) mod tests {
  
      /// The 10-bit verdict is asked once for both gates, and only when a gate that needs it is
      /// open.
