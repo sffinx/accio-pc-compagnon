@@ -3,7 +3,8 @@ use super::{
     Etat, PaquetVerifie, Transition, Version, dossiers, espace_donnees, execution, existe,
     fichiers, verrou,
 };
-use crate::mises_a_jour::Manifeste;
+use crate::mises_a_jour::{Manifeste, Origine};
+use accio_pc_securite::publication::ClesPublication;
 use std::path::Path;
 
 fn pilotes_compatibles(actif: &Manifeste, futur: &Manifeste) -> bool {
@@ -27,12 +28,13 @@ fn version(
     versions: &Path,
     sequence: u64,
     windows: u32,
-    cle: &[u8],
+    cles: ClesPublication<'_>,
 ) -> Result<PaquetVerifie, String> {
     let dossier = versions.join(sequence.to_string());
     let paquet = crate::mises_a_jour::verifier_paquet_avec_cle(
         &dossier,
-        cle,
+        cles,
+        Origine::Installe,
         0,
         Version::default(),
         windows,
@@ -48,7 +50,7 @@ pub(super) fn nettoyer(
     versions: &Path,
     etat: &mut Etat,
     windows: u32,
-    cle: &[u8],
+    cles: ClesPublication<'_>,
 ) -> Result<(), String> {
     let Some(n) = etat.nettoyage else {
         return Ok(());
@@ -62,7 +64,7 @@ pub(super) fn nettoyer(
         if existe(&retrait)? {
             return Err("Dossier de nettoyage déjà occupé.".into());
         }
-        version(versions, n, windows, cle)?;
+        version(versions, n, windows, cles)?;
         std::fs::rename(&source, &retrait)
             .map_err(|e| format!("Préparation du nettoyage de version : {e}"))?;
     }
@@ -74,7 +76,7 @@ pub(super) fn nettoyer(
 /// La version active reste l'ancienne jusqu'à la confirmation du démarrage par Windows.
 pub fn activer() -> Result<&'static str, String> {
     let lieux = dossiers::Emplacements::systeme(false)?;
-    activer_dans(&lieux, &crate::mises_a_jour::CLE_PUBLIQUE)
+    activer_dans(&lieux, crate::mises_a_jour::CLES)
 }
 
 pub fn synchroniser(essai: bool) -> Result<&'static str, String> {
@@ -83,9 +85,9 @@ pub fn synchroniser(essai: bool) -> Result<&'static str, String> {
     let versions = lieux.programmes.join("Versions");
     let inventaire = versions.join("installation.json");
     let mut etat = Etat::lire(&inventaire)?;
-    let cle = &crate::mises_a_jour::CLE_PUBLIQUE;
+    let cles = crate::mises_a_jour::CLES;
     if etat.transition.is_some() {
-        return activer_sous_verrou(&lieux, cle);
+        return activer_sous_verrou(&lieux, cles);
     }
     let windows = crate::materiel::version_windows()?.build;
     etat.verifier_installation_complete()?;
@@ -94,8 +96,8 @@ pub fn synchroniser(essai: bool) -> Result<&'static str, String> {
     if crate::installation_windows::maintenance::reserver(&espace.join("Moteur"))?.is_none() {
         return Ok("Diffusion en cours. Vérification différée.");
     }
-    nettoyer(&versions, &mut etat, windows, cle)?;
-    let courant = version(&versions, sequence, windows, cle)?;
+    nettoyer(&versions, &mut etat, windows, cles)?;
+    let courant = version(&versions, sequence, windows, cles)?;
     let numero = courant.manifeste().version;
     let adresse = courant
         .manifeste()
@@ -114,15 +116,21 @@ pub fn synchroniser(essai: bool) -> Result<&'static str, String> {
     if obtenu == dossier {
         return Ok("Version déjà active.");
     }
-    activer_sous_verrou(&lieux, cle)
+    activer_sous_verrou(&lieux, cles)
 }
 
-fn activer_dans(lieux: &dossiers::Emplacements, cle: &[u8]) -> Result<&'static str, String> {
+fn activer_dans(
+    lieux: &dossiers::Emplacements,
+    cles: ClesPublication<'_>,
+) -> Result<&'static str, String> {
     let _installation = verrou(lieux)?;
-    activer_sous_verrou(lieux, cle)
+    activer_sous_verrou(lieux, cles)
 }
 
-fn activer_sous_verrou(lieux: &dossiers::Emplacements, cle: &[u8]) -> Result<&'static str, String> {
+fn activer_sous_verrou(
+    lieux: &dossiers::Emplacements,
+    cles: ClesPublication<'_>,
+) -> Result<&'static str, String> {
     let versions = lieux.programmes.join("Versions");
     let inventaire = versions.join("installation.json");
     let mut etat = Etat::lire(&inventaire)?;
@@ -136,15 +144,22 @@ fn activer_sous_verrou(lieux: &dossiers::Emplacements, cle: &[u8]) -> Result<&'s
         return Err("Le socle installé et son cache de mise à jour sont requis.".into());
     }
     let windows = crate::materiel::version_windows()?.build;
-    nettoyer(&versions, &mut etat, windows, cle)?;
-    let ancienne = version(&versions, etat.sequence, windows, cle)?;
+    nettoyer(&versions, &mut etat, windows, cles)?;
+    let ancienne = version(&versions, etat.sequence, windows, cles)?;
     let cache = versions.join("Telechargements");
     fichiers::ordinaire(&cache, true)?;
-    let nouvelle = PaquetVerifie::lire_recu(&cache, cle, windows)?;
+    let nouvelle = PaquetVerifie::lire_recu(&cache, cles, windows)?;
     let sequence = nouvelle.manifeste().sequence;
     if sequence == etat.sequence && etat.transition.is_none() {
         nouvelle.verifier_version(&versions.join(sequence.to_string()))?;
         return Ok("Version déjà active.");
+    }
+    // Un reçu de l'ancien format ne sert qu'à l'historique : jamais à activer une version.
+    if nouvelle.ancien_format() {
+        return Err(
+            "Version reçue sans signature ML-DSA-87 : activation refusée. Téléchargez-la à nouveau."
+                .into(),
+        );
     }
     if sequence <= etat.sequence
         || sequence <= etat.refusee

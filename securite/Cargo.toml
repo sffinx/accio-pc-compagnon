@@ -1,0 +1,23 @@
+[package]
+name = "accio-pc-securite"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.91"
+publish = false
+description = "Cryptographie commune d'Accio PC, portable : signatures hybrides, échanges hybrides, identités"
+
+# Aucune dépendance propre à un système : la crate doit compiler pour Windows, macOS, Linux,
+# iOS et Android. aws-lc-rs : ML-DSA (FIPS 204) et ML-KEM (FIPS 203) stables, module validé
+# FIPS 140-3 dans sa variante FIPS.
+[dependencies]
+aws-lc-rs = "1.19"
+
+[features]
+# Outil de publication (génération de la clé ML-DSA-87, signature hybride d'un manifeste).
+# Jamais livré : il n'est compilé qu'avec `--features outil-publication`.
+outil-publication = []
+
+[[bin]]
+name = "accio-publication"
+path = "src/bin/accio-publication.rs"
+required-features = ["outil-publication"]

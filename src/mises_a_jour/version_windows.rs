@@ -1,5 +1,5 @@
 //! Préparation d'une version dans une racine réservée au système et aux administrateurs.
-use super::{MANIFESTE_MAX, PaquetVerifie, lire_borne, verifier_fichiers};
+use super::{MANIFESTE_MAX, PaquetVerifie, SIGNATURE, lire_borne, verifier_fichiers};
 use crate::installation_windows::fichiers::{copier, ordinaire, retirer_arbre};
 use std::collections::BTreeSet;
 use std::io::Write;
@@ -52,7 +52,7 @@ impl PaquetVerifie {
     pub(crate) fn verifier_version(&self, cible: &Path) -> Result<(), String> {
         self.verifier_entrees(cible)?;
         if lire_borne(&cible.join("manifeste.json"), MANIFESTE_MAX as u64)? != self.json
-            || lire_borne(&cible.join("manifeste.sig"), 64)? != self.signature
+            || lire_borne(&cible.join("manifeste.sig"), SIGNATURE as u64)? != self.signature
         {
             return Err("La séquence est occupée par un autre manifeste.".into());
         }

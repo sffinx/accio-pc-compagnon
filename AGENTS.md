@@ -21,7 +21,7 @@ Dépôt public : aucun secret, identifiant, adresse de machine ou diagnostic per
 - Les essais de pilotes, certificats, politique de sécurité et installation se font en VM avec inventaire et restauration. Une autorisation explicite peut permettre un essai ciblé sur l’hôte ; elle ne permet pas de modifier ses protections ni ses autres installations.
 - Actions élevées regroupées, fenêtre cachée, résultats dans un fichier. Ne jamais fermer ni réinstaller un autre profil de connexion pour tester Accio PC.
 - Conserver les identités protégées DPAPI ; vérifier leur relecture avant de retirer une ancienne copie en clair. Ne jamais réimporter une identité révoquée.
-- Bibliothèque `src/lib.rs` : installation avec reçus et rollback, manifeste Ed25519, chemins/tailles/SHA-256 contrôlés. Les nouveaux paquets exigent le moteur natif. Lire les reçus historiques reste nécessaire à la désinstallation et à la restauration.
+- Bibliothèque `src/lib.rs` : installation avec reçus et rollback, manifeste à signature hybride Ed25519 + ML-DSA-87 (crate `securite/`), chemins/tailles/SHA-256 contrôlés. Les nouveaux paquets exigent le moteur natif. Lire les reçus historiques reste nécessaire à la désinstallation et à la restauration.
 - MSBuild Visual Studio 2022 pour le WDK, pas une version choisie arbitrairement par `vswhere -latest`.
 
 ## Règles

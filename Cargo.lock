@@ -7,6 +7,7 @@ name = "accio-pc"
 version = "0.1.0"
 dependencies = [
  "accio-pc-protocole",
+ "accio-pc-securite",
  "aws-lc-rs",
  "base64",
  "getrandom 0.4.3",
@@ -27,6 +28,13 @@ version = "0.1.0"
 dependencies = [
  "serde",
  "serde_json",
+]
+
+[[package]]
+name = "accio-pc-securite"
+version = "0.1.0"
+dependencies = [
+ "aws-lc-rs",
 ]
 
 [[package]]

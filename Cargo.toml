@@ -9,12 +9,13 @@ repository = "https://github.com/sffinx/accio-pc-compagnon"
 publish = false
 
 [workspace]
-members = ["protocole"]
-default-members = [".", "protocole"]
+members = ["protocole", "securite"]
+default-members = [".", "protocole", "securite"]
 resolver = "3"
 
 [dependencies]
 accio-pc-protocole = { path = "protocole" }
+accio-pc-securite = { path = "securite" }
 base64 = "0.23.1"
 getrandom = "0.4.3"
 qrcode = { version = "0.15.0", default-features = false }
