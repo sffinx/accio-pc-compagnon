@@ -617,8 +617,32 @@ fn autorisation_suit_rotation_expiration_et_droits() {
         Some(("Téléphone".into(), IdentitePq::Confirmee([0x33; 32])))
     );
     assert_eq!(
-        appareil_par_empreinte(&[pq(&mldsa, None, "mldsa87")], &fp, 100).unwrap(),
+        appareil_par_identifiant_session(&[pq(&mldsa, None, "mldsa87")], &fp, 100).unwrap(),
+        Some("Téléphone".into())
+    );
+    assert_eq!(
+        appareil_par_identifiant_session(&[pq(&mldsa, None, "mldsa87")], &mldsa, 100).unwrap(),
         None
+    );
+    let mut reserve = pq(&mldsa, None, "mldsa87");
+    reserve.grants = Some(0x1fe);
+    assert_eq!(
+        appareil_par_identifiant_session(&[reserve], &fp, 100).unwrap(),
+        None
+    );
+    let mut expire = pq(&mldsa, None, "mldsa87");
+    expire.expires_unix = Some(100);
+    assert_eq!(
+        appareil_par_identifiant_session(&[expire], &fp, 100).unwrap(),
+        None
+    );
+    assert!(
+        appareil_par_identifiant_session(
+            &[pq(&mldsa, None, "mldsa87"), pq(&mldsa, None, "mldsa87")],
+            &fp,
+            100
+        )
+        .is_err()
     );
     assert_eq!(
         appareil_canal_dans(&[pq(&fp, Some(&mldsa), "p256")], der, 100).unwrap(),

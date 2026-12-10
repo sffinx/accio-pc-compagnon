@@ -286,12 +286,13 @@ impl Natif {
         appareil_canal_dans(&appareils, certificat, maintenant)
     }
 
-    /// Résout une identité déjà authentifiée par le moteur, pour sa commande locale de session.
+    /// Résout l'identifiant stable transmis par le moteur pour sa commande locale de session.
+    /// Punktfunk a déjà authentifié le certificat vivant et l'a rattaché à cet appareil.
     /// Ce contrôle ne remplace jamais la preuve TLS sur un canal réseau.
-    pub fn appareil_de_session(&self, empreinte: &str) -> Result<Option<String>, String> {
+    pub fn appareil_de_session(&self, identifiant: &str) -> Result<Option<String>, String> {
         let appareils = self.appareils()?;
         let maintenant = crate::ecran_session::maintenant();
-        appareil_par_empreinte(&appareils, empreinte, maintenant)
+        appareil_par_identifiant_session(&appareils, identifiant, maintenant)
     }
 
     /// Le moteur révoque le certificat et ferme ses sessions actives.
@@ -358,26 +359,39 @@ fn appareil_canal_dans(
         return Ok(None);
     }
     let empreinte = accio_pc_securite::preuve::empreinte(certificat);
-    Ok(chercher(appareils, &hex(&empreinte), maintenant, true)?
+    Ok(chercher(appareils, &hex(&empreinte), maintenant)?
         .map(|a| (a.name.clone(), a.identite_pq())))
 }
 
-fn appareil_par_empreinte(
+fn appareil_par_identifiant_session(
     appareils: &[Appareil],
-    empreinte: &str,
+    identifiant: &str,
     maintenant: i64,
 ) -> Result<Option<String>, String> {
-    Ok(chercher(appareils, empreinte, maintenant, false)?.map(|a| a.name.clone()))
+    if empreinte_hex(identifiant).is_none() {
+        return Err("identifiant de session invalide".into());
+    }
+    let mut correspondances = appareils
+        .iter()
+        .filter(|appareil| appareil.fingerprint.eq_ignore_ascii_case(identifiant));
+    let Some(appareil) = correspondances.next() else {
+        return Ok(None);
+    };
+    if correspondances.next().is_some() {
+        return Err("identifiant de session attribué à plusieurs appareils".into());
+    }
+    Ok((appareil.grants.unwrap_or(0x1ff) == 0x1ff
+        && appareil.expires_unix.is_none_or(|fin| maintenant < fin))
+    .then(|| appareil.name.clone()))
 }
 
 /// L'appareil pleinement autorisé que prouve `empreinte` : sa clé vivante ou sa clé retenue.
-/// Pour le canal (`canal`), aussi la clé classique d'un appareil passé à ML-DSA-87 : le canal
+/// Pour le canal, aussi la clé classique d'un appareil passé à ML-DSA-87 : le canal
 /// exige alors la preuve hybride ([`Appareil::identite_pq`]).
 fn chercher<'a>(
     appareils: &'a [Appareil],
     empreinte: &str,
     maintenant: i64,
-    canal: bool,
 ) -> Result<Option<&'a Appareil>, String> {
     if empreinte_hex(empreinte).is_none() {
         return Err("empreinte de session invalide".into());
@@ -390,9 +404,8 @@ fn chercher<'a>(
                 return Err("empreinte d’un appareil natif invalide".into());
             }
         }
-        let classique = canal
-            && appareil.passe_a_mldsa87()
-            && appareil.fingerprint.eq_ignore_ascii_case(empreinte);
+        let classique =
+            appareil.passe_a_mldsa87() && appareil.fingerprint.eq_ignore_ascii_case(empreinte);
         let correspond = classique
             || appareil.credential.eq_ignore_ascii_case(empreinte)
             || appareil
