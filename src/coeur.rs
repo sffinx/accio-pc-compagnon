@@ -1135,6 +1135,16 @@ impl Coeur {
                 "Réglages : démarrage avec Windows {}, mises à jour automatiques {}",
                 e.reglages.demarrage_avec_windows, e.reglages.mises_a_jour_auto
             ));
+            if let Some(r) = std::fs::read(self.config.journal.with_file_name("moteur-sortie.log"))
+                .ok()
+                .and_then(|o| {
+                    // Fin du journal seulement : les relevés de la dernière session
+                    let debut = o.len().saturating_sub(256 * 1024);
+                    crate::diagnostic::resume_encodage(&String::from_utf8_lossy(&o[debut..]))
+                })
+            {
+                l.push(r);
+            }
             sections.push(("État", l));
         }
         let pare_feu = self

@@ -60,6 +60,49 @@ pub fn session_moteur(ligne: &str) -> bool {
     .any(|repere| ligne.contains(repere))
 }
 
+/// Encodage de la dernière minute de session, d'après les relevés « drive: » du moteur (un toutes
+/// les 10 s) : temps moyen par image et part des images encodées après leur échéance. Vaut pour
+/// toute carte (NVIDIA, AMD, Intel) : une carte qui ne suit pas le rythme se voit ici.
+pub fn resume_encodage(journal: &str) -> Option<String> {
+    let champ = |ligne: &str, cle: &str| -> Option<u64> {
+        let debut = ligne.find(cle)? + cle.len();
+        ligne[debut..]
+            .split(|c: char| !c.is_ascii_digit())
+            .next()?
+            .parse()
+            .ok()
+    };
+    let releves: Vec<(u64, u64, u64)> = journal
+        .lines()
+        .filter(|l| l.contains("drive: win_ms="))
+        .filter_map(|l| {
+            Some((
+                champ(l, " published=")?,
+                champ(l, " over=")?,
+                champ(l, "enc_us mean=")?,
+            ))
+        })
+        .filter(|(images, _, _)| *images > 0)
+        .collect();
+    let derniers = &releves[releves.len().saturating_sub(6)..];
+    let images: u64 = derniers.iter().map(|r| r.0).sum();
+    if images == 0 {
+        return None;
+    }
+    let en_retard: u64 = derniers.iter().map(|r| r.1.min(r.0)).sum();
+    let moyenne_us = derniers.iter().map(|r| r.2 * r.0).sum::<u64>() / images;
+    let part = en_retard * 100 / images;
+    Some(format!(
+        "Encodage, dernière minute de session : {:.1} ms par image, {part} % des images en retard{}",
+        moyenne_us as f64 / 1000.0,
+        if part >= 25 {
+            " (la carte graphique ne suit pas le rythme demandé)"
+        } else {
+            ""
+        }
+    ))
+}
+
 /// Avertissements et erreurs seulement (journal du moteur)
 pub fn avertissements(ligne: &str) -> bool {
     ["Warning:", "Error:", "Fatal:"]
@@ -484,6 +527,18 @@ fn ipv6_ou_mac(t: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn encodage_resume_sur_la_derniere_minute() {
+        let journal = "x drive: win_ms=10007 published=559 submits=559 parks=1 shed=9 aged=521 au_age_us mean=5905 max=17470 enc_us mean=9000 max=21199 over=310 gap
+                       y drive: win_ms=10007 published=301 submits=301 parks=1 shed=0 aged=301 au_age_us mean=7021 max=8382 enc_us mean=10524 max=11756 over=301 gap
+";
+        let r = super::resume_encodage(journal).unwrap_or_default();
+        assert!(r.contains("9.5 ms"), "{r}");
+        assert!(r.contains("71 %"), "{r}");
+        assert!(r.contains("ne suit pas"), "{r}");
+        assert!(super::resume_encodage("rien").is_none());
+    }
+
     use super::*;
 
     fn n(l: &str) -> Option<String> {
