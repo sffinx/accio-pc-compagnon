@@ -687,21 +687,22 @@ fn servir_tls(p: &Arc<Partage>, sock: TcpStream, debut: Instant) {
         }
     };
     let mut lecteur = BufReader::new(canal);
-    let entete = match preambule_hybride(p, &mut lecteur, pq) {
-        Ok(entete) => entete,
+    let r = match preambule_hybride(p, &mut lecteur, pq) {
+        Ok(Some(entete)) => demande(
+            p,
+            &mut lecteur,
+            &appareil,
+            certificat.as_deref().unwrap_or_default(),
+            entete,
+        ),
+        // Sonde d'accessibilité ou PC refusé par l'appareil : simple fermeture, pas un refus.
+        Ok(None) => Err("connexion fermée".into()),
         Err(e) => {
             p.refuser(&format!("{appareil} : {e}"));
             lecteur.get_mut().fermer();
             return;
         }
     };
-    let r = demande(
-        p,
-        &mut lecteur,
-        &appareil,
-        certificat.as_deref().unwrap_or_default(),
-        entete,
-    );
     let canal = lecteur.get_mut();
     canal.fermer();
     if let Err(e) = r {
@@ -726,18 +727,21 @@ fn exportateur(conn: &ServerConnection) -> Result<[u8; preuve::EXPORTATEUR], Str
 /// un octet ([`Retenue`] : ce qu'il retient de cette clé), puis sa propre preuve s'il a une
 /// identité ML-DSA-87. Vient ensuite la demande habituelle. Un appareil dont l'identité
 /// ML-DSA-87 est confirmée doit toujours prouver : sa clé classique seule ne suffit plus. Un
-/// appareil qui n'en a pas encore passe sans préambule (transition, anciennes applis).
+/// appareil qui n'en a pas encore passe sans préambule (transition, anciennes applis). Une
+/// fermeture propre avant une ligne (sonde d'accessibilité de l'appli) rend `None`.
 fn preambule_hybride(
     p: &Arc<Partage>,
     lecteur: &mut BufReader<Canal>,
     pq: IdentitePq,
-) -> Result<String, String> {
-    let entete = lire_ligne(lecteur, ENTETE_MAX)?.ok_or("connexion fermée")?;
+) -> Result<Option<String>, String> {
+    let Some(entete) = lire_ligne(lecteur, ENTETE_MAX)? else {
+        return Ok(None);
+    };
     let Some(taille) = entete.strip_prefix(ENTETE_PREUVE) else {
         if let IdentitePq::Confirmee(_) = pq {
             return Err("preuve post-quantique absente pour un appareil passé à ML-DSA-87".into());
         }
-        return Ok(entete);
+        return Ok(Some(entete));
     };
     let taille = taille
         .parse::<usize>()
@@ -778,7 +782,7 @@ fn preambule_hybride(
         .and_then(|()| canal.write_all(&reponse))
         .and_then(|()| canal.flush())
         .map_err(|e| erreur_io(&e))?;
-    lire_ligne(lecteur, ENTETE_MAX)?.ok_or_else(|| "connexion fermée".into())
+    lire_ligne(lecteur, ENTETE_MAX)
 }
 
 fn lire_corps(lecteur: &mut impl Read, taille: usize) -> Result<Vec<u8>, String> {
@@ -2446,6 +2450,18 @@ mod tests {
         assert_eq!(
             client::prouver(&mut f, &appli).unwrap().0,
             Retenue::Confirmee as u8
+        );
+        // Sonde d'accessibilité (poignée de main puis fermeture) : simple fermeture journalisée
+        // comme avant, sans passer par les refus (qui ne journalisent pas « interrompu »).
+        drop(b.client(&b.iphone).unwrap());
+        let fin = Instant::now() + Duration::from_secs(5);
+        while !b.journal().contains("interrompu (connexion fermée)") && Instant::now() < fin {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert!(
+            b.journal().contains("interrompu (connexion fermée)"),
+            "{}",
+            b.journal()
         );
     }
 
