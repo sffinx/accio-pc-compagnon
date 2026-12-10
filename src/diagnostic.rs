@@ -7,6 +7,12 @@
 //! Rapports dans `<dossier du service>\Diagnostics`, lisibles par l'utilisateur de la console ;
 //! les 5 plus récents sont gardés. Les rapports de l'appli Accio PC (`MBDIAG1` du collage) y vont
 //! aussi, en `appli-<date>.json`, complétés par celui du PC ; 5 gardés.
+//!
+//! Ce dossier est réservé au système et aux administrateurs : sans droits d'administrateur, on ne
+//! peut pas le parcourir. Chaque rapport est donc aussi copié dans
+//! `%LOCALAPPDATA%\Accio PC\Diagnostics` de l'utilisateur de la console, écrit sous l'identité
+//! de cet utilisateur (jamais avec les droits du service : un lien posé dans son profil ne peut
+//! rien faire écraser ailleurs) ; 5 gardés par sorte.
 
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
@@ -46,7 +52,7 @@ pub fn avertissements(ligne: &str) -> bool {
 
 /// Crée le rapport et rend son chemin. `lecteur` : SID de l'utilisateur qui pourra le lire.
 #[cfg(windows)]
-pub fn creer(dossier: &Path, contenu: &Contenu, lecteur: Option<&str>) -> Result<PathBuf, String> {
+pub fn creer(dossier: &Path, contenu: &Contenu, lecteur: Option<&str>) -> Result<Rapport, String> {
     ecrire(
         dossier,
         "diagnostic",
@@ -66,7 +72,7 @@ pub fn creer_appli(
     appli: &[u8],
     contenu: &Contenu,
     lecteur: Option<&str>,
-) -> Result<PathBuf, String> {
+) -> Result<Rapport, String> {
     let appli = serde_json::from_slice::<serde_json::Value>(appli)
         .unwrap_or_else(|_| serde_json::Value::String(String::from_utf8_lossy(appli).into()));
     let rapport = serde_json::json!({
@@ -79,7 +85,8 @@ pub fn creer_appli(
     ecrire(dossier, "appli", "json", &texte, lecteur)
 }
 
-/// Écrit `<prefixe>-<date>.<extension>`, lisible par `lecteur`, et garde les plus récents
+/// Écrit `<prefixe>-<date>.<extension>`, lisible par `lecteur`, et garde les plus récents ;
+/// copie aussi chez `lecteur`
 #[cfg(windows)]
 fn ecrire(
     dossier: &Path,
@@ -87,7 +94,7 @@ fn ecrire(
     extension: &str,
     octets: &[u8],
     lecteur: Option<&str>,
-) -> Result<PathBuf, String> {
+) -> Result<Rapport, String> {
     crate::dossiers::proteger(dossier, crate::dossiers::SYSTEME)?;
     // SAFETY: fonction sans paramètre d'entrée.
     let t = unsafe { windows::Win32::System::SystemInformation::GetLocalTime() };
@@ -102,7 +109,121 @@ fn ecrire(
     }
     crate::dossiers::appliquer(&chemin, &droits)?;
     nettoyer_anciens(dossier, prefixe, extension);
-    Ok(chemin)
+    let copie = match lecteur {
+        Some(_) => {
+            let nom = chemin
+                .file_name()
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_default();
+            copier_pour_console(&nom, prefixe, extension, octets).map(Some)
+        }
+        None => Ok(None),
+    };
+    Ok(Rapport { chemin, copie })
+}
+
+/// Rapport enregistré. `copie` : celle de l'utilisateur de la console (`None` : personne), dont
+/// l'échec ne perd pas le rapport et reste à journaliser.
+pub struct Rapport {
+    pub chemin: PathBuf,
+    pub copie: Result<Option<PathBuf>, String>,
+}
+
+/// Écrit `nom` dans `%LOCALAPPDATA%\Accio PC\Diagnostics` de l'utilisateur de la console, sous
+/// son identité, dans un fil dédié : l'emprunt d'identité meurt avec lui quoi qu'il arrive.
+#[cfg(windows)]
+fn copier_pour_console(
+    nom: &str,
+    prefixe: &str,
+    extension: &str,
+    octets: &[u8],
+) -> Result<PathBuf, String> {
+    let (nom, prefixe, extension, octets) = (
+        nom.to_owned(),
+        prefixe.to_owned(),
+        extension.to_owned(),
+        octets.to_vec(),
+    );
+    std::thread::Builder::new()
+        .name("copie-diagnostic".into())
+        .spawn(move || {
+            let jeton = JetonConsole::ouvrir()?;
+            jeton.emprunter()?;
+            let resultat = (|| {
+                let dossier = jeton
+                    .donnees_locales()?
+                    .join("Accio PC")
+                    .join("Diagnostics");
+                std::fs::create_dir_all(&dossier)
+                    .map_err(|e| format!("{} : {e}", dossier.display()))?;
+                let chemin = dossier.join(&nom);
+                std::fs::write(&chemin, &octets)
+                    .map_err(|e| format!("{} : {e}", chemin.display()))?;
+                nettoyer_anciens(&dossier, &prefixe, &extension);
+                Ok(chemin)
+            })();
+            // SAFETY: fin de l'emprunt d'identité de ce fil, qui se termine juste après.
+            let _ = unsafe { windows::Win32::Security::RevertToSelf() };
+            resultat
+        })
+        .map_err(|e| format!("fil de copie : {e}"))?
+        .join()
+        .map_err(|_| "fil de copie interrompu".to_owned())?
+}
+
+/// Jeton de l'utilisateur ouvert à la console (droit du service, compte système)
+#[cfg(windows)]
+struct JetonConsole(windows::Win32::Foundation::HANDLE);
+
+#[cfg(windows)]
+impl JetonConsole {
+    fn ouvrir() -> Result<Self, String> {
+        use windows::Win32::System::RemoteDesktop::{
+            WTSGetActiveConsoleSessionId, WTSQueryUserToken,
+        };
+        // SAFETY: fonction sans paramètre.
+        let session = unsafe { WTSGetActiveConsoleSessionId() };
+        if session == u32::MAX {
+            return Err("aucune session à la console".into());
+        }
+        let mut jeton = windows::Win32::Foundation::HANDLE::default();
+        // SAFETY: sortie dans une variable locale, fermée par Drop.
+        unsafe { WTSQueryUserToken(session, &mut jeton) }
+            .map_err(|e| format!("utilisateur de la console : {e}"))?;
+        Ok(Self(jeton))
+    }
+
+    /// Ce fil agit désormais sous l'identité de l'utilisateur
+    fn emprunter(&self) -> Result<(), String> {
+        // SAFETY: jeton ouvert par `ouvrir`, valide jusqu'à Drop.
+        unsafe { windows::Win32::Security::ImpersonateLoggedOnUser(self.0) }
+            .map_err(|e| format!("identité de l'utilisateur : {e}"))
+    }
+
+    /// `%LOCALAPPDATA%` de l'utilisateur du jeton
+    fn donnees_locales(&self) -> Result<PathBuf, String> {
+        use std::os::windows::ffi::OsStringExt as _;
+        use windows::Win32::UI::Shell::{
+            FOLDERID_LocalAppData, KF_FLAG_DEFAULT, SHGetKnownFolderPath,
+        };
+        // SAFETY: identifiant documenté, jeton valide ; chaîne libérée après copie.
+        let nom =
+            unsafe { SHGetKnownFolderPath(&FOLDERID_LocalAppData, KF_FLAG_DEFAULT, Some(self.0)) }
+                .map_err(|e| format!("dossier de l'utilisateur : {e}"))?;
+        // SAFETY: chaîne terminée par un zéro rendue par SHGetKnownFolderPath.
+        let chemin = PathBuf::from(std::ffi::OsString::from_wide(unsafe { nom.as_wide() }));
+        // SAFETY: allocation rendue par SHGetKnownFolderPath, libérée une seule fois.
+        unsafe { windows::Win32::System::Com::CoTaskMemFree(Some(nom.0.cast())) };
+        Ok(chemin)
+    }
+}
+
+#[cfg(windows)]
+impl Drop for JetonConsole {
+    fn drop(&mut self) {
+        // SAFETY: jeton ouvert par `ouvrir`, fermé une seule fois.
+        let _ = unsafe { windows::Win32::Foundation::CloseHandle(self.0) };
+    }
 }
 
 /// Garde les rapports les plus récents

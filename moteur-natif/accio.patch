@@ -430,6 +430,106 @@ index 59b9958d3..f0182574e 100644
  
  #[cfg(test)]
  mod env_tests {
+diff --git a/crates/host/pf-capture/src/windows/wgc.rs b/crates/host/pf-capture/src/windows/wgc.rs
+index 2d43d98a8..f31256b05 100644
+--- a/crates/host/pf-capture/src/windows/wgc.rs
++++ b/crates/host/pf-capture/src/windows/wgc.rs
+@@ -191,6 +191,40 @@ struct WorkerTransport {
+     source: WgcSource,
+     /// The source's size as the worker last reported it.
+     size: (u32, u32),
++    /// Accio: the secure desktop (UAC, lock) came up during this capture, and when the input
++    /// desktop was last classified.
++    secure: SecureWatch,
++}
++
++/// Accio: how often the transport re-reads the input desktop. The display-event hook refreshes
++/// it too, but a mirror runs no cursor poller to fall back on.
++const SECURE_POLL: Duration = Duration::from_millis(250);
++
++/// Accio: Windows Graphics Capture does not show the secure desktop, and the capture it leaves
++/// behind can stay black once the normal desktop is back. The return to `Default` ends this
++/// capture, so the session reopens it on the same monitor without new display preparation.
++#[derive(Default)]
++struct SecureWatch {
++    seen: bool,
++    read_at: Option<Instant>,
++}
++
++impl SecureWatch {
++    /// `true` once the secure desktop seen in this capture has given way to `Default`.
++    fn ended(&mut self, now: Instant, secure: impl FnOnce() -> bool) -> bool {
++        if self
++            .read_at
++            .is_some_and(|at| now.saturating_duration_since(at) < SECURE_POLL)
++        {
++            return false;
++        }
++        self.read_at = Some(now);
++        if secure() {
++            self.seen = true;
++            return false;
++        }
++        std::mem::take(&mut self.seen)
++    }
+ }
+ 
+ impl Transport for WorkerTransport {
+@@ -241,10 +275,23 @@ impl Transport for WorkerTransport {
+ 
+     /// The worker's exit, then its events. A gone source or a reply that is not a size ends
+     /// the source.
+-    fn poll(&mut self, _now: Instant, _last_fresh: Instant) -> Result<Vec<TransportEvent>> {
++    fn poll(&mut self, now: Instant, _last_fresh: Instant) -> Result<Vec<TransportEvent>> {
+         if let Some(code) = self.link.exit_code() {
+             bail!("capture worker exited (code {code})");
+         }
++        if self.secure.ended(now, || {
++            pf_win_display::refresh_secure_desktop();
++            pf_win_display::secure_desktop()
++        }) {
++            tracing::info!(
++                gdi = %self.source.gdi_name,
++                "capture worker: the secure desktop ended — reopening the capture"
++            );
++            bail!(
++                "capture of {} reopened after the secure desktop",
++                self.source.gdi_name
++            );
++        }
+         let mut news = Vec::new();
+         while let Some((frame, body)) = self.link.event() {
+             match frame.kind {
+@@ -347,6 +394,7 @@ pub fn open_wgc(
+             link,
+             source,
+             size: (width, height),
++            secure: SecureWatch::default(),
+         },
+         Geometry {
+             width,
+@@ -362,3 +410,21 @@ pub fn open_wgc(
+         keepalive,
+     )))
+ }
++
++#[cfg(test)]
++mod accio_tests {
++    use super::*;
++
++    #[test]
++    fn the_return_from_the_secure_desktop_ends_the_capture_once() {
++        let t0 = Instant::now();
++        let mut w = SecureWatch::default();
++        assert!(!w.ended(t0, || false));
++        // Inside the read interval the desktop is not re-read.
++        assert!(!w.ended(t0 + Duration::from_millis(10), || panic!("read too soon")));
++        assert!(!w.ended(t0 + SECURE_POLL, || true));
++        assert!(!w.ended(t0 + SECURE_POLL * 2, || true));
++        assert!(w.ended(t0 + SECURE_POLL * 3, || false));
++        assert!(!w.ended(t0 + SECURE_POLL * 4, || false));
++    }
++}
 diff --git a/crates/host/pf-encode-core/src/lib.rs b/crates/host/pf-encode-core/src/lib.rs
 index e23608ee3..a42c3a74f 100644
 --- a/crates/host/pf-encode-core/src/lib.rs

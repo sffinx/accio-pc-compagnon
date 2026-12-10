@@ -726,14 +726,15 @@ impl Coeur {
         }
         let contenu = self.contenu_diagnostic();
         let lecteur = canal::sid_console();
-        if let Err(e) = crate::diagnostic::creer_appli(
+        match crate::diagnostic::creer_appli(
             &self.config.racine.join("Diagnostics"),
             appareil,
             rapport,
             &contenu,
             lecteur.as_deref(),
         ) {
-            self.journal(&format!("Rapport de l'appli non enregistré : {e}"));
+            Ok(r) => self.journal_copie(&r),
+            Err(e) => self.journal(&format!("Rapport de l'appli non enregistré : {e}")),
         }
     }
 
@@ -1006,6 +1007,15 @@ impl Coeur {
         }
     }
 
+    /// Échec de la copie d'un rapport pour l'utilisateur de la console (le rapport est gardé)
+    fn journal_copie(&self, rapport: &crate::diagnostic::Rapport) {
+        if let Err(e) = &rapport.copie {
+            self.journal(&format!(
+                "Copie du rapport pour l'utilisateur impossible : {e}"
+            ));
+        }
+    }
+
     fn creer_diagnostic(&self) -> Result<Value, String> {
         if self.autonome() {
             return Err("Cette commande nécessite le service.".into());
@@ -1017,9 +1027,10 @@ impl Coeur {
             &contenu,
             lecteur.as_deref(),
         )
-        .map(|chemin| {
+        .map(|r| {
             self.journal("Rapport de diagnostic créé");
-            json!({"chemin": chemin.to_string_lossy()})
+            self.journal_copie(&r);
+            json!({"chemin": r.chemin.to_string_lossy()})
         })
         .map_err(|e| {
             self.journal(&format!("Rapport de diagnostic impossible : {e}"));
