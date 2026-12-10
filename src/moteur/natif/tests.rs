@@ -704,8 +704,10 @@ fn verifier_canal_identite(historique: bool) {
     let dossier =
         std::env::temp_dir().join(format!("accio-canal-natif-{}-{port}", std::process::id()));
     std::fs::create_dir(&dossier).unwrap();
+    let (pq_cert, pq_cle) = identite_mldsa();
     let clair = json!({"version":1,"identity":{"cert_pem":pc.cert.pem(),
-        "key_pem":pc.signing_key.serialize_pem()}})
+        "key_pem":pc.signing_key.serialize_pem(),
+        "mldsa_cert_pem":pq_cert, "mldsa_key_pem":pq_cle}})
     .to_string();
     let chiffre =
         crate::config_moteur::chiffrer_machine(clair.as_bytes(), crate::identite::ENTROPIE_NATIVE)
@@ -806,8 +808,10 @@ fn verifier_canal_identite(historique: bool) {
     serveur.arreter();
     fil.join().unwrap();
     // Un remplacement de fichier ne change jamais silencieusement le certificat épinglé.
+    let (pq_cert, pq_cle) = identite_mldsa();
     let autre = json!({"version":1,"identity":{"cert_pem":tel.cert.pem(),
-        "key_pem":tel.signing_key.serialize_pem()}})
+        "key_pem":tel.signing_key.serialize_pem(),
+        "mldsa_cert_pem":pq_cert, "mldsa_key_pem":pq_cle}})
     .to_string();
     let chiffre =
         crate::config_moteur::chiffrer_machine(autre.as_bytes(), crate::identite::ENTROPIE_NATIVE)
@@ -820,6 +824,17 @@ fn verifier_canal_identite(historique: bool) {
     }
     assert!(hote.identite().is_err());
     std::fs::remove_dir_all(dossier).unwrap();
+}
+
+/// Identité ML-DSA-87 du conteneur natif (preuve hybride du canal), comme l'hôte embarqué.
+#[cfg(windows)]
+fn identite_mldsa() -> (String, String) {
+    let cle = rcgen::KeyPair::generate_for(&rcgen::PKCS_ML_DSA_87).unwrap();
+    let certificat = rcgen::CertificateParams::new(vec!["accio-pc".into()])
+        .unwrap()
+        .self_signed(&cle)
+        .unwrap();
+    (certificat.pem(), cle.serialize_pem())
 }
 
 #[cfg(windows)]
