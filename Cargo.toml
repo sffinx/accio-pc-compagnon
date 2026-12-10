@@ -71,6 +71,13 @@ features = [
     "Win32_UI_WindowsAndMessaging",
 ]
 
+# Argon2id (association v3) : 64 Mio par dérivation, trop lent sans optimisation pour les essais.
+[profile.dev.package.argon2]
+opt-level = 3
+
+[profile.dev.package.blake2]
+opt-level = 3
+
 [profile.release]
 lto = true
 codegen-units = 1

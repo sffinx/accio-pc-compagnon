@@ -66,7 +66,7 @@ pub enum Role {
 }
 
 impl Role {
-    fn octet(self) -> u8 {
+    pub(crate) fn octet(self) -> u8 {
         match self {
             Role::Pc => b'P',
             Role::Appareil => b'A',

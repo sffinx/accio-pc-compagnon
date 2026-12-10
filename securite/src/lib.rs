@@ -6,15 +6,18 @@
 //! - [`publication`] : signature hybride des mises à jour, Ed25519 et ML-DSA-87 exigées toutes
 //!   les deux.
 //! - [`tls`] : TLS 1.3 et échange de clés hybride imposés sur les canaux d'Accio PC, sans repli.
+//! - [`association`] : association v3, secret du QR code jamais en clair (Argon2id puis
+//!   HMAC-SHA-256 sur l'exportateur TLS).
 //! - [`preuve`] : preuve ML-DSA-87 liée à une connexion TLS, qui rend hybride l'authentification
 //!   d'un canal déjà épinglé par une clé classique.
 //!
 //! Règles : algorithmes normalisés seulement (FIPS 203 ML-KEM, FIPS 204 ML-DSA, RFC 8032 Ed25519,
-//! RFC 10024 pour les échanges hybrides de TLS 1.3), bibliothèque aws-lc-rs. Aucune
+//! RFC 10024 pour les échanges hybrides de TLS 1.3, RFC 9106 Argon2id), bibliothèque aws-lc-rs. Aucune
 //! cryptographie expérimentale. Pas de `unwrap()` hors des tests.
 
 #![forbid(unsafe_code)]
 
+pub mod association;
 pub mod preuve;
 pub mod publication;
 pub mod tls;
