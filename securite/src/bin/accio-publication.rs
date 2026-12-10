@@ -11,7 +11,10 @@
 //!     sortie standard.
 //! accio-publication signer <dossier-du-paquet>
 //!     Lit deux lignes sur l'entrée standard : la clé Ed25519 puis la clé ML-DSA-87 (PKCS#8 en
-//!     hexadécimal). Signe `manifeste.json` et écrit `manifeste.sig` (4 691 octets).
+//!     hexadécimal). Refuse des clés autres que celles du compagnon (`publication::ACCIO`).
+//!     Signe `manifeste.json` et écrit `manifeste.sig` (4 691 octets), vérifié avant écriture.
+//! accio-publication verifier <dossier-du-paquet>
+//!     Vérifie `manifeste.sig` sur `manifeste.json` avec les clés du compagnon, comme lui.
 //! accio-publication empreinte <cle-publique.cle>
 //!     Affiche l'empreinte SHA-256 d'une clé publique, à comparer hors ligne.
 //! ```
@@ -20,15 +23,16 @@ use std::io::{BufRead, Write};
 use std::path::Path;
 use std::process::ExitCode;
 
-use accio_pc_securite::publication::{self, ClesPublication, MLDSA87_CLE, Signataire};
+use accio_pc_securite::publication::{self, MLDSA87_CLE, Signataire};
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let resultat = match args.iter().map(String::as_str).collect::<Vec<_>>().as_slice() {
         ["generer-mldsa87", fichier] => generer(Path::new(fichier)),
         ["signer", dossier] => signer(Path::new(dossier)),
+        ["verifier", dossier] => verifier(Path::new(dossier)),
         ["empreinte", fichier] => empreinte(Path::new(fichier)),
-        _ => Err("Commande attendue : generer-mldsa87 <cle-publique.cle>, signer <dossier> ou empreinte <cle-publique.cle>.".into()),
+        _ => Err("Commande attendue : generer-mldsa87 <cle-publique.cle>, signer <dossier>, verifier <dossier> ou empreinte <cle-publique.cle>.".into()),
     };
     match resultat {
         Ok(()) => ExitCode::SUCCESS,
@@ -92,21 +96,20 @@ fn signer(dossier: &Path) -> Result<(), String> {
     let ed = lire("Ed25519")?;
     let ml = lire("ML-DSA-87")?;
     let signataire = Signataire::depuis_pkcs8(&ed, &ml)?;
+    let ed_pub = signataire.ed25519_publique();
+    let ml_pub: [u8; MLDSA87_CLE] = signataire.mldsa87_publique()?;
+    // Une signature que le compagnon refuserait n'est jamais écrite.
+    if ed_pub != publication::ACCIO_ED25519 {
+        return Err("clé Ed25519 différente de celle du compagnon : rien n'est signé.".into());
+    }
+    if ml_pub != publication::ACCIO_MLDSA87 {
+        return Err("clé ML-DSA-87 différente de celle du compagnon : rien n'est signé.".into());
+    }
     let json = std::fs::read(dossier.join("manifeste.json"))
         .map_err(|e| format!("manifeste.json : {e}"))?;
     let signature = signataire.signer(&json)?;
-    // Contrôle avant d'écrire : les deux signatures doivent passer avec les clés publiques.
-    let ed_pub = signataire.ed25519_publique();
-    let ml_pub: [u8; MLDSA87_CLE] = signataire.mldsa87_publique()?;
-    publication::verifier(
-        ClesPublication {
-            ed25519: &ed_pub,
-            mldsa87: &ml_pub,
-        },
-        &json,
-        &signature,
-    )
-    .map_err(|e| e.to_string())?;
+    // Contrôle avant d'écrire : les deux signatures doivent passer avec les clés du compagnon.
+    publication::verifier(publication::ACCIO, &json, &signature).map_err(|e| e.to_string())?;
     std::fs::write(dossier.join("manifeste.sig"), &signature)
         .map_err(|e| format!("manifeste.sig : {e}"))?;
     eprintln!(
@@ -115,6 +118,16 @@ fn signer(dossier: &Path) -> Result<(), String> {
         hex(&ed_pub),
         empreinte_de(&ml_pub)
     );
+    Ok(())
+}
+
+fn verifier(dossier: &Path) -> Result<(), String> {
+    let json = std::fs::read(dossier.join("manifeste.json"))
+        .map_err(|e| format!("manifeste.json : {e}"))?;
+    let signature =
+        std::fs::read(dossier.join("manifeste.sig")).map_err(|e| format!("manifeste.sig : {e}"))?;
+    publication::verifier(publication::ACCIO, &json, &signature).map_err(|e| e.to_string())?;
+    eprintln!("manifeste.sig valide : Ed25519 et ML-DSA-87, clés du compagnon.");
     Ok(())
 }
 

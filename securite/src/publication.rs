@@ -43,6 +43,24 @@ pub struct ClesPublication<'a> {
     pub mldsa87: &'a [u8; MLDSA87_CLE],
 }
 
+/// Clé Ed25519 de publication d'Accio PC. Sa partie privée reste hors du dépôt et des journaux.
+pub const ACCIO_ED25519: [u8; ED25519_CLE] = [
+    0xb8, 0xc3, 0x62, 0x7c, 0xfd, 0x50, 0x67, 0xdf, 0x22, 0x43, 0xac, 0x74, 0x7a, 0xa9, 0x61, 0xab,
+    0x61, 0xaf, 0x60, 0x95, 0x64, 0xed, 0xef, 0x27, 0x10, 0x27, 0xeb, 0x38, 0x7f, 0x4c, 0x40, 0xc8,
+];
+
+/// Clé ML-DSA-87 de publication d'Accio PC (FIPS 204), brute, générée sur le PC de publication.
+/// Sa partie privée reste hors du dépôt. Un fichier qui ne contient que des zéros ne valide rien.
+pub const ACCIO_MLDSA87: [u8; MLDSA87_CLE] =
+    *include_bytes!("../../ressources/publication-mldsa87.cle");
+
+/// Les deux clés de publication d'Accio PC : compilées dans le compagnon, et dans l'outil de
+/// publication, qui refuse de signer avec d'autres clés.
+pub const ACCIO: ClesPublication<'static> = ClesPublication {
+    ed25519: &ACCIO_ED25519,
+    mldsa87: &ACCIO_MLDSA87,
+};
+
 /// Raison d'un refus. Aucune ne laisse passer le manifeste.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Refus {

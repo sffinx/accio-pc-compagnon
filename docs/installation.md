@@ -133,7 +133,9 @@ des exécutables exige un dossier de version vide.
 Signer ensuite `manifeste.json` avec l'outil de publication, jamais livré :
 `cargo run -p accio-pc-securite --features outil-publication --bin accio-publication -- signer <dossier>`.
 Il lit sur l'entrée standard deux lignes hexadécimales, la clé Ed25519 puis la clé ML-DSA-87
-(PKCS#8), et écrit `manifeste.sig` après avoir revérifié les deux signatures. Les clés privées
+(PKCS#8). Il refuse des clés autres que celles compilées dans le compagnon
+(`accio_pc_securite::publication::ACCIO`), puis écrit `manifeste.sig` après avoir revérifié les
+deux signatures avec ces clés. `verifier <dossier>` refait ce contrôle sur un paquet signé. Les clés privées
 ne touchent pas le disque en clair : l'appelant les déchiffre (DPAPI du compte) et les transmet
 par l'entrée standard. `generer-mldsa87 <fichier>` crée la clé ML-DSA-87 une seule fois, écrit
 la clé publique et rend la clé privée sur la sortie standard ; `empreinte <fichier>` affiche la

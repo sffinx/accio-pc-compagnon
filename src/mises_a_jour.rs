@@ -15,22 +15,15 @@ pub const MANIFESTE_MAX: usize = 1024 * 1024;
 pub const FICHIER_MAX: u64 = 512 * 1024 * 1024;
 const PAQUET_MAX: u64 = 1024 * 1024 * 1024;
 
-/// Clé Ed25519 de publication. Sa partie privée reste hors du dépôt et des journaux.
-pub const CLE_PUBLIQUE: [u8; 32] = [
-    0xb8, 0xc3, 0x62, 0x7c, 0xfd, 0x50, 0x67, 0xdf, 0x22, 0x43, 0xac, 0x74, 0x7a, 0xa9, 0x61, 0xab,
-    0x61, 0xaf, 0x60, 0x95, 0x64, 0xed, 0xef, 0x27, 0x10, 0x27, 0xeb, 0x38, 0x7f, 0x4c, 0x40, 0xc8,
-];
+/// Clé Ed25519 de publication ([`publication::ACCIO_ED25519`]).
+pub const CLE_PUBLIQUE: [u8; 32] = publication::ACCIO_ED25519;
 
-/// Clé ML-DSA-87 de publication (FIPS 204), brute. Sa partie privée reste hors du dépôt. Tant
-/// que le fichier ne contient que des zéros, aucun paquet n'est accepté.
-pub const CLE_PUBLIQUE_MLDSA87: [u8; MLDSA87_CLE] =
-    *include_bytes!("../ressources/publication-mldsa87.cle");
+/// Clé ML-DSA-87 de publication ([`publication::ACCIO_MLDSA87`]). Tant que le fichier ne contient
+/// que des zéros, aucun paquet n'est accepté.
+pub const CLE_PUBLIQUE_MLDSA87: [u8; MLDSA87_CLE] = publication::ACCIO_MLDSA87;
 
 /// Les deux clés de publication
-pub const CLES: ClesPublication<'static> = ClesPublication {
-    ed25519: &CLE_PUBLIQUE,
-    mldsa87: &CLE_PUBLIQUE_MLDSA87,
-};
+pub const CLES: ClesPublication<'static> = publication::ACCIO;
 
 /// Taille du fichier `manifeste.sig` : signature hybride
 pub const SIGNATURE: usize = publication::SIGNATURE;
