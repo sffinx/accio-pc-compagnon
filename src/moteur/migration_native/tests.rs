@@ -253,11 +253,15 @@ fn registre_accepte_par_moteur_reel_et_revocation_persistante() {
     }
 }
 
-/// Première association réelle, sans capture ni modification des pilotes de la machine.
+/// Première association réelle (v3), sans capture ni modification des pilotes de la machine :
+/// le client QUIC demande l'appairage sous le nom tiré du secret, et l'appareil prouve
+/// l'association sur le canal pendant ce temps, comme l'appli.
 #[test]
 #[ignore = "moteur et client QUIC explicites, droits administrateur, dossier temporaire"]
 fn association_native_par_code_manuel_et_annulation() {
     use crate::canal::Gestionnaire;
+    use crate::collage::{Evenements, Hote, HoteService, Serveur, client};
+    use rustls::pki_types::{PrivateKeyDer, PrivatePkcs8KeyDer};
     use std::io::BufReader;
     use std::net::{TcpListener, TcpStream};
     use std::os::windows::process::CommandExt;
@@ -297,6 +301,35 @@ fn association_native_par_code_manuel_et_annulation() {
         coeur.moteur_natif_lance(natif.clone()).unwrap();
         let canal = crate::coeur::Canal(coeur.clone());
         let sortie = crate::canal::tests_sortie();
+        // Canal du PC, ouvert avant l'association : c'est lui qui reçoit la preuve.
+        let hote = Arc::new(
+            HoteService::nouveau_natif(
+                coeur.clone(),
+                crate::presse_papiers::Agent::local(),
+                cible.clone(),
+                natif.clone(),
+                port,
+            )
+            .unwrap(),
+        );
+        let certificat_pc = hote.identite().unwrap().certificat.clone();
+        let serveur = Serveur::demarrer(
+            hote,
+            Arc::new(Evenements::default()),
+            "127.0.0.1:0".parse().unwrap(),
+        )
+        .unwrap();
+        // Identité ML-DSA-87 de l'appareil, pour le préambule hybride exigé à l'association.
+        let cle_pq = rcgen::KeyPair::generate_for(&rcgen::PKCS_ML_DSA_87).unwrap();
+        let cert_pq = rcgen::CertificateParams::new(vec!["telephone".into()])
+            .unwrap()
+            .self_signed(&cle_pq)
+            .unwrap();
+        let signataire = accio_pc_securite::preuve::Signataire::depuis_pem(
+            &cert_pq.pem(),
+            &cle_pq.serialize_pem(),
+        )
+        .unwrap();
         for scenario in 0..3 {
             let reponse = canal.traiter(&json!({"id":1,"demande":"association.demarrer"}), &sortie);
             assert_eq!(reponse["ok"], true);
@@ -305,7 +338,7 @@ fn association_native_par_code_manuel_et_annulation() {
             let boite = coeur.code_manuel().unwrap();
             let ecoute = TcpListener::bind("127.0.0.1:0").unwrap();
             let adresse = ecoute.local_addr().unwrap();
-            let serveur = std::thread::spawn(move || {
+            let serveur_code = std::thread::spawn(move || {
                 let (mut flux, _) = ecoute.accept().unwrap();
                 flux.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
                 let mut lecture = BufReader::new(flux.try_clone().unwrap());
@@ -326,23 +359,26 @@ fn association_native_par_code_manuel_et_annulation() {
             )
             .unwrap()
             .unwrap();
-            serveur.join().unwrap();
+            serveur_code.join().unwrap();
             let contenu: Value = serde_json::from_slice(&contenu).unwrap();
             assert_eq!(contenu["moteur"], "natif");
-            assert_eq!(
-                contenu["empreinte"],
-                empreinte(
-                    &crate::identite::dechiffrer_natif(
-                        &std::fs::read(cible.join(crate::identite::FICHIER_NATIF)).unwrap()
-                    )
-                    .unwrap()
-                    .certificat
-                )
-            );
-            let jeton = if scenario == 0 {
-                "AAAAAAAAAAAAAAAA"
+            let certificat_natif = crate::identite::dechiffrer_natif(
+                &std::fs::read(cible.join(crate::identite::FICHIER_NATIF)).unwrap(),
+            )
+            .unwrap()
+            .certificat;
+            assert_eq!(contenu["empreinte"], empreinte(&certificat_natif));
+            // L'appareil tire la clé d'association du secret reçu, comme du QR code.
+            let empreinte_pc = accio_pc_securite::preuve::empreinte(&certificat_natif);
+            let en_cours = crate::association::EnCours::nouvelle(
+                contenu["secret"].as_str().unwrap(),
+                &empreinte_pc,
+            )
+            .unwrap();
+            let nom = if scenario == 0 {
+                "AAAAAAAAAAAAAAAA".to_owned()
             } else {
-                contenu["jeton"].as_str().unwrap()
+                en_cours.nom_demande().to_owned()
             };
             if scenario == 1 {
                 assert_eq!(
@@ -370,7 +406,7 @@ fn association_native_par_code_manuel_et_annulation() {
             let mut entree = enfant.0.stdin.take().unwrap();
             writeln!(
                 entree,
-                "{} {port} {jeton} {} {} {}",
+                "{} {port} {nom} {} {} {}",
                 contenu["empreinte"].as_str().unwrap(),
                 cert.len(),
                 cle.len(),
@@ -380,6 +416,31 @@ fn association_native_par_code_manuel_et_annulation() {
             entree.write_all(cert.as_bytes()).unwrap();
             entree.write_all(cle.as_bytes()).unwrap();
             drop(entree);
+            let connecter = || {
+                client::connecter(
+                    serveur.adresse(),
+                    certificat_pc.clone(),
+                    identite.cert.der().clone(),
+                    PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(
+                        identite.signing_key.serialize_der(),
+                    )),
+                )
+            };
+            // Pendant la demande QUIC, la preuve d'association sur le canal.
+            let prouvee = (scenario == 2).then(|| {
+                let fin = Instant::now() + Duration::from_secs(20);
+                loop {
+                    let issue = connecter()
+                        .and_then(|mut f| client::associer(&mut f, &signataire, en_cours.cle()));
+                    if issue.is_ok() || Instant::now() >= fin {
+                        break issue;
+                    }
+                    std::thread::sleep(Duration::from_millis(250));
+                }
+            });
+            if let Some(issue) = prouvee {
+                issue.unwrap();
+            }
             let fin = Instant::now() + Duration::from_secs(25);
             loop {
                 if let Some(statut) = enfant.0.try_wait().unwrap() {
@@ -396,6 +457,10 @@ fn association_native_par_code_manuel_et_annulation() {
             assert!(natif.sessions().unwrap().is_empty());
             if scenario < 2 {
                 assert!(natif.appareils().unwrap().is_empty());
+                // Sans association en cours, l'appareil inconnu n'entre pas au canal.
+                if let Ok(mut f) = connecter() {
+                    assert!(client::associer(&mut f, &signataire, en_cours.cle()).is_err());
+                }
             } else {
                 assert_eq!(
                     natif.appareil(identite.cert.der()).unwrap().as_deref(),
@@ -403,36 +468,8 @@ fn association_native_par_code_manuel_et_annulation() {
                 );
                 let etat = canal.traiter(&json!({"id":3,"demande":"etat"}), &sortie);
                 assert_eq!(etat["donnees"]["association"]["etat"], "appaire");
-                use crate::collage::{Evenements, Hote, HoteService, Serveur, client};
-                use rustls::pki_types::{PrivateKeyDer, PrivatePkcs8KeyDer};
-                let hote = Arc::new(
-                    HoteService::nouveau_natif(
-                        coeur.clone(),
-                        crate::presse_papiers::Agent::local(),
-                        cible.clone(),
-                        natif.clone(),
-                        port,
-                    )
-                    .unwrap(),
-                );
-                let certificat_pc = hote.identite().unwrap().certificat.clone();
-                let serveur = Serveur::demarrer(
-                    hote,
-                    Arc::new(Evenements::default()),
-                    "127.0.0.1:0".parse().unwrap(),
-                )
-                .unwrap();
-                let connecter = || {
-                    client::connecter(
-                        serveur.adresse(),
-                        certificat_pc.clone(),
-                        identite.cert.der().clone(),
-                        PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(
-                            identite.signing_key.serialize_der(),
-                        )),
-                    )
-                };
                 let mut flux = connecter().unwrap();
+                client::prouver(&mut flux, &signataire).unwrap();
                 client::envoyer(
                     &mut flux,
                     b"ACCIO1\n{\"type\":\"bonjour\",\"protocole\":1}\n",
@@ -454,9 +491,9 @@ fn association_native_par_code_manuel_et_annulation() {
                     let _ = client::envoyer(&mut flux, b"ACCIO1\n");
                     assert!(client::ligne(&mut flux).is_err());
                 }
-                serveur.arreter();
             }
         }
+        serveur.arreter();
         coeur.moteur_arrete(false);
         processus.arreter();
         let (mut relance, natif, _) = demarrer_moteur(&exe, &ecran, &cible);

@@ -12,6 +12,9 @@
 //!   veille, verrouillage et arrêt du PC (`pc.evenement`).
 //! - **Code manuel** (`ACCIOCODE1`, en clair : l'appli n'a encore aucun certificat du PC) :
 //!   `code_manuel`.
+//! - **Association v3** (`ACCIOASSOC3`) : pendant une association seulement, un appareil encore
+//!   inconnu du moteur prouve sur cette connexion qu'il a vu le QR code ; le PC approuve alors sa
+//!   demande d'appairage et prouve à son tour ([`crate::association`]).
 //!
 //! Le journal ne reçoit jamais de texte collé ni d'adresse : seulement le nom de l'appareil
 //! dans le moteur et des tailles. Format exact : `docs/collage.md`.
@@ -35,17 +38,19 @@ use rustls::{
 };
 use serde_json::{Map, Value, json};
 
+use crate::association::EnCours;
 use crate::code_manuel::{self, CodeManuel, Issue};
 use crate::ecran_session::{EtatEcran, Mode, Possibilite};
 use crate::identite::Identite;
+use accio_pc_securite::association;
 use accio_pc_securite::preuve::{self, IdentitePq, Preuve, Retenue, Role};
 
 /// Écart du port du canal depuis la base (`ports`)
 pub const ECART: i32 = -3;
 /// Version des messages `ACCIO1`
 pub const PROTOCOLE: u64 = accio_pc_protocole::PROTOCOLE;
-/// Entête d'une demande (ligne)
-const ENTETE_MAX: usize = 32;
+/// Entête d'une demande (ligne), preuve d'association comprise (`ACCIOASSOC3` et 64 chiffres)
+const ENTETE_MAX: usize = 96;
 /// Texte collé ou copié, rapport de l'appli
 const TEXTE_MAX: usize = 4 * 1024 * 1024;
 /// Un message `ACCIO1`
@@ -64,6 +69,8 @@ const REVERIFICATION: Duration = Duration::from_secs(5);
 const CONNEXIONS_MAX: usize = 16;
 /// Une connexion refusée au plus par minute dans le journal
 const REFUS_JOURNAL: Duration = Duration::from_secs(60);
+/// Association v3 : la demande d'appairage au moteur peut arriver un peu après la preuve
+const ATTENTE_DEMANDE: Duration = Duration::from_secs(if cfg!(test) { 1 } else { 8 });
 
 /// Presse-papiers de la session ouverte (`presse_papiers::Agent` dans le service)
 pub trait PressePapiers: Send + Sync {
@@ -106,6 +113,21 @@ pub trait Hote: Send + Sync + 'static {
     fn garder_choix(&self, appareil: &str, mode: Mode) -> Result<(), String>;
     /// Relève l'écran (à la connexion de l'appli)
     fn actualiser_ecran(&self);
+    /// Association v3 qu'attend l'interface (QR code ou code manuel)
+    fn association(&self) -> Option<Arc<EnCours>> {
+        None
+    }
+    /// L'appareil de ce certificat a prouvé l'association sur le canal : sa demande
+    /// d'appairage est approuvée, sous ce nom. `Ok(None)` : demande pas encore arrivée au moteur.
+    fn approuver_association(
+        &self,
+        _en_cours: &Arc<EnCours>,
+        _certificat: &[u8],
+    ) -> Result<Option<String>, String> {
+        Err("association indisponible".into())
+    }
+    /// Preuve d'association fausse
+    fn preuve_association_fausse(&self, _en_cours: &Arc<EnCours>) {}
     /// Code manuel de l'association en cours
     fn code_manuel(&self) -> Option<Arc<CodeManuel>>;
     /// Code annulé après trop d'échanges sans succès
@@ -488,6 +510,9 @@ impl ClientCertVerifier for AppareilAppaire {
     ) -> Result<ClientCertVerified, rustls::Error> {
         match self.hote.appareil(certificat.as_ref()) {
             Ok(Some(_)) => Ok(ClientCertVerified::assertion()),
+            // Pendant une association, un appareil encore inconnu entre, pour la seule preuve
+            // d'association (`servir_association`) ; la signature TLS de sa clé reste vérifiée.
+            Ok(None) if self.hote.association().is_some() => Ok(ClientCertVerified::assertion()),
             Ok(None) => Err(rustls::Error::InvalidCertificate(
                 rustls::CertificateError::ApplicationVerificationFailure,
             )),
@@ -681,13 +706,20 @@ fn servir_tls(p: &Arc<Partage>, sock: TcpStream, debut: Instant) {
         .map(|c| c.as_ref().to_vec());
     let (appareil, pq) = match certificat.as_deref().map(|c| p.hote.appareil_pq(c)) {
         Some(Ok(Some(trouve))) => trouve,
+        Some(Ok(None)) => {
+            match (p.hote.association(), certificat) {
+                (Some(en_cours), Some(c)) => servir_association(p, canal, &en_cours, &c),
+                _ => p.refuser("appareil inconnu ou retiré"),
+            }
+            return;
+        }
         _ => {
             p.refuser("appareil inconnu ou retiré");
             return;
         }
     };
     let mut lecteur = BufReader::new(canal);
-    let r = match preambule_hybride(p, &mut lecteur, pq) {
+    let r = match preambule_hybride(p, &mut lecteur, pq, false) {
         Ok(Some(entete)) => demande(
             p,
             &mut lecteur,
@@ -727,12 +759,14 @@ fn exportateur(conn: &ServerConnection) -> Result<[u8; preuve::EXPORTATEUR], Str
 /// un octet ([`Retenue`] : ce qu'il retient de cette clé), puis sa propre preuve s'il a une
 /// identité ML-DSA-87. Vient ensuite la demande habituelle. Un appareil dont l'identité
 /// ML-DSA-87 est confirmée doit toujours prouver : sa clé classique seule ne suffit plus. Un
-/// appareil qui n'en a pas encore passe sans préambule (transition, anciennes applis). Une
-/// fermeture propre avant une ligne (sonde d'accessibilité de l'appli) rend `None`.
+/// appareil qui n'en a pas encore passe sans préambule (transition, anciennes applis), sauf si
+/// la preuve est `exigee` (association). Une fermeture propre avant une ligne (sonde
+/// d'accessibilité de l'appli) rend `None`.
 fn preambule_hybride(
     p: &Arc<Partage>,
     lecteur: &mut BufReader<Canal>,
     pq: IdentitePq,
+    exigee: bool,
 ) -> Result<Option<String>, String> {
     let Some(entete) = lire_ligne(lecteur, ENTETE_MAX)? else {
         return Ok(None);
@@ -740,6 +774,9 @@ fn preambule_hybride(
     let Some(taille) = entete.strip_prefix(ENTETE_PREUVE) else {
         if let IdentitePq::Confirmee(_) = pq {
             return Err("preuve post-quantique absente pour un appareil passé à ML-DSA-87".into());
+        }
+        if exigee {
+            return Err("preuve post-quantique absente".into());
         }
         return Ok(Some(entete));
     };
@@ -783,6 +820,92 @@ fn preambule_hybride(
         .and_then(|()| canal.flush())
         .map_err(|e| erreur_io(&e))?;
     lire_ligne(lecteur, ENTETE_MAX)
+}
+
+/// Entête de la preuve d'association v3, suivi de la preuve en hexadécimal
+const ENTETE_ASSOCIATION: &str = "ACCIOASSOC3 ";
+
+/// Association v3 ([`accio_pc_securite::association`]) : un appareil encore inconnu du moteur
+/// prouve, sur cette connexion à échange hybride, qu'il a vu le QR code. Préambule hybride
+/// exigé, puis `ACCIOASSOC3 <preuve>`. Le PC approuve alors la demande d'appairage de ce même
+/// certificat et répond `ACCIOASSOC3 <sa preuve>`, ou `ACCIOASSOC3 refus`. Rien d'autre n'est
+/// servi à cet appareil avant son approbation.
+fn servir_association(p: &Arc<Partage>, canal: Canal, en_cours: &Arc<EnCours>, certificat: &[u8]) {
+    let mut lecteur = BufReader::new(canal);
+    let issue = prouver_association(p, &mut lecteur, en_cours, certificat);
+    let reponse = match &issue {
+        Ok(Some(preuve_pc)) => {
+            let hex: String = preuve_pc.iter().map(|b| format!("{b:02x}")).collect();
+            format!("{ENTETE_ASSOCIATION}{hex}\n")
+        }
+        Ok(None) => String::new(),
+        Err(_) => format!("{ENTETE_ASSOCIATION}refus\n"),
+    };
+    let canal = lecteur.get_mut();
+    if !reponse.is_empty() {
+        let _ = canal
+            .write_all(reponse.as_bytes())
+            .and_then(|()| canal.flush());
+    }
+    canal.fermer();
+    if let Err(e) = issue {
+        p.refuser(&format!("association : {e}"));
+    }
+}
+
+/// La preuve du PC si l'appareil a prouvé l'association et que sa demande est approuvée.
+/// `Ok(None)` : connexion fermée avant toute demande (sonde).
+fn prouver_association(
+    p: &Arc<Partage>,
+    lecteur: &mut BufReader<Canal>,
+    en_cours: &Arc<EnCours>,
+    certificat: &[u8],
+) -> Result<Option<[u8; association::PREUVE]>, String> {
+    let Some(entete) = preambule_hybride(p, lecteur, IdentitePq::Aucune, true)? else {
+        return Ok(None);
+    };
+    let recue = entete
+        .strip_prefix(ENTETE_ASSOCIATION)
+        .ok_or("appareil inconnu ou retiré")?;
+    let recue = hex_preuve(recue).ok_or("preuve d'association illisible")?;
+    let ex = lecteur
+        .get_ref()
+        .conn
+        .export_keying_material(
+            [0u8; association::EXPORTATEUR],
+            association::ETIQUETTE,
+            None,
+        )
+        .map_err(|e| format!("exportateur TLS : {e}"))?;
+    if !en_cours.cle().verifier(Role::Appareil, &ex, &recue) {
+        p.hote.preuve_association_fausse(en_cours);
+        return Err("preuve d'association fausse".into());
+    }
+    let fin = Instant::now() + ATTENTE_DEMANDE;
+    loop {
+        if p.hote
+            .approuver_association(en_cours, certificat)?
+            .is_some()
+        {
+            return Ok(Some(en_cours.cle().preuve(Role::Pc, &ex)));
+        }
+        if Instant::now() >= fin {
+            return Err("demande d'appairage absente du moteur".into());
+        }
+        std::thread::sleep(Duration::from_millis(200));
+    }
+}
+
+/// 64 chiffres hexadécimaux en 32 octets
+fn hex_preuve(texte: &str) -> Option<[u8; association::PREUVE]> {
+    if texte.len() != 2 * association::PREUVE || !texte.bytes().all(|c| c.is_ascii_hexdigit()) {
+        return None;
+    }
+    let mut octets = [0u8; association::PREUVE];
+    for (i, o) in octets.iter_mut().enumerate() {
+        *o = u8::from_str_radix(texte.get(2 * i..2 * i + 2)?, 16).ok()?;
+    }
+    Some(octets)
 }
 
 fn lire_corps(lecteur: &mut impl Read, taille: usize) -> Result<Vec<u8>, String> {
@@ -1255,6 +1378,43 @@ pub mod client {
             _ => None,
         };
         Ok((reponse[0], pc))
+    }
+
+    /// Association v3, comme l'appli : préambule hybride, preuve de l'appareil sur cette
+    /// connexion, puis la preuve du PC, vérifiée. `Err` : refus du PC ou preuve du PC fausse.
+    pub fn associer(
+        flux: &mut BufReader<Flux>,
+        signataire: &accio_pc_securite::preuve::Signataire,
+        cle: &accio_pc_securite::association::Cle,
+    ) -> Result<(), String> {
+        let ex = exportateur_association(flux)?;
+        prouver(flux, signataire)?;
+        let preuve = cle.preuve(accio_pc_securite::preuve::Role::Appareil, &ex);
+        let hex: String = preuve.iter().map(|b| format!("{b:02x}")).collect();
+        envoyer(
+            flux,
+            format!("{}{hex}\n", super::ENTETE_ASSOCIATION).as_bytes(),
+        )?;
+        let reponse = ligne(flux)?;
+        let recue = reponse
+            .strip_prefix(super::ENTETE_ASSOCIATION)
+            .and_then(super::hex_preuve)
+            .ok_or_else(|| format!("association refusée : {reponse}"))?;
+        if !cle.verifier(accio_pc_securite::preuve::Role::Pc, &ex, &recue) {
+            return Err("preuve d'association du PC fausse".into());
+        }
+        Ok(())
+    }
+
+    /// Valeur exportée de la connexion, que lie la preuve d'association
+    pub fn exportateur_association(
+        flux: &BufReader<Flux>,
+    ) -> Result<[u8; accio_pc_securite::association::EXPORTATEUR], String> {
+        use accio_pc_securite::association as a;
+        flux.get_ref()
+            .conn
+            .export_keying_material([0u8; a::EXPORTATEUR], a::ETIQUETTE, None)
+            .map_err(|e| format!("exportateur TLS : {e}"))
     }
 
     /// `MBCOPY1` : texte du presse-papiers du PC
@@ -1768,6 +1928,24 @@ impl Hote for HoteService {
         self.coeur.actualiser_ecran();
     }
 
+    fn association(&self) -> Option<Arc<EnCours>> {
+        self.natif.as_ref()?;
+        self.coeur.association_en_cours()
+    }
+
+    fn approuver_association(
+        &self,
+        en_cours: &Arc<EnCours>,
+        certificat: &[u8],
+    ) -> Result<Option<String>, String> {
+        self.coeur
+            .approuver_association(en_cours, &preuve::empreinte(certificat))
+    }
+
+    fn preuve_association_fausse(&self, en_cours: &Arc<EnCours>) {
+        self.coeur.preuve_association_fausse(en_cours);
+    }
+
     fn code_manuel(&self) -> Option<Arc<CodeManuel>> {
         self.coeur.code_manuel()
     }
@@ -1847,6 +2025,10 @@ mod tests {
         choix: Mutex<HashMap<String, Mode>>,
         code: Mutex<Option<Arc<CodeManuel>>>,
         annule: AtomicBool,
+        /// Association v3 en cours, et les certificats dont la demande est arrivée au moteur
+        association: Mutex<Option<Arc<EnCours>>>,
+        demandes: Mutex<Vec<Vec<u8>>>,
+        preuves_fausses: AtomicUsize,
         fermeture: Mutex<Result<bool, String>>,
         rapports: Mutex<Vec<(String, Vec<u8>)>>,
         journal: Mutex<Vec<String>>,
@@ -1899,6 +2081,37 @@ mod tests {
             Ok(())
         }
         fn actualiser_ecran(&self) {}
+        fn association(&self) -> Option<Arc<EnCours>> {
+            self.association.lock().expect("verrou").clone()
+        }
+        fn approuver_association(
+            &self,
+            en_cours: &Arc<EnCours>,
+            certificat: &[u8],
+        ) -> Result<Option<String>, String> {
+            let mut a = self.association.lock().expect("verrou");
+            if !a.as_ref().is_some_and(|x| Arc::ptr_eq(x, en_cours)) {
+                return Err("association terminée".into());
+            }
+            if !self
+                .demandes
+                .lock()
+                .expect("verrou")
+                .iter()
+                .any(|c| c == certificat)
+            {
+                return Ok(None);
+            }
+            *a = None;
+            self.appareils
+                .lock()
+                .expect("verrou")
+                .push((certificat.to_vec(), "iPhone 2".into()));
+            Ok(Some("iPhone 2".into()))
+        }
+        fn preuve_association_fausse(&self, _en_cours: &Arc<EnCours>) {
+            self.preuves_fausses.fetch_add(1, Ordering::AcqRel);
+        }
         fn code_manuel(&self) -> Option<Arc<CodeManuel>> {
             self.code.lock().expect("verrou").clone()
         }
@@ -1938,6 +2151,9 @@ mod tests {
                 choix: Mutex::new(HashMap::new()),
                 code: Mutex::new(None),
                 annule: AtomicBool::new(false),
+                association: Mutex::new(None),
+                demandes: Mutex::new(Vec::new()),
+                preuves_fausses: AtomicUsize::new(0),
                 fermeture: Mutex::new(Ok(false)),
                 rapports: Mutex::new(Vec::new()),
                 journal: Mutex::new(Vec::new()),
@@ -2387,6 +2603,72 @@ mod tests {
             mldsa: Some(Arc::clone(&s)),
         }));
         s
+    }
+
+    /// Association v3 : un appareil inconnu n'entre que pour prouver qu'il a vu le QR code, sur
+    /// cette connexion ; le PC approuve alors la demande de ce même certificat et prouve à son
+    /// tour. Sans association en cours, rien ne change.
+    #[test]
+    fn association_v3_approuve_seulement_l_appareil_qui_prouve() {
+        let b = Banc::nouveau();
+        pc_hybride(&b);
+        let appli = signataire_mldsa();
+        let nouveau = Certifie::nouveau("iphone-2");
+        let empreinte_pc = preuve::empreinte(&b.hote.pc.certificat);
+        // Sans association : inconnu, refusé.
+        assert!(b.refuse(&nouveau));
+        let en_cours = Arc::new(EnCours::nouvelle("ABCDEFGHIJKLMNOP", &empreinte_pc).unwrap());
+        *b.hote.association.lock().unwrap() = Some(Arc::clone(&en_cours));
+        // Pendant l'association, un inconnu n'obtient rien d'autre : ni demande ordinaire,
+        // ni demande après la seule preuve hybride.
+        let mut f = b.client(&nouveau).unwrap();
+        client::envoyer(&mut f, b"MBSEQ1\n").unwrap();
+        assert_eq!(client::ligne(&mut f).unwrap(), "ACCIOASSOC3 refus");
+        assert!(ferme(&mut f));
+        let mut f = b.client(&nouveau).unwrap();
+        client::prouver(&mut f, &appli).unwrap();
+        client::envoyer(&mut f, b"MBSEQ1\n").unwrap();
+        assert_eq!(client::ligne(&mut f).unwrap(), "ACCIOASSOC3 refus");
+        assert!(ferme(&mut f));
+        // Mauvais secret : refus, compté.
+        let autre = EnCours::nouvelle("ABCDEFGHIJKLMNOQ", &empreinte_pc).unwrap();
+        let mut f = b.client(&nouveau).unwrap();
+        let refus = client::associer(&mut f, &appli, autre.cle()).unwrap_err();
+        assert!(refus.contains("refus"), "{refus}");
+        assert_eq!(b.hote.preuves_fausses.load(Ordering::Acquire), 1);
+        // Preuve juste, mais faite pour une autre connexion (relais) : refus.
+        let f1 = b.client(&nouveau).unwrap();
+        let ex1 = client::exportateur_association(&f1).unwrap();
+        let mut f2 = b.client(&nouveau).unwrap();
+        client::prouver(&mut f2, &appli).unwrap();
+        let relayee = en_cours.cle().preuve(Role::Appareil, &ex1);
+        let hex: String = relayee.iter().map(|o| format!("{o:02x}")).collect();
+        client::envoyer(&mut f2, format!("{ENTETE_ASSOCIATION}{hex}\n").as_bytes()).unwrap();
+        assert_eq!(client::ligne(&mut f2).unwrap(), "ACCIOASSOC3 refus");
+        drop(f1);
+        assert_eq!(b.hote.preuves_fausses.load(Ordering::Acquire), 2);
+        // Preuve juste sans demande d'appairage de ce certificat au moteur : refus après l'attente.
+        let mut f = b.client(&nouveau).unwrap();
+        assert!(client::associer(&mut f, &appli, en_cours.cle()).is_err());
+        assert!(b.hote.association.lock().unwrap().is_some());
+        // Demande arrivée : approuvée, puis preuve du PC vérifiée par l'appareil.
+        b.hote
+            .demandes
+            .lock()
+            .unwrap()
+            .push(nouveau.certificat.to_vec());
+        let mut f = b.client(&nouveau).unwrap();
+        client::associer(&mut f, &appli, en_cours.cle()).unwrap();
+        assert!(b.hote.association.lock().unwrap().is_none());
+        assert_eq!(b.hote.preuves_fausses.load(Ordering::Acquire), 2);
+        // Désormais appairé : le canal ordinaire le sert.
+        let mut f = b.client(&nouveau).unwrap();
+        client::prouver(&mut f, &appli).unwrap();
+        client::envoyer(&mut f, b"MBSEQ1\n").unwrap();
+        assert!(client::ligne(&mut f).is_ok());
+        // Association terminée : un autre inconnu est de nouveau refusé.
+        assert!(b.refuse(&Certifie::nouveau("iphone-3")));
+        assert!(b.journal().contains("appareil inconnu ou retiré"));
     }
 
     #[test]

@@ -207,15 +207,23 @@ impl Natif {
             .map(|_| ())
     }
 
-    /// Approuve uniquement la demande portant le secret du QR, sur le réseau local.
-    /// L’empreinte et le nom observés sont revérifiés dans le moteur lors de la mutation.
-    pub fn approuver_jeton(&self, jeton: &str, nom: &str) -> Result<Option<String>, String> {
-        if jeton.len() != 16
-            || !jeton
+    /// Approuve la demande de l'appareil qui vient de prouver l'association sur le canal : elle
+    /// porte le nom tiré de la clé d'association et l'empreinte du certificat de cette preuve,
+    /// sur le réseau local. Une autre demande au même nom (quelqu'un qui l'aurait vu passer)
+    /// arrête tout. L'empreinte et le nom observés sont revérifiés dans le moteur lors de la
+    /// mutation. `Ok(None)` : demande pas encore arrivée.
+    pub fn approuver_demande(
+        &self,
+        nom_demande: &str,
+        empreinte: &[u8; 32],
+        nom: &str,
+    ) -> Result<Option<String>, String> {
+        if nom_demande.len() != 16
+            || !nom_demande
                 .bytes()
                 .all(|c| b"ABCDEFGHIJKLMNOPQRSTUVWXYZ234567".contains(&c))
         {
-            return Err("jeton d’association invalide".into());
+            return Err("nom de demande d’association invalide".into());
         }
         if nom.is_empty() || nom.len() > 128 || nom.chars().any(char::is_control) {
             return Err("nom d’appareil invalide".into());
@@ -226,25 +234,14 @@ impl Natif {
             None,
         )?)
         .map_err(|e| format!("demandes d’association invalides : {e}"))?;
-        let mut correspondantes = demandes.iter().filter(|d| d.name == jeton);
-        let Some(d) = correspondantes.next() else {
+        let Some(d) = choisir_demande(&demandes, nom_demande, &hex(empreinte))? else {
             return Ok(None);
         };
-        if correspondantes.next().is_some()
-            || d.fingerprint.len() != 64
-            || !d.fingerprint.bytes().all(|c| c.is_ascii_hexdigit())
-            || d.source != "lan"
-            || d.relayed
-            || d.unfamiliar_origin
-            || d.origin.is_some()
-        {
-            return Err("demande d’association ambiguë ou non locale".into());
-        }
         let appareil: Appareil = serde_json::from_value(self.controle.requete(
             "POST",
             &format!("/api/v1/native/pending/{}/approve", d.id),
             Some(json!({"name":nom, "expected_fingerprint":d.fingerprint,
-                "expected_name":jeton, "grants":511})),
+                "expected_name":nom_demande, "grants":511})),
         )?)
         .map_err(|e| format!("confirmation d’association invalide : {e}"))?;
         if !appareil.fingerprint.eq_ignore_ascii_case(&d.fingerprint)
@@ -315,6 +312,32 @@ impl Natif {
             )
             .map(|_| ())
     }
+}
+
+/// La demande au nom attendu, si elle vient de l'appareil prouvé (`empreinte`, hexadécimal)
+/// et du réseau local. Toute autre demande au même nom est refusée : le nom a pu être observé.
+fn choisir_demande<'a>(
+    demandes: &'a [DemandeNative],
+    nom_demande: &str,
+    empreinte: &str,
+) -> Result<Option<&'a DemandeNative>, String> {
+    let mut correspondantes = demandes.iter().filter(|d| d.name == nom_demande);
+    let Some(d) = correspondantes.next() else {
+        return Ok(None);
+    };
+    if correspondantes.next().is_some() || !d.fingerprint.eq_ignore_ascii_case(empreinte) {
+        return Err("demande d’association d’un autre appareil au même nom".into());
+    }
+    if d.fingerprint.len() != 64
+        || !d.fingerprint.bytes().all(|c| c.is_ascii_hexdigit())
+        || d.source != "lan"
+        || d.relayed
+        || d.unfamiliar_origin
+        || d.origin.is_some()
+    {
+        return Err("demande d’association ambiguë ou non locale".into());
+    }
+    Ok(Some(d))
 }
 
 #[cfg(test)]

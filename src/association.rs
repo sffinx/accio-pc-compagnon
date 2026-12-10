@@ -1,32 +1,36 @@
-//! Association d'un iPhone par QR code.
+//! Association d'un appareil par QR code (version 3).
 //!
-//! Le compagnon affiche un QR code ; l'iPhone le lit et lance l'appairage du moteur avec le code
-//! qu'il y trouve. Le compagnon donne lui-même ce code au moteur : personne n'a rien à recopier.
+//! Le compagnon affiche un QR code ; l'appareil le lit, demande l'appairage au moteur, puis
+//! prouve sur le canal hybride qu'il a vu ce QR code. Personne n'a rien à recopier.
 //!
-//! Contenu (version 1), en majuscules pour le mode alphanumérique du QR code, le plus compact :
+//! Contenu, en majuscules pour le mode alphanumérique du QR code, le plus compact :
 //!
-//! `ACCIO:1:<jeton>:<empreinte>:<code>:<adresse>[:<port>]`
+//! `ACCIO:3:<secret>:<empreinte>:<adresse>[:<port>]`
 //!
-//! - jeton : 80 bits aléatoires, base 32 (16 caractères). L'iPhone l'envoie comme nom d'appareil
-//!   dans sa demande d'appairage : le compagnon n'accepte que la demande qui le porte. Un appareil
-//!   qui n'a pas vu le QR code ne peut pas être appairé, même avec le code.
+//! - secret : 80 bits aléatoires, base 32 (16 caractères). Il ne circule jamais : les deux côtés
+//!   tirent de ce texte la clé d'association ([`accio_pc_securite::association`], Argon2id), puis
+//!   de cette clé le nom de la demande d'appairage au moteur et les preuves échangées sur le canal.
 //! - empreinte : 128 premiers bits du SHA-256 du certificat du moteur, base 32 (26 caractères).
-//!   L'iPhone reconnaît ce PC dès le premier échange : personne ne peut se faire passer pour lui.
-//! - code : les 4 chiffres d'appairage du moteur (c'est tout ce qu'il accepte).
+//!   L'appareil reconnaît ce PC dès le premier échange ; elle sale aussi la clé d'association.
 //! - adresse : IPv4 du PC sur le réseau local, en hexadécimal (8 caractères).
 //! - port : seulement s'il diffère de [`PORT_DEFAUT`].
+//!
+//! Le PC n'approuve la demande d'appairage qu'après la preuve de l'appareil sur le canal, liée à
+//! la connexion et au certificat qui y est présenté ; l'appareil n'accepte le PC qu'après la
+//! preuve du PC sur la même connexion. Échange exact : `docs/collage.md`.
 //!
 //! Tout tient dans un QR code de version 6 (41 × 41 modules) au niveau de correction H, ce qui
 //! laisse la place de la flamme au centre.
 
 use std::fmt::Write as _;
 use std::net::{IpAddr, Ipv4Addr, UdpSocket};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
+use accio_pc_securite::association::{Cle, SECRET};
 use qrcode::{Color, EcLevel, QrCode, Version};
 
-use crate::moteur::DemandeAppairage;
-
-/// Port de base du moteur d'Accio PC (l'iPhone le suppose s'il n'est pas dans le QR code)
+/// Port de base du moteur d'Accio PC (l'appareil le suppose s'il n'est pas dans le QR code)
 pub const PORT_DEFAUT: u16 = 48989;
 
 /// Version maximale du QR code : au-delà, un repère d'alignement tombe au centre, sous la flamme
@@ -34,36 +38,63 @@ const VERSION_MAX: i16 = 6;
 
 const BASE32: &[u8; 32] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZ234567";
 
+/// Association en attente de l'appareil, partagée entre le service et le canal
+pub struct EnCours {
+    cle: Cle,
+    nom: String,
+    annulee: AtomicBool,
+    echecs: AtomicU32,
+}
+
+impl EnCours {
+    /// Tire la clé d'association du secret (texte du QR code ou du code manuel) et de
+    /// l'empreinte du PC
+    pub fn nouvelle(secret: &str, empreinte_pc: &[u8; 32]) -> Result<Self, String> {
+        let cle = Cle::deriver(secret.as_bytes(), &empreinte_pc[..16])?;
+        let nom = base32(&cle.nom());
+        Ok(Self {
+            cle,
+            nom,
+            annulee: AtomicBool::new(false),
+            echecs: AtomicU32::new(0),
+        })
+    }
+
+    pub fn cle(&self) -> &Cle {
+        &self.cle
+    }
+
+    /// Nom que porte la demande d'appairage de l'appareil (16 caractères en base 32)
+    pub fn nom_demande(&self) -> &str {
+        &self.nom
+    }
+
+    pub fn annuler(&self) {
+        self.annulee.store(true, Ordering::Release);
+    }
+
+    pub fn annulee(&self) -> bool {
+        self.annulee.load(Ordering::Acquire)
+    }
+
+    /// Compte une preuve fausse et rend le total
+    pub fn echec(&self) -> u32 {
+        self.echecs.fetch_add(1, Ordering::AcqRel).saturating_add(1)
+    }
+}
+
 pub struct Association {
-    jeton: String,
-    code: String,
+    secret: String,
+    en_cours: Arc<EnCours>,
     contenu: String,
 }
 
 impl Association {
     pub fn nouvelle(empreinte: &[u8; 32], adresse: Ipv4Addr, port: u16) -> Result<Self, String> {
-        Self::construire(1, empreinte, adresse, port)
-    }
-
-    /// Même présentation, transport natif explicitement annoncé aux clients compatibles.
-    pub fn nouvelle_native(
-        empreinte: &[u8; 32],
-        adresse: Ipv4Addr,
-        port: u16,
-    ) -> Result<Self, String> {
-        Self::construire(2, empreinte, adresse, port)
-    }
-
-    fn construire(
-        version: u8,
-        empreinte: &[u8; 32],
-        adresse: Ipv4Addr,
-        port: u16,
-    ) -> Result<Self, String> {
-        let jeton = base32(&aleatoire::<10>()?);
-        let code = code_appairage()?;
+        let secret = base32(&aleatoire::<SECRET>()?);
+        let en_cours = Arc::new(EnCours::nouvelle(&secret, empreinte)?);
         let mut contenu = format!(
-            "ACCIO:{version}:{jeton}:{}:{code}:{:08X}",
+            "ACCIO:3:{secret}:{}:{:08X}",
             base32(&empreinte[..16]),
             u32::from(adresse)
         );
@@ -71,18 +102,19 @@ impl Association {
             let _ = write!(contenu, ":{port}");
         }
         Ok(Self {
-            jeton,
-            code,
+            secret,
+            en_cours,
             contenu,
         })
     }
 
-    pub fn jeton(&self) -> &str {
-        &self.jeton
+    /// Secret du QR code, que reçoit aussi l'appareil qui prouve le code manuel
+    pub fn secret(&self) -> &str {
+        &self.secret
     }
 
-    pub fn code(&self) -> &str {
-        &self.code
+    pub fn en_cours(&self) -> Arc<EnCours> {
+        Arc::clone(&self.en_cours)
     }
 
     pub fn contenu(&self) -> &str {
@@ -106,14 +138,6 @@ impl Association {
     }
 }
 
-/// Demande à accepter : seulement celle qui porte le jeton du QR code
-pub fn choisir_demande<'a>(
-    demandes: &'a [DemandeAppairage],
-    jeton: &str,
-) -> Option<&'a DemandeAppairage> {
-    demandes.iter().find(|d| d.name == jeton)
-}
-
 /// Adresse IPv4 par laquelle ce PC sort sur son réseau. Aucun paquet n'est envoyé : relier un
 /// socket UDP fait seulement choisir la route au système.
 pub fn adresse_locale() -> Option<Ipv4Addr> {
@@ -129,16 +153,6 @@ fn aleatoire<const N: usize>() -> Result<[u8; N], String> {
     let mut octets = [0u8; N];
     getrandom::fill(&mut octets).map_err(|e| format!("aléa du système indisponible : {e}"))?;
     Ok(octets)
-}
-
-/// 4 chiffres uniformes : tirage rejeté au-delà de 59 999 pour ne pas favoriser les petits codes
-fn code_appairage() -> Result<String, String> {
-    loop {
-        let v = u16::from_le_bytes(aleatoire::<2>()?);
-        if v < 60_000 {
-            return Ok(format!("{:04}", v % 10_000));
-        }
-    }
 }
 
 /// Base 32 (RFC 4648), sans remplissage : ni 0, ni 1, ni 8, ni 9, donc pas de confusion avec O, I
@@ -256,10 +270,15 @@ mod tests {
         let a = Association::nouvelle(&[7u8; 32], Ipv4Addr::new(192, 168, 1, 10), 51989)
             .expect("association");
         let c = a.contenu();
-        assert!(c.starts_with("ACCIO:1:"));
+        assert!(c.starts_with("ACCIO:3:"));
         assert!(c.ends_with(":C0A8010A:51989"));
-        assert_eq!(a.jeton().len(), 16);
-        assert!(a.code().len() == 4 && a.code().chars().all(|ch| ch.is_ascii_digit()));
+        assert_eq!(c.split(':').count(), 6);
+        assert_eq!(a.secret().len(), 16);
+        assert!(c.contains(a.secret()));
+        // Le nom de la demande ne révèle pas le secret
+        let nom = a.en_cours().nom_demande().to_owned();
+        assert_eq!(nom.len(), 16);
+        assert!(!c.contains(&nom));
         // Mode alphanumérique : majuscules, chiffres et deux-points seulement
         assert!(
             c.chars()
@@ -267,14 +286,6 @@ mod tests {
         );
         let svg = a.qr_svg().expect("QR code");
         assert!(svg.starts_with("<svg") && svg.contains("viewBox=\"380 320 264 430\""));
-    }
-
-    #[test]
-    fn association_native_garde_le_qr_compact() {
-        let a = Association::nouvelle_native(&[7u8; 32], Ipv4Addr::LOCALHOST, 51989).unwrap();
-        assert!(a.contenu().starts_with("ACCIO:2:"));
-        assert!(a.qr_svg().is_ok());
-        assert_eq!(a.contenu().split(':').count(), 7);
     }
 
     #[test]
@@ -288,21 +299,22 @@ mod tests {
     fn deux_associations_ne_se_ressemblent_pas() {
         let a = Association::nouvelle(&[0u8; 32], Ipv4Addr::LOCALHOST, PORT_DEFAUT).expect("a");
         let b = Association::nouvelle(&[0u8; 32], Ipv4Addr::LOCALHOST, PORT_DEFAUT).expect("b");
-        assert_ne!(a.jeton(), b.jeton());
+        assert_ne!(a.secret(), b.secret());
+        assert_ne!(a.en_cours().nom_demande(), b.en_cours().nom_demande());
     }
 
+    /// Le même secret pour un autre PC donne une autre clé, donc un autre nom de demande.
     #[test]
-    fn seule_la_demande_au_jeton_est_choisie() {
-        let d = |name: &str| DemandeAppairage {
-            id: "0".repeat(32),
-            name: name.into(),
-            address: "192.168.1.30".into(),
-        };
-        let demandes = [d("roth"), d("ABCDEFGHIJKLMNOP")];
-        assert_eq!(
-            choisir_demande(&demandes, "ABCDEFGHIJKLMNOP").map(|x| x.name.as_str()),
-            Some("ABCDEFGHIJKLMNOP")
-        );
-        assert!(choisir_demande(&demandes, "QRSTUVWXYZ234567").is_none());
+    fn nom_lie_au_secret_et_au_pc() {
+        let a = EnCours::nouvelle("ABCDEFGHIJKLMNOP", &[1; 32]).expect("a");
+        let b = EnCours::nouvelle("ABCDEFGHIJKLMNOP", &[1; 32]).expect("b");
+        let c = EnCours::nouvelle("ABCDEFGHIJKLMNOP", &[2; 32]).expect("c");
+        assert_eq!(a.nom_demande(), b.nom_demande());
+        assert_ne!(a.nom_demande(), c.nom_demande());
+        assert_eq!(a.echec(), 1);
+        assert_eq!(a.echec(), 2);
+        assert!(!a.annulee());
+        a.annuler();
+        assert!(a.annulee());
     }
 }

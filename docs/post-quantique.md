@@ -68,19 +68,22 @@ Options examinées :
 
 Le même principe sécurise le QR code : son jeton devient un secret qui ne circule jamais en clair.
 
-## Association v3 (en cours)
+## Association v3
 
-- **QR code** `ACCIO:3:<secret>:<empreinte>:<code>:<adresse>[:<port>]`, même longueur que la
-  version 2, donc même QR code de version 6 avec la flamme. `secret` : 80 bits, base 32.
-- `K = Argon2id(secret ou code, sel = "Accio PC association 3", 64 Mio, 3 passes, 32 octets)`.
-- Le nom d'appareil de la demande d'appairage au moteur devient `HMAC(K, "nom")` tronqué : le
-  secret ne passe plus dans la demande.
-- Juste après l'appairage du moteur, l'appli ouvre le canal hybride et envoie
-  `HMAC(K, exportateur ‖ "A")`. Le PC répond `HMAC(K, exportateur ‖ "P")` dans la même connexion,
-  après sa preuve ML-DSA-87. Chacun prouve donc à l'autre qu'il a vu le QR code, sur une connexion
-  dont l'échange de clés est hybride. L'appli retient alors la clé ML-DSA-87 du PC sans confiance
-  aveugle.
-- Le PC confirme l'appareil seulement après cette preuve. Sans elle dans le délai de
-  l'association, il retire l'appareil du moteur.
+- **QR code** `ACCIO:3:<secret>:<empreinte>:<adresse>[:<port>]`, plus court que la version 2 (le
+  code à 4 chiffres ne servait plus), donc même QR code de version 6 avec la flamme. `secret` :
+  80 bits, base 32. Format exact et déroulé : `docs/collage.md`, « Première association native ».
+- `K = Argon2id(secret, sel = "Accio PC association 3\0" ‖ empreinte du QR, 64 Mio, 3 passes,
+  4 voies, 32 octets)`. Vecteurs fixes recoupés avec OpenSSL 3.5.9, la bibliothèque de l'appli.
+- Le nom d'appareil de la demande d'appairage au moteur devient `HMAC(K, "nom")` tronqué à
+  80 bits : le secret ne passe plus dans la demande.
+- Pendant la demande d'appairage, l'appli ouvre le canal hybride avec son certificat encore
+  inconnu, prouve sa clé ML-DSA-87 (`ACCIOPQ1`, exigé ici), puis envoie
+  `HMAC(K, "preuve" ‖ "A" ‖ exportateur)`. Le PC n'approuve que la demande au nom attendu **et**
+  au certificat de cette connexion, puis répond `HMAC(K, "preuve" ‖ "P" ‖ exportateur)`.
+  Chacun prouve donc à l'autre qu'il a vu le QR code, sur une connexion dont l'échange de clés
+  est hybride. L'appli ne garde la clé ML-DSA-87 du PC qu'après cette preuve : plus de confiance
+  aveugle à la première connexion.
+- Aucune fenêtre où un appareil non prouvé serait appairé : l'approbation suit la preuve.
 - **Code manuel** `ACCIOCODE2` : TLS 1.3 hybride (nom de serveur dédié, sans certificat client
   exigé), puis les mêmes preuves HMAC avec `K` tiré du code, puis la boîte du QR code dans le TLS.

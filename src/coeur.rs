@@ -20,6 +20,7 @@ use accio_pc_protocole::canal::{Commande as Demande, erreur as reponse_erreur, o
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
+use crate::association::EnCours;
 use crate::canal::{self, Gestionnaire, Sortie};
 use crate::code_manuel::CodeManuel;
 use crate::config_moteur::{self, Identifiants};
@@ -161,8 +162,8 @@ pub struct Coeur {
     pub pont: Mutex<Option<Pont>>,
     moteur: Mutex<Option<ControleMoteur>>,
     generation_moteur: AtomicU64,
-    /// Association en cours : drapeau d'annulation
-    association: Mutex<Option<Arc<AtomicBool>>>,
+    /// Association en cours : sa clé, partagée avec le canal qui reçoit la preuve de l'appareil
+    association: Mutex<Option<Arc<EnCours>>>,
     /// Code manuel de l'association en cours (`code_manuel`, servi par `collage`)
     code_manuel: Mutex<Option<Arc<CodeManuel>>>,
     releve_en_cours: AtomicBool,
@@ -170,6 +171,8 @@ pub struct Coeur {
 
 /// Durée de validité d'une association (le moteur garde une demande 5 minutes)
 const DUREE_ASSOCIATION: Duration = Duration::from_secs(5 * 60);
+/// Preuves d'association fausses admises avant d'arrêter l'association, comme le code manuel
+const PREUVES_FAUSSES_MAX: u32 = crate::code_manuel::ESSAIS_MAX;
 
 /// Sélection explicite du service ; une erreur native ne relance jamais l'ancien moteur.
 #[derive(Clone)]
@@ -668,9 +671,9 @@ impl Coeur {
 
     fn annuler_association(&self) {
         if let Ok(mut a) = self.association.lock()
-            && let Some(annulee) = a.take()
+            && let Some(en_cours) = a.take()
         {
-            annulee.store(true, Ordering::Release);
+            en_cours.annuler();
         }
         if let Ok(mut c) = self.code_manuel.lock() {
             *c = None;
@@ -757,11 +760,13 @@ impl Coeur {
             None if self.config.essai => std::net::Ipv4Addr::LOCALHOST,
             None => return Err("Aucun réseau.".into()),
         };
-        let a = crate::association::Association::nouvelle_native(&empreinte_pc, adresse, port)
-            .map_err(|e| {
+        // Argon2id : une fraction de seconde, une fois par association
+        let a = crate::association::Association::nouvelle(&empreinte_pc, adresse, port).map_err(
+            |e| {
                 self.journal(&format!("Association impossible : {e}"));
                 "Association impossible pour le moment.".to_owned()
-            })?;
+            },
+        )?;
         let qr = a.qr_svg().map_err(|e| {
             self.journal(&format!("QR code impossible : {e}"));
             "Association impossible pour le moment.".to_owned()
@@ -774,9 +779,8 @@ impl Coeur {
             .map(|e| e.pc.nom.clone())
             .unwrap_or_default();
         let code = CodeManuel::nouveau(&json!({
-            "jeton": a.jeton(),
+            "secret": a.secret(),
             "empreinte": empreinte,
-            "code": a.code(),
             "port": port,
             "nom": nom,
             "moteur": "natif",
@@ -787,18 +791,15 @@ impl Coeur {
         })?;
         let affichage = code.affichage();
         self.annuler_association();
-        let annulee = Arc::new(AtomicBool::new(false));
+        let en_cours = a.en_cours();
         if let Ok(mut place) = self.association.lock() {
-            *place = Some(Arc::clone(&annulee));
+            *place = Some(Arc::clone(&en_cours));
         }
         if let Ok(mut place) = self.code_manuel.lock() {
             *place = Some(Arc::new(code));
         }
         let expire_a = ecran_session::maintenant() + DUREE_ASSOCIATION.as_secs() as i64;
-        let mut donnees = json!({"qr_svg": qr, "code": affichage, "expire_a": expire_a});
-        if self.config.essai {
-            donnees["essai_code"] = json!(a.code());
-        }
+        let donnees = json!({"qr_svg": qr, "code": affichage, "expire_a": expire_a});
         self.modifier(|e| {
             e.association = EtatAssociation {
                 etat: "attente",
@@ -807,86 +808,122 @@ impl Coeur {
         });
         self.journal("Association : en attente de l'appareil");
         let moi = self.moi.upgrade().ok_or("service en cours d'arrêt")?;
-        std::thread::spawn(move || match moteur {
-            ControleMoteur::Natif(m) => moi.attendre_appairage_natif(a, m, annulee, generation),
-        });
+        std::thread::spawn(move || moi.surveiller_association(&en_cours, generation));
         Ok(donnees)
     }
 
-    /// La demande QUIC prouve la clé du téléphone et porte le secret du QR chiffré.
-    /// Annulation et approbation sont sérialisées ; aucun nom affiché ne sert de preuve seul.
-    fn attendre_appairage_natif(
-        &self,
-        a: crate::association::Association,
-        moteur: Arc<Natif>,
-        annulee: Arc<AtomicBool>,
-        generation: u64,
-    ) {
+    /// Fin du délai ou moteur relancé : l'association expire. L'approbation vient du canal,
+    /// après la preuve de l'appareil ([`Coeur::approuver_association`]).
+    fn surveiller_association(&self, en_cours: &Arc<EnCours>, generation: u64) {
         let fin = Instant::now() + DUREE_ASSOCIATION;
         loop {
-            let Ok(place) = self.association.lock() else {
-                return;
-            };
-            if annulee.load(Ordering::Acquire)
-                || !place.as_ref().is_some_and(|x| Arc::ptr_eq(x, &annulee))
             {
-                return;
-            }
-            if Instant::now() >= fin || self.generation_moteur.load(Ordering::Acquire) != generation
-            {
-                self.modifier(|e| {
-                    e.association = EtatAssociation {
-                        etat: "expiree",
-                        appareil: None,
-                    }
-                });
-                drop(place);
-                self.liberer_association(&annulee);
-                return;
-            }
-            let Ok(etat) = self.etat.lock() else {
-                self.journal("Association native refusée : état du compagnon indisponible");
-                return;
-            };
-            let noms = etat
-                .appareils
-                .iter()
-                .map(|a| a.nom.clone())
-                .collect::<Vec<_>>();
-            drop(etat);
-            let nom = nom_unique(&noms);
-            let resultat = moteur.approuver_jeton(a.jeton(), &nom);
-            match resultat {
-                Ok(None) => {
-                    drop(place);
-                    std::thread::sleep(Duration::from_millis(500));
+                let Ok(place) = self.association.lock() else {
+                    return;
+                };
+                if en_cours.annulee() || !place.as_ref().is_some_and(|x| Arc::ptr_eq(x, en_cours)) {
+                    return;
                 }
-                issue => {
-                    let accepte = issue.is_ok();
+                if Instant::now() >= fin
+                    || self.generation_moteur.load(Ordering::Acquire) != generation
+                {
                     self.modifier(|e| {
                         e.association = EtatAssociation {
-                            etat: if accepte { "appaire" } else { "refusee" },
-                            appareil: accepte.then_some(nom),
+                            etat: "expiree",
+                            appareil: None,
                         }
                     });
-                    if let Err(erreur) = issue {
-                        self.journal(&format!("Association native refusée : {erreur}"));
-                    } else {
-                        self.journal("Association native : appareil appairé");
-                    }
                     drop(place);
-                    self.liberer_association(&annulee);
-                    if accepte {
-                        self.rafraichir_appareils();
-                    }
+                    self.liberer_association(en_cours);
                     return;
                 }
             }
+            std::thread::sleep(Duration::from_millis(500));
+        }
+    }
+
+    /// Association v3 qu'attend l'interface, pour le canal
+    pub fn association_en_cours(&self) -> Option<Arc<EnCours>> {
+        self.association
+            .lock()
+            .ok()
+            .and_then(|a| a.clone())
+            .filter(|a| !a.annulee())
+    }
+
+    /// L'appareil de ce certificat (`empreinte`) vient de prouver l'association sur le canal :
+    /// sa demande d'appairage est approuvée, avec tous les droits. `Ok(None)` : sa demande n'est
+    /// pas encore arrivée au moteur. Sérialisé avec l'annulation : une association annulée ou
+    /// remplacée n'approuve plus rien.
+    pub fn approuver_association(
+        &self,
+        en_cours: &Arc<EnCours>,
+        empreinte: &[u8; 32],
+    ) -> Result<Option<String>, String> {
+        let place = self
+            .association
+            .lock()
+            .map_err(|_| "verrou de l'association")?;
+        if en_cours.annulee() || !place.as_ref().is_some_and(|x| Arc::ptr_eq(x, en_cours)) {
+            return Err("association terminée".into());
+        }
+        let Some(ControleMoteur::Natif(moteur)) = self.controle_moteur() else {
+            return Err("moteur arrêté".into());
+        };
+        let noms = self
+            .etat
+            .lock()
+            .map_err(|_| "état du compagnon indisponible")?
+            .appareils
+            .iter()
+            .map(|a| a.nom.clone())
+            .collect::<Vec<_>>();
+        let nom = nom_unique(&noms);
+        let issue = match moteur.approuver_demande(en_cours.nom_demande(), empreinte, &nom) {
+            Ok(None) => return Ok(None),
+            issue => issue,
+        };
+        let accepte = issue.is_ok();
+        self.modifier(|e| {
+            e.association = EtatAssociation {
+                etat: if accepte { "appaire" } else { "refusee" },
+                appareil: accepte.then(|| nom.clone()),
+            }
+        });
+        match &issue {
+            Ok(_) => self.journal("Association : appareil prouvé et appairé"),
+            Err(erreur) => self.journal(&format!("Association refusée : {erreur}")),
+        }
+        drop(place);
+        self.liberer_association(en_cours);
+        if accepte {
+            self.rafraichir_appareils();
+        }
+        issue.map(|_| Some(nom))
+    }
+
+    /// Preuve d'association fausse sur le canal : après trop d'échecs, l'association s'arrête
+    pub fn preuve_association_fausse(&self, en_cours: &Arc<EnCours>) {
+        let echecs = en_cours.echec();
+        if echecs < PREUVES_FAUSSES_MAX {
+            self.journal(&format!(
+                "Association : preuve fausse, {} essais restants",
+                PREUVES_FAUSSES_MAX - echecs
+            ));
+            return;
+        }
+        let la_mienne = self
+            .association
+            .lock()
+            .is_ok_and(|a| a.as_ref().is_some_and(|x| Arc::ptr_eq(x, en_cours)));
+        if la_mienne {
+            self.journal("Association arrêtée après trop de preuves fausses");
+            self.code_annule();
         }
     }
 
     /// Oublie l'association terminée, si c'est toujours la sienne
-    fn liberer_association(&self, la_mienne: &Arc<AtomicBool>) {
+    fn liberer_association(&self, la_mienne: &Arc<EnCours>) {
         if let Ok(mut a) = self.association.lock()
             && a.as_ref().is_some_and(|x| Arc::ptr_eq(x, la_mienne))
         {

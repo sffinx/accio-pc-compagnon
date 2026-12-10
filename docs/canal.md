@@ -82,7 +82,7 @@ illisible."}`. Les événements du service n'ont pas d'`id`.
 - `association.demarrer` relance une association s'il y en a une : nouveau QR code et nouveau code.
   `code` : le code manuel (conception 4.2), à afficher tel quel à côté du QR code pour l'iPhone qui
   ne peut pas le lire. Même durée que le QR code, un seul usage ; annulé avec l'association après
-  5 échanges sans succès (`association.etat` : `bloquee`). Échange : `docs/collage.md`. L'appareil
+  5 échanges sans succès ou 5 preuves d'association fausses (`association.etat` : `bloquee`). Échange : `docs/collage.md`. L'appareil
   associé est nommé « iPhone », « iPhone 2 »… dans le moteur (nom unique : il sert aussi de clé à
   son choix d'écran).
 - `diagnostic.creer` : rapport texte dans `<dossier du service>\Diagnostics`, lisible par
@@ -90,8 +90,6 @@ illisible."}`. Les événements du service n'ont pas d'`id`.
   du PC ou de l'utilisateur, ni code, ni texte collé (`src/diagnostic.rs`).
 - Réglages connus : `demarrage_avec_windows`, `mises_a_jour_auto`. Le service les garde ; leur effet
   appartient à l'interface (icône à l'ouverture de session) et aux mises à jour.
-- Service d'essai seulement (`--essai`) : la réponse d'`association.demarrer` porte aussi
-  `essai_code`, pour appairer le client d'essai, qui n'envoie pas le jeton du QR code.
 
 Textes d'erreur possibles : « Demande inconnue. », « Demande illisible. », « Le PC se prépare.
 Réessayez dans un instant. », « Accès partout indisponible pour le moment. », « Aucun réseau. »,

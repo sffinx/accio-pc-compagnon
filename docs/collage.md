@@ -221,13 +221,12 @@ asymétriques : l'appli est le côté A, identité `accio-appli` ; le PC le côt
 6. L'appli ouvre la boîte (échec : ce n'est pas le bon PC, ne rien garder). Contenu :
 
 ```json
-{"jeton": "ABCDEFGHIJKLMNOP", "empreinte": "<SHA-256 du certificat du moteur, 64 hexa>",
- "code": "1234", "port": 48989, "nom": "BUREAU"}
+{"secret": "ABCDEFGHIJKLMNOP", "empreinte": "<SHA-256 du certificat du moteur, 64 hexa>",
+ "port": 48989, "nom": "BUREAU", "moteur": "natif"}
 ```
 
-7. La suite est celle du QR code : demande d'appairage au moteur avec `jeton` comme nom
-   d'appareil et `code` comme code d'appairage, en vérifiant que le certificat du moteur a
-   `empreinte` (complète ici, pas seulement les 128 premiers bits).
+7. La suite est celle du QR code (association v3 ci-dessous), avec `secret` et `empreinte`
+   (complète ici, pas seulement les 128 premiers bits).
 
 Délais : 30 s par étape. Le journal note l'issue (« code manuel prouvé », « faux, n essais
 restants », « annulé »), jamais le code.
@@ -354,20 +353,51 @@ issu de GitHub. Secure Boot, HVCI, Defender et SAC en évaluation sont restés a
 Ce banc ne valide pas à lui seul un flux ni le cycle des modes d’écran. Le manifeste
 signé sélectionne maintenant explicitement le paquet natif avec `moteur_natif`.
 
-## Première association native
+## Première association native (v3)
 
-Le QR `ACCIO:2` garde les mêmes champs et la même présentation que `ACCIO:1`.
-Le code manuel garde SPAKE2 et ajoute `moteur: "natif"` à sa boîte authentifiée.
-L’application sonde le certificat QUIC, vérifie les 128 bits du QR ou les 256 bits
-de la boîte, puis épingle les 256 bits avant d’envoyer le jeton aléatoire du QR.
-La demande d’accès prouve la clé du téléphone et ne démarre aucun flux.
+QR code `ACCIO:3:<secret>:<empreinte>:<adresse>[:<port>]` (`src/association.rs`) : `secret`,
+80 bits aléatoires en base 32 (16 caractères) ; `empreinte`, 128 premiers bits du SHA-256 du
+certificat du moteur, base 32 ; `adresse`, IPv4 en hexadécimal ; `port`, seulement s'il diffère
+de 48989. Plus de code à 4 chiffres. Le code manuel donne le même `secret` dans sa boîte.
 
-Le compagnon accepte une seule demande locale directe portant ce jeton. Il donne
-à l’API administrative l’empreinte et le nom observés, revérifiés avant approbation.
-L’identifiant numérique de la file peut être zéro et ne constitue aucune preuve.
-Les routes de lecture et d’approbation sont présentes dans le profil embarqué ;
-elles restent protégées par le contrôle administratif local. Une demande ambiguë,
-relayée ou issue d’une page est refusée. L’annulation et l’approbation sont sérialisées.
+Le secret ne circule jamais. Les deux côtés tirent de son texte la clé d'association
+(`securite/src/association.rs`) :
+
+- `K = Argon2id(secret, sel = "Accio PC association 3\0" ‖ 16 premiers octets de l'empreinte)`,
+  RFC 9106, version 0x13, 64 Mio, 3 passes, 4 voies, 32 octets ;
+- nom de la demande d'appairage : base 32 des 10 premiers octets de
+  `HMAC-SHA-256(K, "Accio PC association 3 nom")` (16 caractères) ;
+- preuve du rôle `A` (appli) ou `P` (PC) : `HMAC-SHA-256(K, "Accio PC association 3 preuve\0" ‖
+  rôle ‖ exportateur)`, exportateur TLS de la connexion du canal (étiquette
+  `EXPORTER-Accio-association-v3`, 32 octets, sans contexte).
+
+Déroulé :
+
+1. L’application sonde le certificat QUIC du moteur, vérifie les 128 bits du QR ou les 256 bits
+   de la boîte, puis envoie sa demande d’accès sous le nom tiré de `K`. Cette demande prouve la
+   clé du téléphone et ne démarre aucun flux. Elle attend l’approbation (15 s au plus).
+2. Pendant ce temps, l’application ouvre le canal (TLS 1.3 hybride, certificat du moteur
+   vérifié par son SHA-256 complet, SNI de l’identité native) avec son certificat d’appareil,
+   encore inconnu du moteur. Pendant une association, et seulement pendant elle, le PC laisse
+   entrer ce certificat pour une seule chose : préambule `ACCIOPQ1` exigé, puis
+   `ACCIOASSOC3 <preuve A en 64 chiffres hexadécimaux>\n`. Toute autre demande reçoit
+   `ACCIOASSOC3 refus\n`.
+3. Preuve fausse : `ACCIOASSOC3 refus\n`, comptée ; au 5e échec l’association s’arrête
+   (`bloquee`). Preuve juste : le PC cherche jusqu’à 8 s la demande d’appairage au nom attendu
+   **et** à l’empreinte du certificat de cette connexion, locale, directe, unique. Une autre
+   demande au même nom (le nom a pu être observé) arrête tout. Il l’approuve (tous les droits,
+   sans échéance ; empreinte et nom revérifiés par le moteur), puis répond
+   `ACCIOASSOC3 <preuve P>\n`.
+4. L’application vérifie la preuve du PC. Fausse ou absente : le PC n’est pas gardé, sa clé
+   ML-DSA-87 retenue au préambule est oubliée. Juste : elle garde le PC, sa clé ML-DSA-87 et le
+   certificat du canal, puis attend les métadonnées authentifiées du canal comme avant.
+
+Un intermédiaire capable de se faire passer pour le moteur (clé classique cassée) voit au plus
+le nom de la demande. Il ne sait produire aucune preuve : `K` exige le secret, et chaque preuve
+ne vaut que pour sa connexion. Le PC n’approuve donc jamais son certificat, et l’application
+refuse un PC qui ne prouve pas. Tout est symétrique (Argon2id, HMAC-SHA-256) : un ordinateur
+quantique n’y gagne qu’une recherche de Grover sur 80 bits d’Argon2id, hors de portée en
+5 minutes. L’annulation et l’approbation sont sérialisées.
 
 Sur un PC migré, le canal conserve le certificat historique par défaut. Le SNI
 `accio.<32 premiers chiffres hexadécimaux du SHA-256>.<32 suivants>` sélectionne
@@ -377,8 +407,9 @@ L’application récupère le certificat complet en vérifiant son SHA-256, puis
 les métadonnées authentifiées du canal Accio avant de terminer l’association.
 
 Le banc réel `association_native_par_code_manuel_et_annulation` vérifie le code
-manuel, le refus d’un mauvais jeton, l’annulation, l’approbation, le canal TLS et
-la révocation persistante après relance. Ce banc ne lance aucun flux et n’installe
+manuel, le refus d’un mauvais nom de demande, l’annulation, la preuve d’association sur le
+canal pendant la demande QUIC, l’approbation, le canal TLS et la révocation persistante après
+relance. Il n’est pas lancé par la compilation GitHub. Ce banc ne lance aucun flux et n’installe
 aucun pilote. Les essais physiques iPhone et les performances restent distincts.
 Le lanceur fournit une clé RSA 2048 éphémère au format PKCS#8 PEM dans
 `ACCIO_NATIVE_PAIRING_RSA_KEY`, sous des permissions administrateur/SYSTEM,

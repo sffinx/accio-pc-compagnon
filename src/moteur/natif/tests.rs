@@ -12,7 +12,7 @@ const ETAT: &str =
     r#"{"enabled":true,"armed":true,"pin":"4321","expires_in_secs":300,"paired_clients":0}"#;
 
 #[test]
-fn association_native_lie_le_jeton_et_le_certificat() {
+fn association_native_lie_le_nom_et_le_certificat_prouve() {
     let jeton = "ABCDEFGHIJKLMNOP";
     let fp = "42".repeat(32);
     let demande = json!({"id":0,"name":jeton,"fingerprint":fp,"source":"lan",
@@ -38,12 +38,17 @@ fn association_native_lie_le_jeton_et_le_certificat() {
         false,
     );
     let natif = Natif::ouvrir(cert, port, JETON).unwrap();
-    assert_eq!(natif.approuver_jeton(jeton, "iPhone").unwrap(), Some(fp));
+    assert_eq!(
+        natif
+            .approuver_demande(jeton, &[0x42; 32], "iPhone")
+            .unwrap(),
+        Some(fp)
+    );
     fil.join().unwrap();
 }
 
 #[test]
-fn association_native_refuse_les_demandes_ambigues_ou_relayees() {
+fn association_native_refuse_les_demandes_ambigues_relayees_ou_d_un_autre_appareil() {
     let jeton = "ABCDEFGHIJKLMNOP";
     let demande = json!({"id":7,"name":jeton,"fingerprint":"42".repeat(32),
         "source":"lan","relayed":false,"unfamiliar_origin":false,"origin":null});
@@ -54,6 +59,8 @@ fn association_native_refuse_les_demandes_ambigues_ou_relayees() {
         ("unfamiliar_origin", json!(true)),
         ("origin", json!("https://example.invalid")),
         ("fingerprint", json!("bad")),
+        // Le nom a pu être observé : la demande d'un autre appareil au même nom arrête tout
+        ("fingerprint", json!("43".repeat(32))),
     ] {
         let mut d = demande.clone();
         d[cle] = valeur;
@@ -72,7 +79,7 @@ fn association_native_refuse_les_demandes_ambigues_ou_relayees() {
         assert!(
             Natif::ouvrir(cert, port, JETON)
                 .unwrap()
-                .approuver_jeton(jeton, "iPhone")
+                .approuver_demande(jeton, &[0x42; 32], "iPhone")
                 .is_err()
         );
         fil.join().unwrap();
@@ -91,7 +98,7 @@ fn association_native_refuse_les_demandes_ambigues_ou_relayees() {
     assert_eq!(
         Natif::ouvrir(cert, port, JETON)
             .unwrap()
-            .approuver_jeton(jeton, "iPhone")
+            .approuver_demande(jeton, &[0x42; 32], "iPhone")
             .unwrap(),
         None
     );
