@@ -1208,7 +1208,10 @@ fn environnement_natif(
         ("PUNKTFUNK_PAD_AUDIO", "0"),
         ("PUNKTFUNK_AUDIO_OUTPUT_MODE", "follow_default"),
         ("PUNKTFUNK_SOURCE", "virtual"),
-    ] {
+    ]
+    .into_iter()
+    .chain(crate::moteur::natif::ENCODAGE)
+    {
         variables.push((cle.into(), valeur.into()));
     }
     variables.push((
@@ -1649,6 +1652,7 @@ mod tests_installation {
         assert!(entrees.contains(&r"PUNKTFUNK_CONFIG_DIR=C:\Essai privé\natif"));
         assert!(entrees.contains(&r"PUNKTFUNK_CAPTURE_MONITOR=\\.\DISPLAY12"));
         assert!(entrees.contains(&"PUNKTFUNK_CAPTURE_CONTEXT=session-user"));
+        assert!(entrees.contains(&"PUNKTFUNK_VBV_FRAMES=4"));
         assert!(!texte.contains("MGMT_TOKEN"));
         assert!(!texte.contains("NO_PAIRING"));
         assert!(!texte.contains("secret hérité"));

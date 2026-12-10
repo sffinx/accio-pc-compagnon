@@ -64,6 +64,7 @@ fn commande_pour(moteur: &Path, dossier: &Path, base: u16, moniteur: &str) -> Co
             ("PUNKTFUNK_AUDIO_OUTPUT_MODE", "follow_default"),
             ("PUNKTFUNK_SOURCE", "virtual"),
         ])
+        .envs(crate::moteur::natif::ENCODAGE)
         .env("PUNKTFUNK_CONFIG_DIR", dossier);
     commande
 }

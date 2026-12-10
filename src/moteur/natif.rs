@@ -3,6 +3,13 @@
 
 use super::{CertificateDer, Deserialize, Moteur, json};
 
+/// Réglages d'encodage communs à tous les lancements du moteur.
+///
+/// `PUNKTFUNK_VBV_FRAMES` : une image complète peut prendre la place de 4 images. Avec une
+/// seule (réglage d'origine), l'image complète du début ou du retour dans l'appli tient dans
+/// 52 Ko à 25 Mb/s et 60 i/s : elle arrive floue en 2442 × 1230.
+pub const ENCODAGE: [(&str, &str); 1] = [("PUNKTFUNK_VBV_FRAMES", "4")];
+
 pub struct Natif {
     controle: Moteur,
 }
