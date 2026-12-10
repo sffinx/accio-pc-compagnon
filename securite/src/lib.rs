@@ -5,6 +5,7 @@
 //!
 //! - [`publication`] : signature hybride des mises à jour, Ed25519 et ML-DSA-87 exigées toutes
 //!   les deux.
+//! - [`tls`] : TLS 1.3 et échange de clés hybride imposés sur les canaux d'Accio PC, sans repli.
 //!
 //! Règles : algorithmes normalisés seulement (FIPS 203 ML-KEM, FIPS 204 ML-DSA, RFC 8032 Ed25519,
 //! RFC 10024 pour les échanges hybrides de TLS 1.3), bibliothèque aws-lc-rs. Aucune
@@ -13,3 +14,4 @@
 #![forbid(unsafe_code)]
 
 pub mod publication;
+pub mod tls;

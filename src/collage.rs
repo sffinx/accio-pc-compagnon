@@ -218,14 +218,15 @@ impl Partage {
 
     fn config_tls(self: &Arc<Self>) -> Result<Arc<ServerConfig>, String> {
         let identite = self.hote.identite()?;
-        let fournisseur = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
+        // TLS 1.3 et échange hybride seulement (`accio_pc_securite::tls`) : aucun repli classique.
+        let fournisseur = accio_pc_securite::tls::fournisseur_partage();
         let verificateur = Arc::new(AppareilAppaire {
             hote: Arc::clone(&self.hote),
             algorithmes: fournisseur.signature_verification_algorithms,
         });
         let resolver = IdentitesTls::nouveau(&identite, self.hote.identite_native().as_deref())?;
         let mut config = ServerConfig::builder_with_provider(fournisseur)
-            .with_safe_default_protocol_versions()
+            .with_protocol_versions(accio_pc_securite::tls::VERSIONS)
             .map_err(|e| format!("TLS : {e}"))?
             .with_client_cert_verifier(verificateur)
             .with_cert_resolver(Arc::new(resolver));
@@ -649,12 +650,23 @@ fn servir_tls(p: &Arc<Partage>, sock: TcpStream, debut: Instant) {
     };
     if let Err(e) = canal.poignee_de_main() {
         // Certificat inconnu ou retiré, ou simple coupure : rien de plus au journal
-        let raison = if e.to_string().contains("ApplicationVerificationFailure") {
+        let texte = e.to_string();
+        let raison = if texte.contains("ApplicationVerificationFailure") {
             "appareil inconnu ou retiré".to_owned()
+        } else if texte.contains("NoKxGroupsInCommon") || texte.contains("UnsupportedVersion") {
+            "client sans échange TLS 1.3 hybride post-quantique".to_owned()
         } else {
             format!("poignée de main TLS : {}", erreur_io(&e))
         };
         p.refuser(&raison);
+        return;
+    }
+    // Défense en profondeur : le fournisseur n'admet déjà que les groupes hybrides.
+    if let Err(e) = accio_pc_securite::tls::verifier_connexion(
+        canal.conn.negotiated_key_exchange_group().map(|g| g.name()),
+        canal.conn.protocol_version(),
+    ) {
+        p.refuser(&e);
         return;
     }
     let certificat = canal
@@ -1081,13 +1093,13 @@ pub mod client {
         cle: PrivateKeyDer<'static>,
         nom: String,
     ) -> Result<BufReader<Flux>, String> {
-        let fournisseur = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
+        let fournisseur = accio_pc_securite::tls::fournisseur_partage();
         let epingle = Arc::new(crate::moteur::CertificatEpingle {
             attendu: certificat_pc,
             algorithmes: fournisseur.signature_verification_algorithms,
         });
         let config = ClientConfig::builder_with_provider(fournisseur)
-            .with_safe_default_protocol_versions()
+            .with_protocol_versions(accio_pc_securite::tls::VERSIONS)
             .map_err(|e| format!("TLS : {e}"))?
             .dangerous()
             .with_custom_certificate_verifier(epingle)
@@ -2175,20 +2187,24 @@ mod tests {
     }
 
     #[test]
-    fn canal_accepte_les_clients_classiques_tls12_et_tls13() {
+    fn canal_refuse_les_clients_sans_echange_hybride() {
         use rustls::{ClientConfig, ClientConnection, StreamOwned};
-        for version in [&rustls::version::TLS13, &rustls::version::TLS12] {
+        for groupes in [
+            &[rustls::NamedGroup::secp256r1][..],
+            &[rustls::NamedGroup::X25519],
+            &[rustls::NamedGroup::X25519, rustls::NamedGroup::secp384r1],
+        ] {
             let b = Banc::nouveau();
             let mut fournisseur = rustls::crypto::aws_lc_rs::default_provider();
             fournisseur
                 .kx_groups
-                .retain(|g| g.name() == rustls::NamedGroup::secp256r1);
+                .retain(|g| groupes.contains(&g.name()));
             let epingle = Arc::new(crate::moteur::CertificatEpingle {
                 attendu: b.hote.pc.certificat.clone(),
                 algorithmes: fournisseur.signature_verification_algorithms,
             });
             let config = ClientConfig::builder_with_provider(Arc::new(fournisseur))
-                .with_protocol_versions(&[version])
+                .with_protocol_versions(&[&rustls::version::TLS13])
                 .unwrap()
                 .dangerous()
                 .with_custom_certificate_verifier(epingle)
@@ -2201,18 +2217,19 @@ mod tests {
                 .set_read_timeout(Some(Duration::from_secs(5)))
                 .unwrap();
             let mut flux = BufReader::new(StreamOwned::new(connexion, socket));
-            client::envoyer(&mut flux, b"MBSEQ1\n").unwrap();
-            assert_eq!(client::ligne(&mut flux).unwrap(), "MBSEQ 0");
-            assert_eq!(
-                flux.get_ref().conn.protocol_version(),
-                Some(version.version)
-            );
-            assert_eq!(
-                flux.get_ref()
-                    .conn
-                    .negotiated_key_exchange_group()
-                    .map(|g| g.name()),
-                Some(rustls::NamedGroup::secp256r1)
+            // Appareil appairé, mais échange classique : refusé avant toute demande
+            let refuse = client::envoyer(&mut flux, b"MBSEQ1\n").is_err()
+                || client::ligne(&mut flux).is_err();
+            assert!(refuse, "{groupes:?} accepté");
+            let fin = Instant::now() + Duration::from_secs(5);
+            while !b.journal().contains("hybride") && Instant::now() < fin {
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            assert!(
+                b.journal()
+                    .contains("client sans échange TLS 1.3 hybride post-quantique"),
+                "{}",
+                b.journal()
             );
         }
     }

@@ -35,6 +35,8 @@ name = "accio-pc-securite"
 version = "0.1.0"
 dependencies = [
  "aws-lc-rs",
+ "rcgen",
+ "rustls",
 ]
 
 [[package]]
