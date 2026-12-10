@@ -35,3 +35,10 @@ le contrôle HTTPS épinglé et le canal Accio fonctionnent, un client synthéti
 reçoit 30 images H.264 et 30 blocs audio puis est révoqué. Ce test court ne mesure
 pas la parité de fluidité sur iPhone. Les tests de stockage du compte sont ignorés
 sur le runner administrateur ; leur exécution locale explicite est consignée.
+
+Échange de clés : `accio.patch` limite le fournisseur TLS des pairs Punktfunk
+(`crates/core/punktfunk-core/src/tls/kx.rs`) aux groupes hybrides de la RFC 10024,
+SecP384r1MLKEM1024 d’abord, puis X25519MLKEM768 et SecP256r1MLKEM768. Il sert à la
+session QUIC et à l’administration HTTPS. Un pair sans groupe hybride échoue à la
+poignée de main, sans repli classique ; les essais du module vérifient les refus
+dans les deux sens.
