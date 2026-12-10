@@ -2369,7 +2369,7 @@ index ce796ad..2b78719 100644
          ev.kind,
          InputKind::KeyUp | InputKind::MouseButtonUp | InputKind::TouchUp | InputKind::TextInput
 diff --git a/crates/host/punktfunk-host/src/native/handshake.rs b/crates/host/punktfunk-host/src/native/handshake.rs
-index 0a414ee..298c983 100644
+index 0a414ee..2417a61 100644
 --- a/crates/host/punktfunk-host/src/native/handshake.rs
 +++ b/crates/host/punktfunk-host/src/native/handshake.rs
 @@ -717,6 +717,26 @@ pub(super) async fn negotiate(
@@ -2383,7 +2383,7 @@ index 0a414ee..298c983 100644
 +    let chroma = if chroma.is_444()
 +        && joined.is_none()
 +        && thin_for_444(
-+            hello.bitrate_kbps,
++            super::bitrate::resolve_bitrate_kbps(hello.bitrate_kbps),
 +            hello.mode.width,
 +            hello.mode.height,
 +            hello.mode.refresh_hz,
@@ -2399,20 +2399,21 @@ index 0a414ee..298c983 100644
      if owner_stream
          .is_some_and(|o| crate::vdisplay::admission::joined_hdr(o, session_hdr).is_none())
      {
-@@ -2209,6 +2229,12 @@ fn pcm_parts(n: &Negotiation<'_>) -> bool {
+@@ -2209,6 +2229,13 @@ fn pcm_parts(n: &Negotiation<'_>) -> bool {
              .has(punktfunk_core::quic::v2::registry::FEATURE_PCM_PARTS)
  }
  
-+/// `kbps` (0 = the host picks) spread over `w`x`h` at `hz` gives under 0.05 bit per pixel.
++/// `kbps` (the resolved rate: an automatic session is priced at the host's default) spread over
++/// `w`x`h` at `hz` gives under 0.05 bit per pixel.
 +fn thin_for_444(kbps: u32, w: u32, h: u32, hz: u32) -> bool {
 +    let pixels = u64::from(w) * u64::from(h) * u64::from(hz.max(1));
-+    kbps != 0 && pixels != 0 && u64::from(kbps) * 1000 * 20 < pixels
++    pixels != 0 && u64::from(kbps) * 1000 * 20 < pixels
 +}
 +
  #[cfg(test)]
  pub(crate) mod tests {
      use super::*;
-@@ -2788,6 +2814,14 @@ pub(crate) mod tests {
+@@ -2788,6 +2815,15 @@ pub(crate) mod tests {
  
      /// The 10-bit verdict is asked once for both gates, and only when a gate that needs it is
      /// open.
@@ -2421,7 +2422,8 @@ index 0a414ee..298c983 100644
 +        // Mobile data saving (6 Mb/s, 60 Hz) is thin; a Wi-Fi 25 Mb/s at 120 Hz is not.
 +        assert!(super::thin_for_444(6_000, 2442, 1230, 60));
 +        assert!(!super::thin_for_444(25_000, 2442, 1230, 120));
-+        assert!(!super::thin_for_444(0, 2442, 1230, 120));
++        assert!(!super::thin_for_444(20_000, 2442, 1230, 120), "an automatic session at the default");
++        assert!(super::thin_for_444(20_000, 3840, 2160, 60), "4K60 at the default rate");
 +    }
 +
      #[test]
