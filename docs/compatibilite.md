@@ -33,6 +33,8 @@ absent de ce PC de développement : à signaler à chaque version).
 | Aucun encodeur matériel | Encodage logiciel limité à 30 i/s, message clair (conception 9) | fait pour le moteur : `encoder = software` sans carte connue, et si l'encodeur choisi échoue, le moteur essaie lui-même les autres, logiciel compris. Limite à 30 i/s et message : à faire (interface et appli) |
 | Carte sans HEVC | H.264 | fait : le moteur n'annonce HEVC que si l'encodeur le prend en charge (`hevc_mode` par défaut), l'appareil passe alors en H.264 ; ici impossible (la RTX 3070 encode HEVC) |
 | Processeurs AMD ou Intel, vieux ou récents | Rien de spécifique au processeur dans le code ; Windows 11 garantit le minimum | fait |
+| Carte qui encode l'AV1 : NVIDIA RTX 40 et 50, AMD Radeon RX 7000 et 9000 ou Ryzen 7040 et plus récents, Intel Arc ou Core Ultra | Le moteur sonde l'encodeur (NVENC, AMF, Quick Sync) et n'annonce l'AV1 que s'il s'ouvre. L'appli le demande quand l'iPhone prouve qu'il le décode par le matériel (A17 Pro, M3 et plus récents) et que la couleur complète 4:4:4 n'est pas demandée ; sinon HEVC, puis H.264. Négociation du protocole commun, la même pour Android, macOS et Linux | fait (appli) ; ici impossible : la RTX 3070 (Ampere) n'encode pas l'AV1, ce PC reste en HEVC |
+| Débit de la session | Débit automatique du moteur sous le plafond de l'appli (réglage, 6 Mb/s en mode données, 4 Mb/s en mode économie d'iOS) : il baisse quand le réseau faiblit | fait (appli) ; simulé, essai réel à faire |
 
 ## Écrans
 
