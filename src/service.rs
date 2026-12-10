@@ -1654,6 +1654,7 @@ mod tests_installation {
         assert!(entrees.contains(&"PUNKTFUNK_CAPTURE_CONTEXT=session-user"));
         assert!(entrees.contains(&"PUNKTFUNK_VBV_FRAMES=4"));
         assert!(entrees.contains(&"PUNKTFUNK_NVENC_CLOCK_BOOST=1"));
+        assert!(entrees.contains(&"PUNKTFUNK_NVENC_PRESET=4"));
         assert!(!texte.contains("MGMT_TOKEN"));
         assert!(!texte.contains("NO_PAIRING"));
         assert!(!texte.contains("secret hérité"));
