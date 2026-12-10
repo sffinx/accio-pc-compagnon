@@ -126,6 +126,15 @@ pub trait Hote: Send + Sync + 'static {
     ) -> Result<Option<String>, String> {
         Err("association indisponible".into())
     }
+    /// Un appareil déjà pleinement autorisé a prouvé l'association (l'appli avait oublié ce PC) :
+    /// rien à approuver au moteur, l'association se termine sous son nom.
+    fn reprendre_association(
+        &self,
+        _en_cours: &Arc<EnCours>,
+        _appareil: &str,
+    ) -> Result<(), String> {
+        Err("association indisponible".into())
+    }
     /// Preuve d'association fausse
     fn preuve_association_fausse(&self, _en_cours: &Arc<EnCours>) {}
     /// Code manuel de l'association en cours
@@ -653,7 +662,7 @@ fn servir_tls(p: &Arc<Partage>, sock: TcpStream, debut: Instant) {
         Some(Ok(Some(trouve))) => trouve,
         Some(Ok(None)) => {
             match (p.hote.association(), certificat) {
-                (Some(en_cours), Some(c)) => servir_association(p, canal, &en_cours, &c),
+                (Some(en_cours), Some(c)) => servir_association(p, canal, &en_cours, &c, None),
                 _ => p.refuser("appareil inconnu ou retiré"),
             }
             return;
@@ -663,15 +672,28 @@ fn servir_tls(p: &Arc<Partage>, sock: TcpStream, debut: Instant) {
             return;
         }
     };
+    let certificat = certificat.unwrap_or_default();
+    // Pendant une association, un appareil déjà appairé peut se réassocier (l'appli a oublié ce
+    // PC) : préambule hybride exigé de tous.
+    if let Some(en_cours) = p.hote.association() {
+        servir_association(p, canal, &en_cours, &certificat, Some((appareil, pq)));
+        return;
+    }
     let mut lecteur = BufReader::new(canal);
-    let r = match preambule_hybride(p, &mut lecteur, pq, false) {
-        Ok(Some(entete)) => demande(
-            p,
-            &mut lecteur,
-            &appareil,
-            certificat.as_deref().unwrap_or_default(),
-            entete,
-        ),
+    let preambule = preambule_hybride(p, &mut lecteur, pq, false);
+    servir_demande(p, lecteur, &appareil, &certificat, preambule);
+}
+
+/// Demande ordinaire d'un appareil appairé, après le préambule hybride
+fn servir_demande(
+    p: &Arc<Partage>,
+    mut lecteur: BufReader<Canal>,
+    appareil: &str,
+    certificat: &[u8],
+    preambule: Result<Option<String>, String>,
+) {
+    let r = match preambule {
+        Ok(Some(entete)) => demande(p, &mut lecteur, appareil, certificat, entete),
         // Sonde d'accessibilité ou PC refusé par l'appareil : simple fermeture, pas un refus.
         Ok(None) => Err("connexion fermée".into()),
         Err(e) => {
@@ -774,21 +796,42 @@ const ENTETE_ASSOCIATION: &str = "ACCIOASSOC3 ";
 /// prouve, sur cette connexion à échange hybride, qu'il a vu le QR code. Préambule hybride
 /// exigé, puis `ACCIOASSOC3 <preuve>`. Le PC approuve alors la demande d'appairage de ce même
 /// certificat et répond `ACCIOASSOC3 <sa preuve>`, ou `ACCIOASSOC3 refus`. Ou bien
-/// `ACCIOCODE2` : le code manuel ([`servir_code`]). Rien d'autre n'est servi à cet appareil
-/// avant son approbation.
-fn servir_association(p: &Arc<Partage>, canal: Canal, en_cours: &Arc<EnCours>, certificat: &[u8]) {
+/// `ACCIOCODE2` : le code manuel ([`servir_code`]). Rien d'autre n'est servi à un appareil
+/// inconnu avant son approbation. Un appareil déjà appairé (`connu`) passe par ici pendant
+/// l'association : préambule exigé, puis réassociation, code manuel ou demande ordinaire.
+fn servir_association(
+    p: &Arc<Partage>,
+    canal: Canal,
+    en_cours: &Arc<EnCours>,
+    certificat: &[u8],
+    connu: Option<(String, IdentitePq)>,
+) {
     let mut lecteur = BufReader::new(canal);
-    let (entete, issue) = match preambule_hybride(p, &mut lecteur, IdentitePq::Aucune, true) {
+    let pq = connu.as_ref().map_or(IdentitePq::Aucune, |(_, pq)| *pq);
+    let (entete, issue) = match preambule_hybride(p, &mut lecteur, pq, true) {
         // Sonde : simple fermeture
         Ok(None) => (ENTETE_ASSOCIATION, Ok(None)),
         Ok(Some(e)) if e == code_manuel::ENTETE => {
             let entete = code_manuel::ENTETE;
             (entete, servir_code(p, &mut lecteur).map(|()| None))
         }
-        Ok(Some(e)) => (
-            ENTETE_ASSOCIATION,
-            prouver_association(p, &mut lecteur, en_cours, certificat, &e),
-        ),
+        Ok(Some(e)) => match &connu {
+            Some((appareil, _)) if !e.starts_with(ENTETE_ASSOCIATION) => {
+                servir_demande(p, lecteur, appareil, certificat, Ok(Some(e)));
+                return;
+            }
+            _ => (
+                ENTETE_ASSOCIATION,
+                prouver_association(
+                    p,
+                    &mut lecteur,
+                    en_cours,
+                    certificat,
+                    connu.as_ref().map(|(a, _)| a.as_str()),
+                    &e,
+                ),
+            ),
+        },
         Err(e) => (ENTETE_ASSOCIATION, Err(e)),
     };
     let reponse = match &issue {
@@ -879,12 +922,14 @@ fn hex(octets: &[u8]) -> String {
     octets.iter().map(|b| format!("{b:02x}")).collect()
 }
 
-/// La preuve du PC si l'appareil a prouvé l'association et que sa demande est approuvée.
+/// La preuve du PC si l'appareil a prouvé l'association et que sa demande est approuvée, ou
+/// qu'il est déjà appairé (`connu`, son nom).
 fn prouver_association(
     p: &Arc<Partage>,
     lecteur: &mut BufReader<Canal>,
     en_cours: &Arc<EnCours>,
     certificat: &[u8],
+    connu: Option<&str>,
     entete: &str,
 ) -> Result<Option<[u8; association::PREUVE]>, String> {
     let recue = entete
@@ -903,6 +948,11 @@ fn prouver_association(
     if !en_cours.cle().verifier(Role::Appareil, &ex, &recue) {
         p.hote.preuve_association_fausse(en_cours);
         return Err("preuve d'association fausse".into());
+    }
+    // Déjà pleinement autorisé : le moteur accorde sa demande sans attente, rien à approuver.
+    if let Some(appareil) = connu {
+        p.hote.reprendre_association(en_cours, appareil)?;
+        return Ok(Some(en_cours.cle().preuve(Role::Pc, &ex)));
     }
     let fin = Instant::now() + ATTENTE_DEMANDE;
     loop {
@@ -2060,6 +2110,10 @@ impl Hote for HoteService {
             .approuver_association(en_cours, &preuve::empreinte(certificat))
     }
 
+    fn reprendre_association(&self, en_cours: &Arc<EnCours>, appareil: &str) -> Result<(), String> {
+        self.coeur.reprendre_association(en_cours, appareil)
+    }
+
     fn preuve_association_fausse(&self, en_cours: &Arc<EnCours>) {
         self.coeur.preuve_association_fausse(en_cours);
     }
@@ -2226,6 +2280,19 @@ mod tests {
                 .expect("verrou")
                 .push((certificat.to_vec(), "iPhone 2".into()));
             Ok(Some("iPhone 2".into()))
+        }
+        fn reprendre_association(
+            &self,
+            en_cours: &Arc<EnCours>,
+            appareil: &str,
+        ) -> Result<(), String> {
+            let mut a = self.association.lock().expect("verrou");
+            if !a.as_ref().is_some_and(|x| Arc::ptr_eq(x, en_cours)) {
+                return Err("association terminée".into());
+            }
+            *a = None;
+            self.journal(&format!("Association reprise : {appareil}"));
+            Ok(())
         }
         fn preuve_association_fausse(&self, _en_cours: &Arc<EnCours>) {
             self.preuves_fausses.fetch_add(1, Ordering::AcqRel);
@@ -2787,6 +2854,43 @@ mod tests {
         // Association terminée : un autre inconnu est de nouveau refusé.
         assert!(b.refuse(&Certifie::nouveau("iphone-3")));
         assert!(b.journal().contains("appareil inconnu ou retiré"));
+    }
+
+    /// Un appareil déjà appairé dont l'appli a oublié le PC se réassocie : le moteur accorde
+    /// déjà sa demande, la preuve suffit. Pendant l'association, ses demandes ordinaires passent
+    /// avec le préambule hybride et seulement avec lui.
+    #[test]
+    fn association_v3_reprend_un_appareil_deja_appaire() {
+        let b = Banc::nouveau();
+        pc_hybride(&b);
+        let appli = signataire_mldsa();
+        let empreinte_pc = preuve::empreinte(&b.hote.pc.certificat);
+        let en_cours = Arc::new(EnCours::nouvelle("ABCDEFGHIJKLMNOP", &empreinte_pc).unwrap());
+        *b.hote.association.lock().unwrap() = Some(Arc::clone(&en_cours));
+        // Sans préambule : refus pendant l'association.
+        let mut f = b.client(&b.iphone).unwrap();
+        client::envoyer(&mut f, b"MBSEQ1\n").unwrap();
+        assert_eq!(client::ligne(&mut f).unwrap(), "ACCIOASSOC3 refus");
+        // Avec : la demande ordinaire est servie.
+        let mut f = b.client(&b.iphone).unwrap();
+        client::prouver(&mut f, &appli).unwrap();
+        client::envoyer(&mut f, b"MBSEQ1\n").unwrap();
+        assert!(client::ligne(&mut f).unwrap().starts_with("MBSEQ "));
+        // Mauvais secret : refus, compté.
+        let autre = EnCours::nouvelle("ABCDEFGHIJKLMNOQ", &empreinte_pc).unwrap();
+        let mut f = b.client(&b.iphone).unwrap();
+        assert!(client::associer(&mut f, &appli, autre.cle()).is_err());
+        assert_eq!(b.hote.preuves_fausses.load(Ordering::Acquire), 1);
+        assert!(b.hote.association.lock().unwrap().is_some());
+        // Bon secret : réassocié sans demande au moteur, preuve du PC vérifiée.
+        let mut f = b.client(&b.iphone).unwrap();
+        client::associer(&mut f, &appli, en_cours.cle()).unwrap();
+        assert!(b.hote.association.lock().unwrap().is_none());
+        assert!(b.journal().contains("Association reprise : iPhone"));
+        // Association terminée : la demande ordinaire passe de nouveau sans préambule.
+        let mut f = b.client(&b.iphone).unwrap();
+        client::envoyer(&mut f, b"MBSEQ1\n").unwrap();
+        assert!(client::ligne(&mut f).unwrap().starts_with("MBSEQ "));
     }
 
     #[test]

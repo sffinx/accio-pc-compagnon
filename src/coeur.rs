@@ -902,6 +902,33 @@ impl Coeur {
         issue.map(|_| Some(nom))
     }
 
+    /// Appareil déjà appairé et pleinement autorisé qui a prouvé l'association (l'appli avait
+    /// oublié ce PC) : le moteur accorde déjà sa demande, rien à approuver. L'association se
+    /// termine sous son nom.
+    pub fn reprendre_association(
+        &self,
+        en_cours: &Arc<EnCours>,
+        appareil: &str,
+    ) -> Result<(), String> {
+        let place = self
+            .association
+            .lock()
+            .map_err(|_| "verrou de l'association")?;
+        if en_cours.annulee() || !place.as_ref().is_some_and(|x| Arc::ptr_eq(x, en_cours)) {
+            return Err("association terminée".into());
+        }
+        self.modifier(|e| {
+            e.association = EtatAssociation {
+                etat: "appaire",
+                appareil: Some(appareil.to_owned()),
+            }
+        });
+        self.journal("Association : appareil déjà appairé, prouvé de nouveau");
+        drop(place);
+        self.liberer_association(en_cours);
+        Ok(())
+    }
+
     /// Preuve d'association fausse sur le canal : après trop d'échecs, l'association s'arrête
     pub fn preuve_association_fausse(&self, en_cours: &Arc<EnCours>) {
         let echecs = en_cours.echec();

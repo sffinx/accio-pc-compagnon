@@ -401,6 +401,12 @@ Déroulé :
    ML-DSA-87 retenue au préambule est oubliée. Juste : elle garde le PC, sa clé ML-DSA-87 et le
    certificat du canal, puis attend les métadonnées authentifiées du canal comme avant.
 
+Réassociation d’un téléphone déjà appairé (l’application a oublié ce PC, l’identité du
+téléphone reste la même) : le moteur accorde sa demande d’accès sans attente. Pendant une
+association, le canal exige le préambule `ACCIOPQ1` de tout appareil, appairé ou non ; un
+appareil déjà pleinement autorisé qui prouve l’association la termine sous son nom (`appaire`),
+sans approbation au moteur, et reçoit la preuve du PC. Ses demandes ordinaires restent servies.
+
 Un intermédiaire capable de se faire passer pour le moteur (clé classique cassée) voit au plus
 le nom de la demande. Il ne sait produire aucune preuve : `K` exige le secret, et chaque preuve
 ne vaut que pour sa connexion. Le PC n’approuve donc jamais son certificat, et l’application
