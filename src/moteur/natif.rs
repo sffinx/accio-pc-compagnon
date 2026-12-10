@@ -8,8 +8,12 @@ use super::{CertificateDer, Deserialize, Moteur, json};
 /// `PUNKTFUNK_VBV_FRAMES` : une image complète peut prendre la place de 4 images. Avec une
 /// seule (réglage d'origine), l'image complète du début ou du retour dans l'appli tient dans
 /// 52 Ko à 25 Mb/s et 60 i/s : elle arrive floue en 2442 × 1230.
-pub const ENCODAGE: [(&str, &str); 2] = [
+pub const ENCODAGE: [(&str, &str); 3] = [
     ("PUNKTFUNK_VBV_FRAMES", "4"),
+    // Carte NVIDIA à pleine fréquence pendant une session : au repos, chaque image prenait
+    // 10 ms à encoder (2442 × 1230, RTX 3070), plus que les 8,3 ms d'une image à 120 i/s ;
+    // images en retard, pointeur lourd ou saccadé (2026-12-10). Sans effet sur les autres cartes.
+    ("PUNKTFUNK_NVENC_CLOCK_BOOST", "1"),
     // Écran virtuel au double du rythme de la session (valeur par défaut du moteur, fixée ici :
     // `ecran_virtuel` en déduit le rythme de la session pour régler l'écran du PC)
     (
