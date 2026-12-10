@@ -20,12 +20,12 @@ Le compagnon et l’installateur sont propriétaires. Le budget de signature des
 
 Si SmartScreen le propose, le testeur peut accepter « Exécuter quand même ». Si Smart App Control bloque l’application, le testeur peut choisir de le désactiver manuellement. Cette décision réduit la protection de l’ensemble du PC pendant la désactivation. Les versions de Windows 11 disposant des mises à jour correspondantes permettent de le réactiver sans réinstallation. [Paramètres SmartScreen](https://learn.microsoft.com/en-us/windows/security/operating-system-security/virus-and-threat-protection/microsoft-defender-smartscreen/available-settings) · [FAQ Smart App Control](https://support.microsoft.com/fr-fr/windows/security/threat-malware-protection/smart-app-control-frequently-asked-questions)
 
-L’installation du socle vérifie le manifeste Ed25519 et ses fichiers, puis contrôle le catalogue du pilote AccioVDD avec Windows. Si le pilote requis est refusé, la transaction annule les étapes engagées. L’installation de l’application pour le compte courant reste accessible séparément.
+L’installation du socle vérifie la signature hybride du manifeste (Ed25519 et ML-DSA-87) et ses fichiers, puis contrôle le catalogue du pilote AccioVDD avec Windows. Si le pilote requis est refusé, la transaction annule les étapes engagées. L’installation de l’application pour le compte courant reste accessible séparément.
 
 ## Application du compte
 
 `accio-pc application installer` installe l'exécutable courant dans le profil du compte
-connecté, avec son reçu SHA-256. Le même paquet fournit le moteur, le pont réseau et leurs licences dans le sous-dossier `Composants`. La signature Ed25519 du manifeste et les empreintes des fichiers sont vérifiées avant utilisation. Un second passage vérifie la copie. Le retrait se lance avec
+connecté, avec son reçu SHA-256. Le même paquet fournit le moteur, le pont réseau et leurs licences dans le sous-dossier `Composants`. La signature hybride du manifeste et les empreintes des fichiers sont vérifiées avant utilisation. Un second passage vérifie la copie. Le retrait se lance avec
 `accio-pc application retirer` depuis une copie extérieure au dossier installé. Il conserve
 les fichiers étrangers ou modifiés et reprend un retrait interrompu. Ces commandes s'exécutent
 sans élévation et sans installer de service ni de pilote.
@@ -75,9 +75,22 @@ données est transmis séparément aux composants.
 
 ## Paquets signés
 
-`mises_a_jour::verifier` vérifie la signature Ed25519 détachée de 64 octets sur les octets exacts
-du manifeste, avant de lire son JSON. Clé publique dans le code ; clé privée hors du dépôt.
-Les tests génèrent une clé distincte pour chaque scénario.
+`mises_a_jour::verifier` vérifie la signature hybride de `manifeste.sig` avant de lire le JSON
+(crate commune `securite/`, module `publication`). Le fichier fait exactement 4 691 octets :
+signature Ed25519 (64 octets) puis signature ML-DSA-87 (FIPS 204, 4 627 octets). Les deux
+signent le même message, le contexte `Accio PC - manifeste - signature hybride v2` suivi d'un
+octet nul, puis les octets exacts du manifeste. **Les deux doivent être valides** : une seule ne
+suffit jamais, et une ancienne signature Ed25519 sur le manifeste nu ne vaut pas pour ce format.
+Clés publiques dans le programme (`CLE_PUBLIQUE` et `ressources/publication-mldsa87.cle`) ;
+clés privées hors du dépôt. Tant que le fichier de la clé ML-DSA-87 ne contient que des zéros,
+aucun paquet n'est accepté. Les tests génèrent des clés distinctes pour chaque scénario.
+
+Passage de l'ancien format : un paquet reçu (installation, préparation, téléchargement) doit
+porter la signature hybride. Seule une version **déjà installée** sous `Versions`, ou le reçu de
+téléchargement qu'un ancien socle a écrit, peut encore porter la signature Ed25519 seule de
+64 octets. Elle se relit pour être remplacée, restaurée, nettoyée ou retirée, jamais pour
+activer une nouvelle version. Le nouveau reçu commence par l'en-tête
+`Accio PC - recu - signature hybride v2`.
 
 Le manifeste contient `schema` (1), `sequence`, `version` (trois entiers), `plateforme`
 (`x86_64-pc-windows-msvc`), `windows_minimum` et `fichiers`. Chaque fichier porte `chemin`,
@@ -117,9 +130,17 @@ chacun avec une à seize empreintes SHA-256 du certificat signataire autorisé p
 Les deux listes font partie du manifeste signé. Leur absence convient à un assemblage de
 développement. La vérification d'un paquet installable exige les deux listes. La copie
 des exécutables exige un dossier de version vide.
-Signer ensuite les octets exacts de `manifeste.json` avec la clé de
-publication Ed25519 et déposer la signature brute de 64 octets dans `manifeste.sig`. Toute
-modification ultérieure d'un binaire exige de régénérer le manifeste et sa signature.
+Signer ensuite `manifeste.json` avec l'outil de publication, jamais livré :
+`cargo run -p accio-pc-securite --features outil-publication --bin accio-publication -- signer <dossier>`.
+Il lit sur l'entrée standard deux lignes hexadécimales, la clé Ed25519 puis la clé ML-DSA-87
+(PKCS#8). Il refuse des clés autres que celles compilées dans le compagnon
+(`accio_pc_securite::publication::ACCIO`), puis écrit `manifeste.sig` après avoir revérifié les
+deux signatures avec ces clés. `verifier <dossier>` refait ce contrôle sur un paquet signé. Les clés privées
+ne touchent pas le disque en clair : l'appelant les déchiffre (DPAPI du compte) et les transmet
+par l'entrée standard. `generer-mldsa87 <fichier>` crée la clé ML-DSA-87 une seule fois, écrit
+la clé publique et rend la clé privée sur la sortie standard ; `empreinte <fichier>` affiche la
+SHA-256 d'une clé publique pour la comparer hors ligne. Toute modification ultérieure d'un
+binaire exige de régénérer le manifeste et sa signature.
 
 `accio-pc verifier-paquet <dossier>` contrôle le manifeste, la compatibilité Windows et le contenu
 du paquet sans installation. La vérification Authenticode du pilote intervient à sa propre étape.
@@ -203,7 +224,7 @@ de l’instance pour que le dossier du programme reste vérifiable après le dé
 ## Recherche automatique
 
 À la préparation d’un paquet, `-SourceMiseAJour` désigne le répertoire HTTPS qui contient le manifeste,
-sa signature et ses fichiers. La signature Ed25519 couvre aussi cette adresse. Pour un paquet de
+sa signature et ses fichiers. La signature hybride couvre aussi cette adresse. Pour un paquet de
 développement local, le paramètre est facultatif.
 
 L’installation avec source enregistre la tâche « Accio PC - mise à jour » dans le Planificateur

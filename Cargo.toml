@@ -9,20 +9,20 @@ repository = "https://github.com/sffinx/accio-pc-compagnon"
 publish = false
 
 [workspace]
-members = ["protocole"]
-default-members = [".", "protocole"]
+members = ["protocole", "securite"]
+default-members = [".", "protocole", "securite"]
 resolver = "3"
 
 [dependencies]
 accio-pc-protocole = { path = "protocole" }
+accio-pc-securite = { path = "securite" }
 base64 = "0.23.1"
 getrandom = "0.4.3"
 qrcode = { version = "0.15.0", default-features = false }
 aws-lc-rs = { version = "1.18", features = ["prebuilt-nasm"] }
-rustls = { version = "0.23.48", default-features = false, features = ["aws_lc_rs", "std", "tls12"] }
+rustls = { version = "0.23.48", default-features = false, features = ["aws_lc_rs", "std"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-spake2 = "0.4.0"
 
 [target.'cfg(windows)'.dependencies]
 windows-service = "0.8.1"
@@ -69,6 +69,13 @@ features = [
     "Win32_System_Memory",
     "Win32_UI_WindowsAndMessaging",
 ]
+
+# Argon2id (association v3) : 64 Mio par dérivation, trop lent sans optimisation pour les essais.
+[profile.dev.package.argon2]
+opt-level = 3
+
+[profile.dev.package.blake2]
+opt-level = 3
 
 [profile.release]
 lto = true

@@ -12,7 +12,7 @@ const ETAT: &str =
     r#"{"enabled":true,"armed":true,"pin":"4321","expires_in_secs":300,"paired_clients":0}"#;
 
 #[test]
-fn association_native_lie_le_jeton_et_le_certificat() {
+fn association_native_lie_le_nom_et_le_certificat_prouve() {
     let jeton = "ABCDEFGHIJKLMNOP";
     let fp = "42".repeat(32);
     let demande = json!({"id":0,"name":jeton,"fingerprint":fp,"source":"lan",
@@ -38,12 +38,17 @@ fn association_native_lie_le_jeton_et_le_certificat() {
         false,
     );
     let natif = Natif::ouvrir(cert, port, JETON).unwrap();
-    assert_eq!(natif.approuver_jeton(jeton, "iPhone").unwrap(), Some(fp));
+    assert_eq!(
+        natif
+            .approuver_demande(jeton, &[0x42; 32], "iPhone")
+            .unwrap(),
+        Some(fp)
+    );
     fil.join().unwrap();
 }
 
 #[test]
-fn association_native_refuse_les_demandes_ambigues_ou_relayees() {
+fn association_native_refuse_les_demandes_ambigues_relayees_ou_d_un_autre_appareil() {
     let jeton = "ABCDEFGHIJKLMNOP";
     let demande = json!({"id":7,"name":jeton,"fingerprint":"42".repeat(32),
         "source":"lan","relayed":false,"unfamiliar_origin":false,"origin":null});
@@ -54,6 +59,8 @@ fn association_native_refuse_les_demandes_ambigues_ou_relayees() {
         ("unfamiliar_origin", json!(true)),
         ("origin", json!("https://example.invalid")),
         ("fingerprint", json!("bad")),
+        // Le nom a pu être observé : la demande d'un autre appareil au même nom arrête tout
+        ("fingerprint", json!("43".repeat(32))),
     ] {
         let mut d = demande.clone();
         d[cle] = valeur;
@@ -72,7 +79,7 @@ fn association_native_refuse_les_demandes_ambigues_ou_relayees() {
         assert!(
             Natif::ouvrir(cert, port, JETON)
                 .unwrap()
-                .approuver_jeton(jeton, "iPhone")
+                .approuver_demande(jeton, &[0x42; 32], "iPhone")
                 .is_err()
         );
         fil.join().unwrap();
@@ -91,7 +98,7 @@ fn association_native_refuse_les_demandes_ambigues_ou_relayees() {
     assert_eq!(
         Natif::ouvrir(cert, port, JETON)
             .unwrap()
-            .approuver_jeton(jeton, "iPhone")
+            .approuver_demande(jeton, &[0x42; 32], "iPhone")
             .unwrap(),
         None
     );
@@ -597,6 +604,35 @@ fn autorisation_suit_rotation_expiration_et_droits() {
         )
         .is_err()
     );
+    // Passé à ML-DSA-87 : la clé classique reste reconnue sur le canal seulement, qui exige
+    // alors la preuve hybride de la clé confirmée.
+    let pq = |credential: &str, next: Option<&str>, algo: &str| -> Appareil {
+        serde_json::from_value(json!({"name":"Téléphone","fingerprint":fp,
+            "credential":credential,"next_credential":next,"key_algorithm":algo}))
+        .expect("appareil")
+    };
+    let mldsa = "33".repeat(32);
+    assert_eq!(
+        appareil_canal_dans(&[pq(&mldsa, None, "mldsa87")], der, 100).unwrap(),
+        Some(("Téléphone".into(), IdentitePq::Confirmee([0x33; 32])))
+    );
+    assert_eq!(
+        appareil_par_empreinte(&[pq(&mldsa, None, "mldsa87")], &fp, 100).unwrap(),
+        None
+    );
+    assert_eq!(
+        appareil_canal_dans(&[pq(&fp, Some(&mldsa), "p256")], der, 100).unwrap(),
+        Some(("Téléphone".into(), IdentitePq::EnAttente([0x33; 32])))
+    );
+    assert_eq!(
+        appareil_canal_dans(&[pq(&fp, None, "p256")], der, 100).unwrap(),
+        Some(("Téléphone".into(), IdentitePq::Aucune))
+    );
+    // Rotation vers une autre clé classique : l'ancienne ne prouve plus rien, même au canal.
+    assert_eq!(
+        appareil_canal_dans(&[pq(&mldsa, None, "p384")], der, 100).unwrap(),
+        None
+    );
     // Un ancien moteur qui ne fournit pas les clés actuelles ne peut pas autoriser le canal.
     assert!(
         serde_json::from_value::<Appareil>(json!({"name":"Téléphone","fingerprint":fp})).is_err()
@@ -675,8 +711,10 @@ fn verifier_canal_identite(historique: bool) {
     let dossier =
         std::env::temp_dir().join(format!("accio-canal-natif-{}-{port}", std::process::id()));
     std::fs::create_dir(&dossier).unwrap();
+    let (pq_cert, pq_cle) = identite_mldsa();
     let clair = json!({"version":1,"identity":{"cert_pem":pc.cert.pem(),
-        "key_pem":pc.signing_key.serialize_pem()}})
+        "key_pem":pc.signing_key.serialize_pem(),
+        "mldsa_cert_pem":pq_cert, "mldsa_key_pem":pq_cle}})
     .to_string();
     let chiffre =
         crate::config_moteur::chiffrer_machine(clair.as_bytes(), crate::identite::ENTROPIE_NATIVE)
@@ -777,8 +815,10 @@ fn verifier_canal_identite(historique: bool) {
     serveur.arreter();
     fil.join().unwrap();
     // Un remplacement de fichier ne change jamais silencieusement le certificat épinglé.
+    let (pq_cert, pq_cle) = identite_mldsa();
     let autre = json!({"version":1,"identity":{"cert_pem":tel.cert.pem(),
-        "key_pem":tel.signing_key.serialize_pem()}})
+        "key_pem":tel.signing_key.serialize_pem(),
+        "mldsa_cert_pem":pq_cert, "mldsa_key_pem":pq_cle}})
     .to_string();
     let chiffre =
         crate::config_moteur::chiffrer_machine(autre.as_bytes(), crate::identite::ENTROPIE_NATIVE)
@@ -791,6 +831,17 @@ fn verifier_canal_identite(historique: bool) {
     }
     assert!(hote.identite().is_err());
     std::fs::remove_dir_all(dossier).unwrap();
+}
+
+/// Identité ML-DSA-87 du conteneur natif (preuve hybride du canal), comme l'hôte embarqué.
+#[cfg(windows)]
+fn identite_mldsa() -> (String, String) {
+    let cle = rcgen::KeyPair::generate_for(&rcgen::PKCS_ML_DSA_87).unwrap();
+    let certificat = rcgen::CertificateParams::new(vec!["accio-pc".into()])
+        .unwrap()
+        .self_signed(&cle)
+        .unwrap();
+    (certificat.pem(), cle.serialize_pem())
 }
 
 #[cfg(windows)]

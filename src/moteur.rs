@@ -59,13 +59,14 @@ impl Moteur {
             aws_lc_rs::digest::digest(&aws_lc_rs::digest::SHA256, certificat.as_ref()).as_ref(),
         );
 
-        let fournisseur = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
+        // Boucle locale comprise : TLS 1.3 et échange hybride seulement, sans repli.
+        let fournisseur = accio_pc_securite::tls::fournisseur_partage();
         let verificateur = Arc::new(CertificatEpingle {
             attendu: certificat,
             algorithmes: fournisseur.signature_verification_algorithms,
         });
         let tls = ClientConfig::builder_with_provider(fournisseur)
-            .with_safe_default_protocol_versions()
+            .with_protocol_versions(accio_pc_securite::tls::VERSIONS)
             .map_err(|e| format!("TLS : {e}"))?
             .dangerous()
             .with_custom_certificate_verifier(verificateur)

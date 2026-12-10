@@ -11,7 +11,7 @@ Dépôt public : aucun secret, identifiant, adresse de machine ou diagnostic per
 - `src/collage.rs`, `src/presse_papiers.rs`, protocole ACCIO1, association par QR/code manuel, diagnostics, choix d’écran et restauration sont des fonctions du compagnon à conserver.
 - AccioVDD reste notre pilote d’écran. Le mode autonome reste sans élévation, sous le compte connecté ; le service est prioritaire.
 - Tailscale intégré : pont Go, routes du compagnon et des médias natives ; aucune ouverture de port sur la box.
-- `docs/installation.md`, `docs/canal.md`, `docs/collage.md`, `docs/compatibilite.md` décrivent les contrats. Le journal de mission et la conception sont dans le dossier de gestion Accio PC, hors de ce dépôt public.
+- `docs/installation.md`, `docs/canal.md`, `docs/collage.md`, `docs/compatibilite.md` décrivent les contrats. `docs/post-quantique.md` décrit la protection post-quantique, ses limites externes et l'association v3. Le journal de mission et la conception sont dans le dossier de gestion Accio PC, hors de ce dépôt public.
 
 ## Validations et protection du PC
 
@@ -21,7 +21,7 @@ Dépôt public : aucun secret, identifiant, adresse de machine ou diagnostic per
 - Les essais de pilotes, certificats, politique de sécurité et installation se font en VM avec inventaire et restauration. Une autorisation explicite peut permettre un essai ciblé sur l’hôte ; elle ne permet pas de modifier ses protections ni ses autres installations.
 - Actions élevées regroupées, fenêtre cachée, résultats dans un fichier. Ne jamais fermer ni réinstaller un autre profil de connexion pour tester Accio PC.
 - Conserver les identités protégées DPAPI ; vérifier leur relecture avant de retirer une ancienne copie en clair. Ne jamais réimporter une identité révoquée.
-- Bibliothèque `src/lib.rs` : installation avec reçus et rollback, manifeste Ed25519, chemins/tailles/SHA-256 contrôlés. Les nouveaux paquets exigent le moteur natif. Lire les reçus historiques reste nécessaire à la désinstallation et à la restauration.
+- Bibliothèque `src/lib.rs` : installation avec reçus et rollback, manifeste à signature hybride Ed25519 + ML-DSA-87 (crate `securite/`), chemins/tailles/SHA-256 contrôlés. Les nouveaux paquets exigent le moteur natif. Lire les reçus historiques reste nécessaire à la désinstallation et à la restauration.
 - MSBuild Visual Studio 2022 pour le WDK, pas une version choisie arbitrairement par `vswhere -latest`.
 
 ## Règles
@@ -45,7 +45,7 @@ Dépôt public : aucun secret, identifiant, adresse de machine ou diagnostic per
 - **Compiler et tester sur le PC de développement d'abord**, pas en poussant pour voir. GitHub Actions reste la compilation de référence : les versions publiées en sortent.
 - **Rust 1.91.1**, fixé par `rust-toolchain.toml` (ici comme sur GitHub). Avant chaque commit : `cargo fmt`, `cargo clippy --all-targets -- -D warnings`, `cargo test`. Aucun avertissement accepté.
 - **Go 1.27.4** sur le PC de développement : installé pour l'utilisateur (`%LOCALAPPDATA%\Programs\Go`, archive officielle, SHA-256 vérifié), sans droits d'administrateur. Avant chaque commit dans `reseau/` : `gofmt -l .`, `go mod tidy -diff`, `go vet ./...` (dans `reseau/pont`, toujours avec `-tags ts_omit_logtail`), et les essais du module.
-- **Go** : mêmes versions que le pont de l'appli iPhone (Go 1.27.4, `tailscale.com` v1.106.1). Changer les deux ensemble.
+- **Go** : mêmes versions que le pont de l'appli iPhone (Go 1.27.4, `tailscale.com` v1.106.4, poignée de main WireGuard hybride ML-KEM-768 dès 1.106.3). Changer les deux ensemble.
 - `unsafe` seulement pour les appels au système, chacun avec un commentaire `SAFETY:`. Le code propre à Windows reste dans des modules `#[cfg(windows)]` : pas de couche d'abstraction tant qu'aucun portage n'est engagé.
 - Pas de `unwrap()` ni de `expect()` hors des tests : les erreurs remontent avec leur cause.
 - Textes visibles, journaux et messages d'erreur en français, avec les accents. Pas de nom de technologie interne dans l’interface.

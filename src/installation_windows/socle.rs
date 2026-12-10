@@ -107,7 +107,7 @@ pub(crate) fn version_installee(versions: &Path, windows: u32) -> Result<(u64, V
     let etat = Etat::lire(&versions.join("installation.json"))?;
     etat.verifier_installation_complete()?;
     let dossier = versions.join(etat.sequence.to_string());
-    let paquet = PaquetVerifie::ouvrir(&dossier, 0, Version::default(), windows)?;
+    let paquet = PaquetVerifie::ouvrir_installe(&dossier, windows)?;
     paquet.verifier_version(&dossier)?;
     if paquet.manifeste().sequence != etat.sequence {
         return Err("Séquence du manifeste installé différente de l'inventaire.".into());
@@ -404,10 +404,8 @@ fn finir(
             let paquet = match paquet_connu {
                 Some(p) => p,
                 None => {
-                    a_relire = PaquetVerifie::ouvrir(
+                    a_relire = PaquetVerifie::ouvrir_installe(
                         &version,
-                        0,
-                        Version::default(),
                         crate::materiel::version_windows()?.build,
                     )?;
                     &a_relire
@@ -586,16 +584,12 @@ pub fn retirer(supprimer_donnees: bool, suivre: &mut dyn FnMut(Progression)) -> 
         &versions,
         &mut etat,
         crate::materiel::version_windows()?.build,
-        &crate::mises_a_jour::CLE_PUBLIQUE,
+        crate::mises_a_jour::CLES,
     )?;
     if !etat.composants.is_empty() {
         let version = versions.join(etat.sequence.to_string());
-        let paquet = PaquetVerifie::ouvrir(
-            &version,
-            0,
-            Version::default(),
-            crate::materiel::version_windows()?.build,
-        )?;
+        let paquet =
+            PaquetVerifie::ouvrir_installe(&version, crate::materiel::version_windows()?.build)?;
         paquet.verifier_version(&version)?;
         appliquer(&lieux, &mut etat, &paquet, false, supprimer_donnees, suivre)?;
     }

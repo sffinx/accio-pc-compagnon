@@ -1,6 +1,7 @@
 //! Réception HTTPS dans le dossier privé des versions, sans activer le paquet.
-use super::{CLE_PUBLIQUE, MANIFESTE_MAX, Version, lire_manifeste_signe};
+use super::{CLES, MANIFESTE_MAX, Origine, SIGNATURE, Version, lire_manifeste_signe};
 use crate::installation_windows::{dossiers, socle};
+use accio_pc_securite::publication::ClesPublication;
 use std::io::{Read, Write};
 use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
@@ -39,13 +40,13 @@ pub(crate) fn adresse_base(adresse: &str) -> Result<&str, String> {
 fn memoriser(
     cache: &Path,
     paquet: &super::PaquetVerifie,
-    cle: &[u8],
+    cles: ClesPublication<'_>,
     windows: u32,
 ) -> Result<(), String> {
     let fichier = cache.join("dernier-manifeste");
     match std::fs::symlink_metadata(&fichier) {
         Ok(_) => {
-            let precedent = super::PaquetVerifie::lire_recu(cache, cle, windows)?;
+            let precedent = super::PaquetVerifie::lire_recu(cache, cles, windows)?;
             if precedent.json == paquet.json {
                 return Ok(());
             }
@@ -72,13 +73,12 @@ fn memoriser(
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
         Err(e) => return Err(format!("Lecture du reçu de mise à jour : {e}")),
     }
-    let recu = [paquet.signature.as_slice(), paquet.json.as_slice()].concat();
-    crate::config_moteur::ecrire_atomique(&fichier, &recu)
+    crate::config_moteur::ecrire_atomique(&fichier, &paquet.recu())
 }
 
 fn recevoir(
     versions: &Path,
-    cle: &[u8],
+    cles: ClesPublication<'_>,
     minimum: (u64, Version),
     windows: u32,
     installe: Option<(&super::PaquetVerifie, &Path)>,
@@ -87,15 +87,23 @@ fn recevoir(
     let mut json = Vec::new();
     let mut signature = Vec::new();
     obtenir("manifeste.json", MANIFESTE_MAX as u64, &mut json)?;
-    obtenir("manifeste.sig", 64, &mut signature)?;
+    obtenir("manifeste.sig", SIGNATURE as u64, &mut signature)?;
     if let Some((courant, chemin)) = installe
         && courant.json == json
         && courant.signature == signature
     {
         return Ok(chemin.to_path_buf());
     }
-    let paquet = lire_manifeste_signe(json, signature, cle, minimum.0, minimum.1, windows)?;
-    memoriser(versions, &paquet, cle, windows)?;
+    let paquet = lire_manifeste_signe(
+        json,
+        signature,
+        cles,
+        Origine::Paquet,
+        minimum.0,
+        minimum.1,
+        windows,
+    )?;
+    memoriser(versions, &paquet, cles, windows)?;
     paquet.preparer_depuis(versions, true, |destination| {
         for f in &paquet.manifeste().fichiers {
             let cible = destination.join(&f.chemin);
@@ -212,7 +220,7 @@ pub(crate) fn charger(
     let fin = Instant::now() + Duration::from_secs(900);
     recevoir(
         cache,
-        &CLE_PUBLIQUE,
+        CLES,
         minimum,
         windows,
         installe,
@@ -229,7 +237,6 @@ pub(crate) fn charger(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use aws_lc_rs::signature::{Ed25519KeyPair, KeyPair};
 
     #[test]
     #[ignore = "connexion HTTPS réelle au serveur du projet curl"]
@@ -270,8 +277,7 @@ mod tests {
         let versions = racine.join("versions");
         std::fs::create_dir(&versions).unwrap();
         let m = crate::mises_a_jour::tests::paquet_test(&source, b"compagnon");
-        let pkcs8 = Ed25519KeyPair::generate_pkcs8(&aws_lc_rs::rand::SystemRandom::new()).unwrap();
-        let cle = Ed25519KeyPair::from_pkcs8(pkcs8.as_ref()).unwrap();
+        let cle = crate::mises_a_jour::tests::cle();
         let publier = |m: &super::super::Manifeste| {
             let json = serde_json::to_vec(m).unwrap();
             std::fs::write(source.join("manifeste.sig"), cle.sign(&json)).unwrap();
@@ -280,7 +286,8 @@ mod tests {
         publier(&m);
         let courant = super::super::verifier_paquet_avec_cle(
             &source,
-            cle.public_key().as_ref(),
+            cle.cles(),
+            Origine::Paquet,
             0,
             Version::default(),
             22000,
@@ -289,7 +296,7 @@ mod tests {
         let mut demandes = Vec::new();
         let sans_changement = recevoir(
             &versions,
-            cle.public_key().as_ref(),
+            cle.cles(),
             (m.sequence, m.version),
             22000,
             Some((&courant, &source)),
@@ -308,7 +315,7 @@ mod tests {
             let mut noms = Vec::new();
             let resultat = recevoir(
                 &versions,
-                cle.public_key().as_ref(),
+                cle.cles(),
                 (minimum, Version::default()),
                 22000,
                 None,
@@ -341,7 +348,7 @@ mod tests {
         let mut demandes = Vec::new();
         let coupure = recevoir(
             &versions,
-            cle.public_key().as_ref(),
+            cle.cles(),
             (0, Version::default()),
             22000,
             None,

@@ -69,12 +69,8 @@ pub(crate) fn composants(exe: &Path) -> Result<(PathBuf, bool), String> {
         paquet.verifier_version(&inclus)?;
         return Ok((inclus, paquet.manifeste().moteur_natif));
     }
-    let paquet = PaquetVerifie::ouvrir(
-        parent,
-        0,
-        Default::default(),
-        crate::materiel::version_windows()?.build,
-    )?;
+    // Dossier du compagnon en cours d'exécution : sa propre version installée.
+    let paquet = PaquetVerifie::ouvrir_installe(parent, crate::materiel::version_windows()?.build)?;
     paquet.verifier_version(parent)?;
     Ok((parent.to_path_buf(), paquet.manifeste().moteur_natif))
 }

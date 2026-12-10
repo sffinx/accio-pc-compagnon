@@ -25,7 +25,7 @@
 //!   le moteur du service d'essai (droits d'administrateur pour installer et retirer).
 //! - `accio-pc presse-papiers` : lancé par le service dans la session de la console, presse-papiers
 //!   de Windows pour le canal à double certificat (`presse_papiers`).
-//! - `accio-pc essai-collage serveur <dossier du moteur> <port> [<secondes>] | <ip:port> code <code>
+//! - `accio-pc essai-collage serveur <dossier du moteur> <port> [<secondes>]
 //!   | <ip:port> <certificat du PC> <certificat> <clé> <commande>` : serveur et client d'essai du
 //!   canal à double certificat (`collage::essai`), sans service ni droits d'administrateur.
 //!
@@ -52,7 +52,7 @@ const USAGE: &str = "Usage : accio-pc materiel [--json]
        accio-pc essai-canal [<demande> [<paramètres JSON>] | ecouter <secondes>]
        accio-pc essai-pare-feu installer [--base <port>] | retirer | lister
        accio-pc essai-ports [<base>]
-       accio-pc essai-collage serveur <dossier> <port> [<secondes>] | <ip:port> code <code> | <ip:port> <certificat du PC> <certificat> <clé> copier | coller <texte> | seq | diag <fichier> | sync [<secondes> [<mode>]]
+       accio-pc essai-collage serveur <dossier> <port> [<secondes>] | <ip:port> <certificat du PC> <certificat> <clé> copier | coller <texte> | seq | diag <fichier> | sync [<secondes> [<mode>]]
        accio-pc session-ecran debut [<largeur> <hauteur> <hz>] | fin
        accio-pc session-ecran cible <eteint|cote|meme|telquel>
        accio-pc ecran-etat";

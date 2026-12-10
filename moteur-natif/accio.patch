@@ -430,6 +430,117 @@ index 59b9958..f018257 100644
  
  #[cfg(test)]
  mod env_tests {
+diff --git a/crates/core/punktfunk-core/src/tls/kx.rs b/crates/core/punktfunk-core/src/tls/kx.rs
+index 2bbf330..722dc6e 100644
+--- a/crates/core/punktfunk-core/src/tls/kx.rs
++++ b/crates/core/punktfunk-core/src/tls/kx.rs
+@@ -5,9 +5,12 @@
+ //! rustls 0.23 lacks the group, so this module composes it. A recorded session stays private
+ //! while either half holds.
+ //!
+-//! [`peer_provider`] offers it ahead of rustls's defaults. Browsers, older peers and public
+-//! servers do not offer it and settle on X25519MLKEM768 as before. Use the provider only on
+-//! connections between Punktfunk peers: a public server answers it with a HelloRetryRequest.
++//! [`peer_provider`] offers it first, then X25519MLKEM768 and SecP256r1MLKEM768. Peers without
++//! it settle on X25519MLKEM768. Use the provider only on connections between Punktfunk peers: a
++//! public server answers it with a HelloRetryRequest.
++//!
++//! Accio: the provider keeps the hybrid groups only. A peer that offers no hybrid group fails the
++//! handshake: no classical X25519, P-256 or P-384 fallback, and so no TLS 1.2.
+ 
+ use rustls::crypto::aws_lc_rs::{self, kx_group};
+ use rustls::crypto::{
+@@ -26,13 +29,20 @@ const MLKEM_SHARE_LEN: usize = 1568;
+ /// the group asks for X25519MLKEM768 rather than settling on a classical curve.
+ pub static SECP384R1MLKEM1024: &dyn SupportedKxGroup = &P384MlKem1024;
+ 
+-/// rustls's aws-lc-rs provider with [`SECP384R1MLKEM1024`] offered first.
++/// rustls's aws-lc-rs provider limited to RFC 10024's hybrid groups, [`SECP384R1MLKEM1024`] first.
+ pub fn peer_provider() -> CryptoProvider {
+     let mut provider = aws_lc_rs::default_provider();
+-    provider.kx_groups.insert(0, SECP384R1MLKEM1024);
++    provider.kx_groups = HYBRID_GROUPS.to_vec();
+     provider
+ }
+ 
++/// The groups [`peer_provider`] offers and accepts, by preference.
++const HYBRID_GROUPS: [&dyn SupportedKxGroup; 3] = [
++    SECP384R1MLKEM1024,
++    kx_group::X25519MLKEM768,
++    kx_group::SECP256R1MLKEM768,
++];
++
+ /// From the number, so a rustls that names the group still compares equal.
+ fn group() -> NamedGroup {
+     NamedGroup::from(CODE_POINT)
+@@ -232,6 +242,67 @@ mod tests {
+             );
+         }
+ 
++        /// A peer limited to SecP256r1MLKEM768 still meets the provider on a hybrid group.
++        #[test]
++        fn secp256r1mlkem768_is_accepted() {
++            let mut only = aws_lc_rs::default_provider();
++            only.kx_groups = vec![kx_group::SECP256R1MLKEM768];
++            let got = settle(client(only), server(peer_provider()));
++            assert_eq!(got.0, u16::from(kx_group::SECP256R1MLKEM768.name()));
++        }
++
++        /// The handshake's outcome, without panicking on a refusal.
++        fn attempt(mut c: ClientConnection, mut s: ServerConnection) -> Result<u16, Error> {
++            for _ in 0..16 {
++                let mut wire = Vec::new();
++                c.write_tls(&mut wire).unwrap();
++                let mut rest = wire.as_slice();
++                while !rest.is_empty() {
++                    s.read_tls(&mut rest).unwrap();
++                    if let Err(e) = s.process_new_packets() {
++                        return Err(e);
++                    }
++                }
++                wire.clear();
++                s.write_tls(&mut wire).unwrap();
++                let mut rest = wire.as_slice();
++                while !rest.is_empty() {
++                    c.read_tls(&mut rest).unwrap();
++                    c.process_new_packets()?;
++                }
++                if !c.is_handshaking() && !s.is_handshaking() {
++                    return Ok(u16::from(c.negotiated_key_exchange_group().unwrap().name()));
++                }
++            }
++            panic!("handshake did not converge");
++        }
++
++        /// Classical-only peers, on either side, fail: no silent fallback.
++        #[test]
++        fn classical_peers_are_refused_both_ways() {
++            for classical in [
++                kx_group::X25519,
++                kx_group::SECP256R1,
++                kx_group::SECP384R1,
++            ] {
++                let mut only = aws_lc_rs::default_provider();
++                only.kx_groups = vec![classical];
++                assert!(attempt(client(only.clone()), server(peer_provider())).is_err());
++                assert!(attempt(client(peer_provider()), server(only)).is_err());
++            }
++        }
++
++        /// ML-KEM alone is not a hybrid and is not offered either.
++        #[test]
++        fn the_provider_holds_hybrids_only() {
++            let names: Vec<u16> = peer_provider()
++                .kx_groups
++                .iter()
++                .map(|g| u16::from(g.name()))
++                .collect();
++            assert_eq!(names, [CODE_POINT, X25519MLKEM768, 0x11eb]);
++        }
++
+         /// The RFC has no test vectors, so an independent implementation checks the layout:
+         /// `PF_OPENSSL=<openssl 3.5+> cargo test -p punktfunk-core --features quic openssl -- --ignored`
+         #[test]
 diff --git a/crates/host/pf-capture/src/windows/remote/encoder.rs b/crates/host/pf-capture/src/windows/remote/encoder.rs
 index 0c93e50..c0d6cb2 100644
 --- a/crates/host/pf-capture/src/windows/remote/encoder.rs

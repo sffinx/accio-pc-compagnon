@@ -82,7 +82,7 @@ illisible."}`. Les événements du service n'ont pas d'`id`.
 - `association.demarrer` relance une association s'il y en a une : nouveau QR code et nouveau code.
   `code` : le code manuel (conception 4.2), à afficher tel quel à côté du QR code pour l'iPhone qui
   ne peut pas le lire. Même durée que le QR code, un seul usage ; annulé avec l'association après
-  5 échanges sans succès (`association.etat` : `bloquee`). Échange : `docs/collage.md`. L'appareil
+  5 preuves fausses du code ou 5 preuves d'association fausses (`association.etat` : `bloquee`). Échange : `docs/collage.md`. L'appareil
   associé est nommé « iPhone », « iPhone 2 »… dans le moteur (nom unique : il sert aussi de clé à
   son choix d'écran).
 - `diagnostic.creer` : rapport texte dans `<dossier du service>\Diagnostics`, lisible par
@@ -90,8 +90,6 @@ illisible."}`. Les événements du service n'ont pas d'`id`.
   du PC ou de l'utilisateur, ni code, ni texte collé (`src/diagnostic.rs`).
 - Réglages connus : `demarrage_avec_windows`, `mises_a_jour_auto`. Le service les garde ; leur effet
   appartient à l'interface (icône à l'ouverture de session) et aux mises à jour.
-- Service d'essai seulement (`--essai`) : la réponse d'`association.demarrer` porte aussi
-  `essai_code`, pour appairer le client d'essai, qui n'envoie pas le jeton du QR code.
 
 Textes d'erreur possibles : « Demande inconnue. », « Demande illisible. », « Le PC se prépare.
 Réessayez dans un instant. », « Accès partout indisponible pour le moment. », « Aucun réseau. »,
@@ -129,7 +127,7 @@ Réessayez. », « Réglage inconnu. », « Valeur invalide. », « Rapport impo
   a dit à l'utilisateur que l'appareil reste dans la liste de son compte Tailscale). Gardé entre
   deux démarrages.
 - `association.etat` : `aucune`, `attente`, `appaire` (avec `appareil`), `expiree`, `refusee`,
-  `bloquee` (code manuel annulé après 5 échanges sans succès : recommencer l'association).
+  `bloquee` (5 preuves fausses du code manuel ou du QR code : recommencer l'association).
 - `appareils[].derniere_connexion` : début de la dernière session (secondes Unix), 0 si aucune.
 - `ecran.modes` : `possible`, `aucun_ecran` ou `impossible` (conception, section 3.4). Relevés dans
   la session de la console au démarrage, à chaque changement de session, à chaque abonnement et
@@ -232,8 +230,9 @@ bonjour sans minimum ni capacités reçoit exactement son ancienne réponse et t
 ils n'ajoutent pas de commande à ces canaux. Le mode autonome les retire de son offre.
 `collage` annonce les anciens échanges séparés : `MBCLIP1 <taille>` vers `OK`, `MBCOPY1` vers
 `MBTEXT <taille>` et le texte, `MBSEQ1` vers `MBSEQ <compteur>`, `MBDIAG1 <taille>` vers `OK`.
-Le diagnostic `MBDIAG1` exige aussi la capacité `diagnostic`. Le mode autonome ferme cette demande avant la lecture du rapport. Leur format v1 et leur authentification restent compatibles. `ACCIOCODE1` reste l'échange SPAKE2
-séparé d'association, avant possession du certificat, décrit dans `docs/collage.md`.
+Le diagnostic `MBDIAG1` exige aussi la capacité `diagnostic`. Le mode autonome ferme cette demande avant la lecture du rapport. Leur format v1 et leur authentification restent compatibles. Le code manuel `ACCIOCODE2` passe par
+le même canal TLS hybride, pendant une association seulement, avant que l'appli connaisse le
+certificat du PC ; détail dans `docs/collage.md`.
 
 En mode autonome, le tube du compte inclut le numéro de session et le SID. Le client vérifie ces deux valeurs sur le processus serveur. Le service utilise toujours son tube en session 0. La demande `etat` et le message `pc.etat` indiquent `mode: autonome` ou `mode: service`. La valeur `pare_feu: regle_non_geree` signifie que le compte laisse les règles réseau à l’administrateur. Le moteur autonome conserve l’écran physique et propose le clavier, la souris et le collage.
 

@@ -1,10 +1,10 @@
 //! Exercice élevé de deux dossiers de version et de la reprise du reçu précédent.
 use super::*;
 use crate::installation::{Composant, Recu};
-use aws_lc_rs::signature::{Ed25519KeyPair, KeyPair};
+use crate::mises_a_jour::tests::{CleEssai, cle as cle_essai};
 use std::os::windows::fs::OpenOptionsExt;
 
-fn poser(source: &Path, dossier: &Path, m: &Manifeste, cle: &Ed25519KeyPair) -> Result<(), String> {
+fn poser(source: &Path, dossier: &Path, m: &Manifeste, cle: &CleEssai) -> Result<(), String> {
     std::fs::create_dir(dossier).map_err(|e| e.to_string())?;
     fichiers::copier(m, source, dossier)?;
     let json = serde_json::to_vec(m).map_err(|e| e.to_string())?;
@@ -32,10 +32,8 @@ fn activation_et_reprise_windows() -> Result<(), String> {
         return Err("Environnement d'essai occupé.".into());
     }
     let base = crate::ports::choisir().ok_or("Aucune plage disponible.")?;
-    let pkcs8 = Ed25519KeyPair::generate_pkcs8(&aws_lc_rs::rand::SystemRandom::new())
-        .map_err(|e| e.to_string())?;
-    let cle = Ed25519KeyPair::from_pkcs8(pkcs8.as_ref()).map_err(|e| e.to_string())?;
-    let publique = cle.public_key().as_ref();
+    let cle = cle_essai();
+    let publique = cle.cles();
     let windows = crate::materiel::version_windows()?.build;
     crate::dossiers::proteger(&lieux.programmes, dossiers::PROGRAMMES)?;
     let versions = lieux.programmes.join("Versions");
@@ -73,13 +71,16 @@ fn activation_et_reprise_windows() -> Result<(), String> {
         m.sequence = 5;
         let suivant = cache.join("5");
         poser(&source, &suivant, &m, &cle)?;
-        let json = std::fs::read(suivant.join("manifeste.json")).map_err(|e| e.to_string())?;
-        let signature = cle.sign(&json);
-        std::fs::write(
-            cache.join("dernier-manifeste"),
-            [signature.as_ref(), &json].concat(),
-        )
-        .map_err(|e| e.to_string())?;
+        let recu = crate::mises_a_jour::verifier_paquet_avec_cle(
+            &suivant,
+            publique,
+            crate::mises_a_jour::Origine::Paquet,
+            0,
+            Version::default(),
+            windows,
+        )?
+        .recu();
+        std::fs::write(cache.join("dernier-manifeste"), recu).map_err(|e| e.to_string())?;
         crate::installation_windows::essai::moteur_pret()?;
         let flux = std::fs::OpenOptions::new()
             .read(true)

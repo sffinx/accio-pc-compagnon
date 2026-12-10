@@ -32,6 +32,7 @@ pub mod ports;
 pub mod presse_papiers;
 #[cfg(windows)]
 pub mod processus;
+pub mod proprietaires;
 pub mod reseau;
 #[cfg(windows)]
 pub mod service;

@@ -1,5 +1,12 @@
 //! Paquets du socle : manifeste signé, fichiers bornés et refus d'un retour arrière.
+//!
+//! Signature hybride exigée (`accio_pc_securite::publication`) : Ed25519 et ML-DSA-87, toutes
+//! les deux valides. Un paquet reçu (installation, téléchargement, préparation) qui ne porte
+//! pas les deux est refusé. Seule une version **déjà installée** dans le dossier réservé au
+//! système peut encore porter l'ancienne signature Ed25519 seule : elle se relit pour la
+//! remplacer, la restaurer ou la retirer, jamais pour activer une nouvelle version.
 
+use accio_pc_securite::publication::{self, ClesPublication, MLDSA87_CLE};
 use serde::{Deserialize, Serialize};
 use std::io::Read;
 use std::path::Path;
@@ -8,11 +15,33 @@ pub const MANIFESTE_MAX: usize = 1024 * 1024;
 pub const FICHIER_MAX: u64 = 512 * 1024 * 1024;
 const PAQUET_MAX: u64 = 1024 * 1024 * 1024;
 
-/// Clé de publication. Sa partie privée reste hors du dépôt et des journaux.
-pub const CLE_PUBLIQUE: [u8; 32] = [
-    0xb8, 0xc3, 0x62, 0x7c, 0xfd, 0x50, 0x67, 0xdf, 0x22, 0x43, 0xac, 0x74, 0x7a, 0xa9, 0x61, 0xab,
-    0x61, 0xaf, 0x60, 0x95, 0x64, 0xed, 0xef, 0x27, 0x10, 0x27, 0xeb, 0x38, 0x7f, 0x4c, 0x40, 0xc8,
-];
+/// Clé Ed25519 de publication ([`publication::ACCIO_ED25519`]).
+pub const CLE_PUBLIQUE: [u8; 32] = publication::ACCIO_ED25519;
+
+/// Clé ML-DSA-87 de publication ([`publication::ACCIO_MLDSA87`]). Tant que le fichier ne contient
+/// que des zéros, aucun paquet n'est accepté.
+pub const CLE_PUBLIQUE_MLDSA87: [u8; MLDSA87_CLE] = publication::ACCIO_MLDSA87;
+
+/// Les deux clés de publication
+pub const CLES: ClesPublication<'static> = publication::ACCIO;
+
+/// Taille du fichier `manifeste.sig` : signature hybride
+pub const SIGNATURE: usize = publication::SIGNATURE;
+/// Taille d'une signature Ed25519 seule, ancien format
+const SIGNATURE_ANCIENNE: usize = publication::ED25519_SIGNATURE;
+
+/// En-tête d'un reçu de téléchargement au format hybride. L'ancien reçu n'en a pas.
+const RECU_HYBRIDE: &[u8] = b"Accio PC - recu - signature hybride v2\n";
+
+/// D'où vient le manifeste lu.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Origine {
+    /// Paquet reçu : signature hybride exigée
+    Paquet,
+    /// Version ou reçu déjà installés dans le dossier réservé au système : l'ancienne
+    /// signature Ed25519 seule reste lisible, pour remplacer, restaurer ou retirer
+    Installe,
+}
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 pub struct Version(pub u32, pub u32, pub u32);
@@ -60,23 +89,55 @@ pub fn verifier(
     version: Version,
     windows: u32,
 ) -> Result<Manifeste, String> {
-    verifier_avec_cle(octets, signature, &CLE_PUBLIQUE, sequence, version, windows)
+    verifier_avec_cle(
+        octets,
+        signature,
+        CLES,
+        Origine::Paquet,
+        sequence,
+        version,
+        windows,
+    )
+    .map(|(m, _)| m)
 }
 
+/// Contrôle la signature avant de lire le JSON. Rend le manifeste et `true` s'il porte
+/// l'ancienne signature (seulement possible pour [`Origine::Installe`]).
 fn verifier_avec_cle(
     octets: &[u8],
     signature: &[u8],
-    cle: &[u8],
+    cles: ClesPublication<'_>,
+    origine: Origine,
     sequence: u64,
     version: Version,
     windows: u32,
-) -> Result<Manifeste, String> {
-    if octets.len() > MANIFESTE_MAX || signature.len() != 64 {
-        return Err("Taille du manifeste ou de sa signature refusée.".into());
+) -> Result<(Manifeste, bool), String> {
+    if octets.len() > MANIFESTE_MAX {
+        return Err("Taille du manifeste refusée.".into());
     }
-    aws_lc_rs::signature::UnparsedPublicKey::new(&aws_lc_rs::signature::ED25519, cle)
-        .verify(octets, signature)
-        .map_err(|_| "Signature du manifeste refusée.")?;
+    let ancien = match (signature.len(), origine) {
+        (SIGNATURE, _) => {
+            if cles.mldsa87.iter().all(|&o| o == 0) {
+                return Err(
+                    "Clé ML-DSA-87 de publication absente de ce programme : paquet refusé.".into(),
+                );
+            }
+            publication::verifier(cles, octets, signature)
+                .map_err(|e| format!("Signature du manifeste refusée ({e})."))?;
+            false
+        }
+        (SIGNATURE_ANCIENNE, Origine::Installe) => {
+            publication::verifier_ancien_format(cles.ed25519, octets, signature)
+                .map_err(|e| format!("Signature du manifeste installé refusée ({e})."))?;
+            true
+        }
+        _ => {
+            return Err(
+                "Signature hybride Ed25519 et ML-DSA-87 du manifeste absente ou incomplète : paquet refusé."
+                    .into(),
+            );
+        }
+    };
     let m: Manifeste =
         serde_json::from_slice(octets).map_err(|e| format!("Manifeste illisible : {e}"))?;
     if m.schema != 1
@@ -148,7 +209,7 @@ fn verifier_avec_cle(
             return Err("Deux moteurs différents dans le même paquet.".into());
         }
     }
-    Ok(m)
+    Ok((m, ancien))
 }
 
 /// Contrat du paquet complet installé sur le PC, indépendant du protocole de diffusion.
@@ -195,6 +256,8 @@ pub struct PaquetVerifie {
     manifeste: Manifeste,
     json: Vec<u8>,
     signature: Vec<u8>,
+    /// Ancienne signature Ed25519 seule : version déjà installée, jamais activable
+    ancien_format: bool,
 }
 
 impl PaquetVerifie {
@@ -202,28 +265,70 @@ impl PaquetVerifie {
         &self.manifeste
     }
 
-    pub(crate) fn lire_recu(cache: &Path, cle: &[u8], windows: u32) -> Result<Self, String> {
+    /// Ancienne signature Ed25519 seule (seulement pour une version déjà installée)
+    pub(crate) fn ancien_format(&self) -> bool {
+        self.ancien_format
+    }
+
+    /// Reçu du dernier téléchargement : nouveau format avec en-tête, ou ancien (signature
+    /// Ed25519 puis manifeste), relu seulement pour l'historique des séquences.
+    pub(crate) fn lire_recu(
+        cache: &Path,
+        cles: ClesPublication<'_>,
+        windows: u32,
+    ) -> Result<Self, String> {
         let fichier = cache.join("dernier-manifeste");
         ordinaire(&fichier)?;
-        let recu = lire_borne(&fichier, MANIFESTE_MAX as u64 + 64)?;
-        let (signature, json) = recu
-            .split_at_checked(64)
-            .ok_or("Reçu de mise à jour incomplet.")?;
+        let recu = lire_borne(
+            &fichier,
+            (RECU_HYBRIDE.len() + SIGNATURE + MANIFESTE_MAX) as u64,
+        )?;
+        let (signature, json, origine) = match recu.strip_prefix(RECU_HYBRIDE) {
+            Some(reste) => {
+                let (s, j) = reste
+                    .split_at_checked(SIGNATURE)
+                    .ok_or("Reçu de mise à jour incomplet.")?;
+                (s, j, Origine::Paquet)
+            }
+            None => {
+                let (s, j) = recu
+                    .split_at_checked(SIGNATURE_ANCIENNE)
+                    .ok_or("Reçu de mise à jour incomplet.")?;
+                (s, j, Origine::Installe)
+            }
+        };
         lire_manifeste_signe(
             json.to_vec(),
             signature.to_vec(),
-            cle,
+            cles,
+            origine,
             0,
             Version::default(),
             windows,
         )
     }
 
+    /// Contenu du reçu à écrire pour ce paquet
+    #[cfg(any(windows, test))]
+    pub(crate) fn recu(&self) -> Vec<u8> {
+        if self.ancien_format {
+            [self.signature.as_slice(), &self.json].concat()
+        } else {
+            [RECU_HYBRIDE, &self.signature, &self.json].concat()
+        }
+    }
+
     #[cfg(windows)]
     pub(crate) fn composants_compte(dossier: &Path) -> Result<Self, String> {
         let windows = crate::materiel::version_windows()?.build;
-        let mut paquet =
-            lire_manifeste_depuis(dossier, &CLE_PUBLIQUE, 0, Version::default(), windows)?;
+        let mut paquet = lire_manifeste_depuis(
+            dossier,
+            CLES,
+            Origine::Installe,
+            0,
+            Version::default(),
+            windows,
+        )?;
         paquet.manifeste.fichiers.retain(|f| {
             f.chemin.starts_with("engine/")
                 || f.chemin.starts_with("licences/")
@@ -232,13 +337,27 @@ impl PaquetVerifie {
         Ok(paquet)
     }
 
+    /// Paquet reçu (installation, préparation) : signature hybride exigée
     pub fn ouvrir(
         dossier: &Path,
         sequence: u64,
         version: Version,
         windows: u32,
     ) -> Result<Self, String> {
-        verifier_paquet_avec_cle(dossier, &CLE_PUBLIQUE, sequence, version, windows)
+        verifier_paquet_avec_cle(dossier, CLES, Origine::Paquet, sequence, version, windows)
+    }
+
+    /// Version déjà installée dans le dossier réservé au système : l'ancienne signature reste
+    /// lisible pour la remplacer, la restaurer ou la retirer
+    pub(crate) fn ouvrir_installe(dossier: &Path, windows: u32) -> Result<Self, String> {
+        verifier_paquet_avec_cle(
+            dossier,
+            CLES,
+            Origine::Installe,
+            0,
+            Version::default(),
+            windows,
+        )
     }
 }
 
@@ -254,19 +373,21 @@ pub fn verifier_paquet(
 
 pub(crate) fn verifier_paquet_avec_cle(
     dossier: &Path,
-    cle: &[u8],
+    cles: ClesPublication<'_>,
+    origine: Origine,
     sequence: u64,
     version: Version,
     windows: u32,
 ) -> Result<PaquetVerifie, String> {
-    let paquet = lire_manifeste_depuis(dossier, cle, sequence, version, windows)?;
+    let paquet = lire_manifeste_depuis(dossier, cles, origine, sequence, version, windows)?;
     verifier_fichiers(&paquet.manifeste, dossier)?;
     Ok(paquet)
 }
 
 fn lire_manifeste_depuis(
     dossier: &Path,
-    cle: &[u8],
+    cles: ClesPublication<'_>,
+    origine: Origine,
     sequence: u64,
     version: Version,
     windows: u32,
@@ -277,19 +398,21 @@ fn lire_manifeste_depuis(
     ordinaire(&manifeste).map_err(|e| format!("Manifeste du paquet : {e}"))?;
     ordinaire(&signature).map_err(|e| format!("Signature du manifeste (manifeste.sig) : {e}"))?;
     let json = lire_borne(&manifeste, MANIFESTE_MAX as u64)?;
-    let signature = lire_borne(&signature, 64)?;
-    lire_manifeste_signe(json, signature, cle, sequence, version, windows)
+    let signature = lire_borne(&signature, SIGNATURE as u64)?;
+    lire_manifeste_signe(json, signature, cles, origine, sequence, version, windows)
 }
 
 fn lire_manifeste_signe(
     json: Vec<u8>,
     signature: Vec<u8>,
-    cle: &[u8],
+    cles: ClesPublication<'_>,
+    origine: Origine,
     sequence: u64,
     version: Version,
     windows: u32,
 ) -> Result<PaquetVerifie, String> {
-    let m = verifier_avec_cle(&json, &signature, cle, sequence, version, windows)?;
+    let (m, ancien_format) =
+        verifier_avec_cle(&json, &signature, cles, origine, sequence, version, windows)?;
     let editeurs = m
         .editeurs
         .as_ref()
@@ -313,6 +436,7 @@ fn lire_manifeste_signe(
         manifeste: m,
         json,
         signature,
+        ancien_format,
     })
 }
 
@@ -429,12 +553,45 @@ fn verifier_fichier(f: &Fichier, dossier: &Path) -> Result<(), String> {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
-    use aws_lc_rs::signature::{Ed25519KeyPair, KeyPair};
+    use accio_pc_securite::publication::{Signataire, generer_ed25519, generer_mldsa87};
 
-    fn cle() -> Ed25519KeyPair {
-        let pkcs8 = Ed25519KeyPair::generate_pkcs8(&aws_lc_rs::rand::SystemRandom::new())
-            .expect("clé temporaire");
-        Ed25519KeyPair::from_pkcs8(pkcs8.as_ref()).expect("clé")
+    /// Paire de clés de publication d'essai, Ed25519 et ML-DSA-87
+    pub(crate) struct CleEssai {
+        signataire: Signataire,
+        ed25519: [u8; 32],
+        mldsa87: [u8; MLDSA87_CLE],
+        ancienne: aws_lc_rs::signature::Ed25519KeyPair,
+    }
+
+    impl CleEssai {
+        pub(crate) fn cles(&self) -> ClesPublication<'_> {
+            ClesPublication {
+                ed25519: &self.ed25519,
+                mldsa87: &self.mldsa87,
+            }
+        }
+
+        /// Signature hybride, au format de `manifeste.sig`
+        pub(crate) fn sign(&self, contenu: &[u8]) -> Vec<u8> {
+            self.signataire.signer(contenu).expect("signature hybride")
+        }
+
+        /// Ancien format : Ed25519 seule sur le contenu nu
+        pub(crate) fn signer_ancien(&self, contenu: &[u8]) -> Vec<u8> {
+            self.ancienne.sign(contenu).as_ref().to_vec()
+        }
+    }
+
+    pub(crate) fn cle() -> CleEssai {
+        let ed = generer_ed25519().expect("clé Ed25519 d'essai");
+        let (ml, _) = generer_mldsa87().expect("clé ML-DSA-87 d'essai");
+        let signataire = Signataire::depuis_pkcs8(&ed, &ml).expect("signataire");
+        CleEssai {
+            ed25519: signataire.ed25519_publique(),
+            mldsa87: signataire.mldsa87_publique().expect("clé publique"),
+            ancienne: aws_lc_rs::signature::Ed25519KeyPair::from_pkcs8(&ed).expect("clé"),
+            signataire,
+        }
     }
     fn manifeste() -> Manifeste {
         Manifeste {
@@ -455,16 +612,18 @@ pub(crate) mod tests {
             }],
         }
     }
-    fn verifier_test(m: &Manifeste, cle: &Ed25519KeyPair) -> Result<Manifeste, String> {
+    fn verifier_test(m: &Manifeste, cle: &CleEssai) -> Result<Manifeste, String> {
         let octets = serde_json::to_vec(m).expect("JSON");
         verifier_avec_cle(
             &octets,
-            cle.sign(&octets).as_ref(),
-            cle.public_key().as_ref(),
+            &cle.sign(&octets),
+            cle.cles(),
+            Origine::Paquet,
             1,
             Version(0, 1, 0),
             26100,
         )
+        .map(|(m, _)| m)
     }
 
     #[test]
@@ -708,11 +867,12 @@ pub(crate) mod tests {
         let m = paquet_test(&source, &exe);
         let c = cle();
         let json = serde_json::to_vec(&m).expect("JSON");
-        std::fs::write(source.join("manifeste.sig"), c.sign(&json).as_ref()).expect("signature");
+        std::fs::write(source.join("manifeste.sig"), c.sign(&json)).expect("signature");
         std::fs::write(source.join("manifeste.json"), json).expect("manifeste");
         let paquet = verifier_paquet_avec_cle(
             &source,
-            c.public_key().as_ref(),
+            c.cles(),
+            Origine::Paquet,
             0,
             Version::default(),
             crate::materiel::version_windows().expect("Windows").build,
@@ -799,14 +959,14 @@ pub(crate) mod tests {
         let mut m = paquet_test(&racine, contenu);
         let signer = |m: &Manifeste| {
             let donnees = serde_json::to_vec(m).expect("JSON");
-            std::fs::write(racine.join("manifeste.sig"), c.sign(&donnees).as_ref())
-                .expect("signature");
+            std::fs::write(racine.join("manifeste.sig"), c.sign(&donnees)).expect("signature");
             std::fs::write(racine.join("manifeste.json"), donnees).expect("manifeste");
         };
         let verifier = || {
             verifier_paquet_avec_cle(
                 &racine,
-                c.public_key().as_ref(),
+                c.cles(),
+                Origine::Paquet,
                 0,
                 Version::default(),
                 26100,
@@ -880,24 +1040,113 @@ pub(crate) mod tests {
         let c = cle();
         let erreur = verifier_avec_cle(
             b"pas du JSON",
-            &[0; 64],
-            c.public_key().as_ref(),
+            &[0; SIGNATURE],
+            c.cles(),
+            Origine::Paquet,
             0,
             Version::default(),
             26100,
         )
         .expect_err("refus");
-        assert_eq!(erreur, "Signature du manifeste refusée.");
-        let octets = serde_json::to_vec(&manifeste()).expect("JSON");
         assert!(
-            verifier(
-                &octets,
-                c.sign(&octets).as_ref(),
-                0,
-                Version::default(),
-                26100
-            )
-            .is_err()
+            erreur.starts_with("Signature du manifeste refusée"),
+            "{erreur}"
         );
+        let octets = serde_json::to_vec(&manifeste()).expect("JSON");
+        // Signée par une autre clé que celles du programme
+        assert!(verifier(&octets, &c.sign(&octets), 0, Version::default(), 26100).is_err());
+    }
+
+    #[test]
+    fn un_paquet_recu_exige_les_deux_signatures() {
+        let c = cle();
+        let octets = serde_json::to_vec(&manifeste()).expect("JSON");
+        let essai = |signature: &[u8], origine| {
+            verifier_avec_cle(
+                &octets,
+                signature,
+                c.cles(),
+                origine,
+                1,
+                Version(0, 1, 0),
+                26100,
+            )
+        };
+        let hybride = c.sign(&octets);
+        assert_eq!(essai(&hybride, Origine::Paquet).map(|(_, a)| a), Ok(false));
+        // Ancienne signature Ed25519 seule : refusée pour un paquet reçu
+        let ancienne = c.signer_ancien(&octets);
+        let refus = essai(&ancienne, Origine::Paquet).expect_err("ancien format refusé");
+        assert!(refus.contains("ML-DSA-87"), "{refus}");
+        // Acceptée seulement pour relire une version installée, et signalée comme telle
+        assert_eq!(
+            essai(&ancienne, Origine::Installe).map(|(_, a)| a),
+            Ok(true)
+        );
+        // Une partie ML-DSA-87 abîmée suffit au refus, même installée
+        let mut abimee = hybride.clone();
+        abimee[SIGNATURE - 1] ^= 1;
+        for origine in [Origine::Paquet, Origine::Installe] {
+            assert!(essai(&abimee, origine).unwrap_err().contains("ML-DSA-87"));
+        }
+        // Une ancienne signature d'un autre manifeste ne vaut rien, même installée
+        let autre = c.signer_ancien(b"{}");
+        assert!(essai(&autre, Origine::Installe).is_err());
+    }
+
+    #[test]
+    fn une_cle_ml_dsa_nulle_refuse_tout_paquet() {
+        let c = cle();
+        let octets = serde_json::to_vec(&manifeste()).expect("JSON");
+        let zero = [0u8; MLDSA87_CLE];
+        let cles = ClesPublication {
+            ed25519: c.cles().ed25519,
+            mldsa87: &zero,
+        };
+        let erreur = verifier_avec_cle(
+            &octets,
+            &c.sign(&octets),
+            cles,
+            Origine::Paquet,
+            1,
+            Version(0, 1, 0),
+            26100,
+        )
+        .expect_err("clé absente");
+        assert!(erreur.contains("absente"), "{erreur}");
+    }
+
+    #[test]
+    fn recu_hybride_et_ancien_recu_relus() {
+        let c = cle();
+        let racine = std::env::temp_dir().join(format!("accio-recus-{}", std::process::id()));
+        std::fs::create_dir_all(&racine).expect("dossier");
+        let m = paquet_test(&racine, b"recu");
+        let json = serde_json::to_vec(&m).expect("JSON");
+        let hybride = lire_manifeste_signe(
+            json.clone(),
+            c.sign(&json),
+            c.cles(),
+            Origine::Paquet,
+            0,
+            Version::default(),
+            26100,
+        )
+        .expect("paquet hybride");
+        std::fs::write(racine.join("dernier-manifeste"), hybride.recu()).expect("reçu");
+        let relu = PaquetVerifie::lire_recu(&racine, c.cles(), 26100).expect("reçu hybride");
+        assert!(!relu.ancien_format());
+        assert_eq!(relu.recu(), hybride.recu());
+        // Reçu écrit par un ancien socle : signature Ed25519 puis manifeste
+        let ancien = [c.signer_ancien(&json), json.clone()].concat();
+        std::fs::write(racine.join("dernier-manifeste"), &ancien).expect("ancien reçu");
+        let relu = PaquetVerifie::lire_recu(&racine, c.cles(), 26100).expect("ancien reçu");
+        assert!(relu.ancien_format());
+        assert_eq!(relu.recu(), ancien);
+        // En-tête hybride devant une ancienne signature : refusé
+        let faux = [RECU_HYBRIDE, &ancien].concat();
+        std::fs::write(racine.join("dernier-manifeste"), faux).expect("faux reçu");
+        assert!(PaquetVerifie::lire_recu(&racine, c.cles(), 26100).is_err());
+        std::fs::remove_dir_all(racine).expect("nettoyage");
     }
 }

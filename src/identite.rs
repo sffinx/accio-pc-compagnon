@@ -27,6 +27,9 @@ pub const FICHIER_NATIF: &str = "accio-native.dpapi";
 pub struct Identite {
     pub certificat: CertificateDer<'static>,
     pub cle: PrivateKeyDer<'static>,
+    /// Identité ML-DSA-87 du moteur natif, pour la preuve hybride du canal. Absente du moteur
+    /// historique.
+    pub mldsa: Option<std::sync::Arc<accio_pc_securite::preuve::Signataire>>,
 }
 
 /// Lit le conteneur déjà chargé depuis le dossier protégé du service, sans identité de secours.
@@ -52,11 +55,14 @@ fn decoder_natif(clair: &[u8]) -> Result<Identite, String> {
     struct Paire {
         cert_pem: String,
         key_pem: String,
+        mldsa_cert_pem: String,
+        mldsa_key_pem: String,
     }
-    // Les deux champs ML-DSA ne sont pas copiés : le canal Accio utilise P-256.
+    // P-256 pour la poignée de main TLS du canal, ML-DSA-87 pour sa preuve hybride.
     let conteneur: Conteneur = serde_json::from_slice(clair)
         .map_err(|_| "conteneur de l’identité native invalide".to_owned())?;
     let mut cle_pem = conteneur.identity.key_pem.into_bytes();
+    let mut cle_mldsa = conteneur.identity.mldsa_key_pem.into_bytes();
     let resultat = (|| {
         if conteneur.version != 1 {
             return Err("version de l’identité native incompatible".into());
@@ -73,9 +79,21 @@ fn decoder_natif(clair: &[u8]) -> Result<Identite, String> {
         rustls::sign::CertifiedKey::new(vec![certificat.clone()], signature)
             .keys_match()
             .map_err(|_| "clé et certificat natifs différents".to_owned())?;
-        Ok(Identite { certificat, cle })
+        let cle_mldsa = std::str::from_utf8(&cle_mldsa)
+            .map_err(|_| "clé ML-DSA-87 native invalide".to_owned())?;
+        let mldsa = accio_pc_securite::preuve::Signataire::depuis_pem(
+            &conteneur.identity.mldsa_cert_pem,
+            cle_mldsa,
+        )
+        .map_err(|e| format!("identité ML-DSA-87 native : {e}"))?;
+        Ok(Identite {
+            certificat,
+            cle,
+            mldsa: Some(std::sync::Arc::new(mldsa)),
+        })
     })();
     effacer(&mut cle_pem);
+    effacer(&mut cle_mldsa);
     resultat
 }
 
@@ -95,6 +113,7 @@ pub fn charger(dossier: &Path) -> Result<Identite, String> {
     Ok(Identite {
         certificat,
         cle: cle?,
+        mldsa: None,
     })
 }
 
@@ -206,12 +225,33 @@ mod tests {
     fn identite_native_version_et_cle_exactes() {
         let a = rcgen::generate_simple_self_signed(vec!["localhost".into()]).unwrap();
         let b = rcgen::generate_simple_self_signed(vec!["localhost".into()]).unwrap();
+        let pq = |_| {
+            let cle = rcgen::KeyPair::generate_for(&rcgen::PKCS_ML_DSA_87).unwrap();
+            let c = rcgen::CertificateParams::new(vec!["accio".into()])
+                .unwrap()
+                .self_signed(&cle)
+                .unwrap();
+            (c.pem(), cle.serialize_pem())
+        };
+        let (pq_cert, pq_cle) = pq(0);
+        let (_, autre_cle) = pq(1);
         let mut document = serde_json::json!({"version": 1, "identity": {
             "cert_pem": a.cert.pem(), "key_pem": a.signing_key.serialize_pem(),
-            "mldsa_cert_pem": "champ non utilisé", "mldsa_key_pem": "champ non copié"
+            "mldsa_cert_pem": pq_cert, "mldsa_key_pem": pq_cle
         }});
         let lu = decoder_natif(&serde_json::to_vec(&document).unwrap()).unwrap();
         assert_eq!(lu.certificat.as_ref(), a.cert.der().as_ref());
+        assert!(lu.mldsa.is_some());
+        // Clé ML-DSA-87 d'une autre identité, ou champ absent : refusé.
+        document["identity"]["mldsa_key_pem"] = serde_json::json!(autre_cle);
+        assert!(decoder_natif(&serde_json::to_vec(&document).unwrap()).is_err());
+        document["identity"]["mldsa_key_pem"] = serde_json::json!(pq_cle);
+        let mut sans = document.clone();
+        sans["identity"]
+            .as_object_mut()
+            .unwrap()
+            .remove("mldsa_cert_pem");
+        assert!(decoder_natif(&serde_json::to_vec(&sans).unwrap()).is_err());
         document["version"] = serde_json::json!(2);
         assert!(decoder_natif(&serde_json::to_vec(&document).unwrap()).is_err());
         document["version"] = serde_json::json!(1);

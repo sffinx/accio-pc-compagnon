@@ -9,40 +9,58 @@ et l'étend par des messages versionnés et le code manuel d'association.
 
 - Découverte native : annonce mDNS `_punktfunk._udp` du moteur, autorisée en UDP 5353
   depuis le réseau local uniquement. Son port média vaut base + 9 ; l’application en déduit
-  le port du code (base − 3), même avant le premier appairage. L’annonce ne donne aucune
-  confiance à un certificat : le code SPAKE2 et l’épinglage restent obligatoires.
+  le port du canal (base − 3), même avant le premier appairage. L’annonce ne donne aucune
+  confiance à un certificat : la preuve du code ou du QR code et l’épinglage restent obligatoires.
 - TCP, port de base − 3 (base : port HTTP du moteur d'Accio PC, choisi par `src/ports.rs`,
   48989 par défaut, donc 48986). Le service écoute sur toutes les adresses ; le pare-feu
   (« Accio PC - collage (TCP) ») ne l'ouvre qu'au réseau local. Accès partout : le pont réseau
   relaie ce port, l'appli y vient par 127.0.0.1.
-- Premier octet `0x16` : poignée de main TLS (ci-dessous). Sinon : code manuel, en clair.
+- Premier octet `0x16` : poignée de main TLS (ci-dessous). Sinon : refus, rien en clair.
 - 16 connexions à la fois au plus ; les refus vont au journal une fois par minute au plus.
 
 ### TLS mutuel
 
-- rustls 0.23.48 et AWS-LC privilégient l’échange hybride X25519 + ML-KEM-768 en TLS 1.3.
-  Les clients classiques TLS 1.3 et TLS 1.2 restent compatibles : leur échange n’est pas
-  post-quantique. L’épinglage, les identités, les signatures et le protocole applicatif restent
-  inchangés. Cette évolution protège l’échange de clés ; elle ne rend pas les signatures RSA,
-  ECDSA ou Ed25519 ni l’association SPAKE2 résistantes à un adversaire quantique actif.
-- Tests : groupe négocié vérifié par une vraie connexion rustls, compatibilité TLS classique,
-  et interopérabilité OpenSSL 3.5+ via `ACCIO_TEST_OPENSSL` et le test spécialisé
-  `canal_hybride_interopere_avec_openssl`. Le banc iOS impose séparément les trois modes
-  et exécute le transport de production avec une identité cliente RSA 2048.
-- TLS 1.3 ou 1.2 (rustls). Le PC présente **le certificat du moteur** : celui que l'appli a
+- TLS 1.3 seul, échange de clés hybride post-quantique imposé (RFC 10024) : X25519MLKEM768 en
+  premier, SecP256r1MLKEM768 accepté. rustls 0.23.48 et AWS-LC, fournisseur commun dans
+  `securite/src/tls.rs`. Un client TLS 1.2, ou TLS 1.3 sans groupe hybride, est refusé sans repli :
+  le journal note « client sans échange TLS 1.3 hybride post-quantique ». Le groupe négocié est
+  vérifié encore après la poignée de main. Le client local du moteur (`src/moteur.rs`) suit la
+  même règle. L'appli iPhone (OpenSSL 3.5) impose les mêmes groupes de son côté.
+- Cette règle protège l'échange de clés. Les signatures RSA, ECDSA ou Ed25519 de la poignée de
+  main restent classiques ; la preuve `ACCIOPQ1` et les preuves d'association (Argon2id,
+  HMAC-SHA-256) couvrent un adversaire quantique actif.
+- Tests : groupe négocié vérifié par une vraie connexion rustls, refus des clients classiques
+  (P-256, X25519, P-384) avec la raison au journal, et interopérabilité OpenSSL 3.5+ via
+  `ACCIO_TEST_OPENSSL` et le test spécialisé `canal_hybride_interopere_avec_openssl`. Le banc iOS
+  vérifie les deux groupes hybrides, refuse les serveurs TLS 1.2 et 1.3 classiques et exécute le
+  transport de production avec une identité cliente RSA 2048.
+- Le PC présente **le certificat du moteur** : celui que l'appli a
   épinglé à l'appairage (et dont le QR code porte l'empreinte). Sa clé est chiffrée par DPAPI
   avec la clé de la machine (`cle.dpapi`, format historique) ;
   le compagnon la lit avec la même entropie (`src/identite.rs`).
 - L'appli présente son certificat d'appairage. Le PC ne l'accepte que s'il est, octet pour octet,
   celui d'un appareil appairé au moteur et activé (`etat.json` du moteur, relu à chaque
   connexion). Signatures de la poignée de main vérifiées par rustls. Aucune reprise de session.
+- Preuve hybride (`ACCIOPQ1`, `securite/src/preuve.rs`) : juste après la poignée de main,
+  l'appli envoie `ACCIOPQ1 <octets>\n` puis sa preuve : longueur du certificat sur 2 octets,
+  son certificat ML-DSA-87 (DER), puis sa signature ML-DSA-87 (4 627 octets) de
+  `Accio PC - preuve hybride v1\0` || `A` || exportateur TLS (RFC 8446 §7.5, étiquette
+  `EXPORTER-Accio-preuve-hybride-v1`, 32 octets, sans contexte). Le PC répond `ACCIOPQ1 <octets>\n`,
+  un octet (0 : clé non retenue par le moteur, 1 : retenue à confirmer, 2 : confirmée), puis sa
+  propre preuve, rôle `P`, avec l'identité ML-DSA-87 du moteur natif. La demande habituelle suit.
+  L'exportateur dépend de toute la poignée de main : une preuve ne sert que pour sa connexion.
+- Un appareil que le moteur a fait passer à ML-DSA-87 (`key_algorithm` `mldsa87`) garde sa clé
+  classique pour le canal, qui exige alors sa preuve avec la clé confirmée : sans elle, ou avec
+  une autre clé, la connexion est refusée et le journal le dit. Un appareil sans clé ML-DSA-87
+  retenue passe encore sans préambule (transition, anciennes applis). Coût : environ 12 Ko et
+  une signature ML-DSA-87 par sens et par connexion, et un aller-retour de plus.
 - Appareil retiré du moteur : refusé à la connexion suivante ; une connexion `ACCIO1` ouverte se
   ferme dans les 5 s.
 - Une demande entière (anciens messages) : 10 s au plus. Écriture : 5 s au plus.
 
 ## Anciens messages (une demande par connexion)
 
-Le serveur accepte 16 connexions simultanées, poignée de main comprise. Chaque écriture TLS dispose de 5 s. La poignée de main TLS et la demande historique doivent tenir ensemble dans 10 s. En ACCIO1, chaque message JSON est limité à 64 Kio et à 10 s de lecture. Une session silencieuse se ferme après 30 s. Le verrouillage interrompt toute copie ou tout collage en cours. Un déverrouillage ultérieur exige une nouvelle demande. Dans le protocole de code manuel, un seul échange à la fois peut utiliser le code, avec 5 essais au maximum, 30 s d’inactivité par lecture et 60 s au total après l’entête. Un échange concurrent reçoit `code_occupe`.
+Le serveur accepte 16 connexions simultanées, poignée de main comprise. Chaque écriture TLS dispose de 5 s. La poignée de main TLS et la demande historique doivent tenir ensemble dans 10 s. En ACCIO1, chaque message JSON est limité à 64 Kio et à 10 s de lecture. Une session silencieuse se ferme après 30 s. Le verrouillage interrompt toute copie ou tout collage en cours. Un déverrouillage ultérieur exige une nouvelle demande. Le code manuel passe par le canal TLS (`ACCIOCODE2`, ci-dessous) : 5 preuves fausses au plus, 30 s par lecture.
 
 Entête : une ligne ASCII terminée par `\n`, 32 octets au plus. Taille : 4 Mio au plus. Une
 demande inconnue ou refusée ferme la connexion sans réponse.
@@ -173,53 +191,120 @@ l'arrêt.
 ## Code manuel d'association
 
 Pour l'iPhone qui ne peut pas lire le QR code (conception 4.2). L'interface affiche un code de
-12 caractères à côté du QR code, groupé par 4 : `ABCD-EFGH-JKLM`.
+12 caractères à côté du QR code, groupé par 4 : `ABCD-EFGH-JKLM`. Il ne sert que pendant une
+association en cours : il donne à l'appli ce que porte le QR code.
 
 - Alphabet : `ABCDEFGHJKLMNPQRSTUVWXYZ23456789` (ni 0, ni O, ni 1, ni I) : 60 bits.
 - Saisie : l'appli met en majuscules, retire espaces et tirets, refuse tout autre caractère et
   toute longueur autre que 12. Le mot de passe est ces 12 caractères ASCII.
-- Même cycle que le QR code : 5 minutes, un seul usage. Chaque échange commencé compte : après
-  5 échanges sans succès, le code et l'association sont annulés (`association.etat` :
-  `bloquee`).
-- Il protège contre un faux PC sur le réseau local : seul le PC qui affiche le code peut ouvrir
-  la boîte, et la boîte porte l'empreinte du certificat du moteur.
+- Même cycle que le QR code : 5 minutes, un seul usage. Après 5 preuves fausses, le code et
+  l'association sont annulés (`association.etat` : `bloquee`).
+- Clé du code : `Kc = Argon2id(code, sel = "Accio PC association 3\0" ‖ sel du code)`, mêmes
+  paramètres que l'association v3 ; le sel du code, 16 octets aléatoires, est tiré avec le code.
+- Aucun échange en clair, aucune primitive en plus de l'association v3 : SPAKE2 est retiré.
 
-### Échange
+### Échange (`ACCIOCODE2`)
 
-Connexion TCP en clair au même port (l'appli a trouvé le PC sur le réseau local ; son port HTTP
-moins 3). Lignes JSON terminées par `\n`. SPAKE2 sur Ed25519 (bibliothèque `spake2` de
-RustCrypto, MIT ou Apache-2.0 ; compatible avec python-spake2 et magic-wormhole), rôles
-asymétriques : l'appli est le côté A, identité `accio-appli` ; le PC le côté B, identité
-`accio-pc`. Base 64 : standard, avec `=`.
+Sur le canal, en TLS 1.3 à échange hybride, avec le certificat d'appareil de l'appli, encore
+inconnu : pendant une association, le PC le laisse entrer comme pour la preuve v3. L'appli ne
+connaît pas encore le certificat du PC : elle l'accepte tel quel (signature de la poignée de
+main vérifiée) et ne lui fait confiance qu'après sa preuve du code. Préambule `ACCIOPQ1` exigé
+des deux côtés ; l'appli n'en garde rien si l'échange échoue.
 
-1. Appli : `ACCIOCODE1\n` puis `{"spake2": "<message A, 33 octets>"}`.
-2. PC : `{"spake2": "<message B, 33 octets>"}`, ou `{"erreur": "aucun_code"}` (aucune
-   association en cours, ou code déjà utilisé ou annulé), puis fermeture.
-3. Les deux côtés calculent la clé SPAKE2 `K` (32 octets).
-4. Appli : `{"preuve": "<HMAC-SHA256(K, \"accio-code-1 preuve appli\")>"}`.
-5. PC, preuve fausse : `{"erreur": "code_faux", "restants": <n>}`, ou `{"erreur":
-   "code_annule"}` au 5e échange sans succès. Preuve juste :
-   `{"boite": "<nonce (12 octets) ‖ chiffré ‖ étiquette (16 octets)>"}`, ChaCha20-Poly1305,
-   clé `HMAC-SHA256(K, "accio-code-1 boite pc")`, données associées `accio-code-1`.
-6. L'appli ouvre la boîte (échec : ce n'est pas le bon PC, ne rien garder). Contenu :
+1. Appli : `ACCIOCODE2\n`.
+2. PC : `ACCIOCODE2 <sel, 32 chiffres hexadécimaux>\n`, ou `ACCIOCODE2 aucun\n` (aucun code en
+   cours, déjà utilisé ou annulé).
+3. Appli : `ACCIOCODE2 <preuve A>\n`, `HMAC-SHA-256(Kc, "Accio PC association 3 preuve\0" ‖ A ‖
+   exportateur)`, exportateur TLS de la connexion, étiquette `EXPORTER-Accio-code-v2`, 32 octets,
+   sans contexte ; 64 chiffres hexadécimaux.
+4. PC, preuve fausse : `ACCIOCODE2 faux <restants>\n`, ou `ACCIOCODE2 annule\n` à la 5e. Preuve
+   juste : `ACCIOCODE2 <preuve P>\n` (rôle `P`), puis une ligne JSON, ce que porte le QR code :
 
 ```json
-{"jeton": "ABCDEFGHIJKLMNOP", "empreinte": "<SHA-256 du certificat du moteur, 64 hexa>",
- "code": "1234", "port": 48989, "nom": "BUREAU"}
+{"secret": "ABCDEFGHIJKLMNOP", "empreinte": "<SHA-256 du certificat du moteur, 64 hexa>",
+ "port": 48989, "nom": "BUREAU", "moteur": "natif"}
 ```
 
-7. La suite est celle du QR code : demande d'appairage au moteur avec `jeton` comme nom
-   d'appareil et `code` comme code d'appairage, en vérifiant que le certificat du moteur a
-   `empreinte` (complète ici, pas seulement les 128 premiers bits).
+5. L'appli vérifie la preuve du PC (fausse : ce n'est pas le bon PC, ne rien garder). La suite
+   est celle du QR code (association v3 ci-dessous), avec `secret` et `empreinte` (complète ici,
+   pas seulement les 128 premiers bits).
 
-Délais : 30 s par étape. Le journal note l'issue (« code manuel prouvé », « faux, n essais
-restants », « annulé »), jamais le code.
+Toute erreur de format : `ACCIOCODE2 refus\n`, puis fermeture. Délais : 30 s par lecture
+(Argon2id : 0,16 s mesurées sur un processeur de serveur ; pas encore mesuré sur téléphone).
+
+Sécurité : un faux PC, ou un intermédiaire, ne prouve rien sans le code. La preuve A qu'il
+recueille ne se vérifie hors ligne qu'en essayant les 2^60 codes, chacun par Argon2id à 64 Mio :
+hors de portée pendant les 5 minutes de l'association. Un ordinateur quantique n'y gagne qu'une
+recherche de Grover, soit environ 2^30 Argon2id à la suite, hors de portée aussi. En ligne, un
+attaquant n'a que 5 essais sur 2^60. Le journal note l'issue (« code manuel prouvé », « faux, n
+essais restants », « annulé »), jamais le code ni le contenu.
+
+## Clé de propriétaire (`ACCIOPROP1`)
+
+Retrouver ses PC sur un nouveau téléphone, sans QR code, et retirer un téléphone perdu
+(`securite/src/proprietaire.rs`). Chaque téléphone garde ses propres identités ; le propriétaire
+a en plus une clé ML-DSA-87 commune à ses téléphones (Trousseau iCloud, ou phrase de 12 mots).
+Le PC ne garde que la clé publique, son attestation, la liste des appareils de ce propriétaire et
+celle des appareils retirés (`<racine>\proprietaires.json`, dossier du service ; un fichier
+illisible n'est jamais écrasé).
+
+- Clé : `graine = HKDF-SHA-256(sel "Accio PC proprietaire v1", entropie de 16 octets, info
+  "ML-DSA-87 graine", 32 octets)`, puis ML-DSA-87 `KeyGen_internal(graine)` ; identifiant :
+  SHA-256 de la clé publique brute (2 592 octets). Phrase : BIP-39 de l'entropie, liste française.
+- Signatures (ML-DSA-87 pur, 4 627 octets) de `"Accio PC proprietaire v1\0" ‖ acte ‖ a ‖ b` :
+  `P` attestation (empreinte du certificat ML-DSA-87 du PC, empreinte du certificat du moteur),
+  `A` admission (exportateur, empreinte du certificat du téléphone), `X` retrait (exportateur,
+  empreinte de l'appareil retiré), `R` remplacement (exportateur, identifiant de la nouvelle
+  clé). Exportateur TLS : étiquette `EXPORTER-Accio-proprietaire-v1`, 32 octets, sans contexte.
+
+Sur le canal, préambule `ACCIOPQ1` exigé, une demande par connexion, `ACCIOPROP1 refus\n` pour
+tout refus (journal : « clé de propriétaire : … »). Identifiants et empreintes en 64 chiffres
+hexadécimaux.
+
+| Demande | Qui | Réponse |
+|---|---|---|
+| `ACCIOPROP1 enregistrer 7219\n` + clé publique + attestation | appareil appairé | `ACCIOPROP1 ok\n` : clé gardée, cet appareil lié à elle |
+| `ACCIOPROP1 attestation <id>\n` | tout appareil | `ACCIOPROP1 attestation 4627\n` + attestation + `{"nom": …, "empreinte": "<moteur>"}\n`, ou `ACCIOPROP1 inconnu\n` |
+| `ACCIOPROP1 admettre <id> 4627\n` + signature `A` | téléphone inconnu | `ACCIOPROP1 ok\n` après approbation de sa demande d'accès ; `ACCIOPROP1 retire\n` si ce téléphone a été retiré de ce PC |
+| `ACCIOPROP1 appareils <id>\n` | appareil de ce propriétaire | `ACCIOPROP1 appareils <octets>\n` + `[{"id", "nom", "derniere_connexion", "moi"}]` |
+| `ACCIOPROP1 retirer <id> <cible> 4627\n` + signature `X` | appareil appairé | `ACCIOPROP1 ok\n` : cible retirée du moteur, ses sessions coupées ; `ACCIOPROP1 inconnu\n` : cible jamais vue ici, notée comme retirée quand même |
+| `ACCIOPROP1 remplacer <id> 11846\n` + nouvelle clé + son attestation + signature `R` de l'ancienne | appareil appairé | `ACCIOPROP1 ok\n` : mêmes appareils, ancienne clé oubliée |
+
+Retrouver un PC (nouveau téléphone) :
+
+1. Le téléphone ouvre le canal de chaque PC candidat (réseau local, Tailscale) avec son
+   certificat d'appareil, encore inconnu : tant qu'une clé de propriétaire est connue, le PC le
+   laisse entrer pour ces seules demandes. Préambule : le PC prouve son identité ML-DSA-87.
+2. `attestation` : le téléphone vérifie, avec la clé publique tirée de la phrase ou du
+   Trousseau, que l'attestation couvre l'identité ML-DSA-87 prouvée sur cette connexion et
+   l'empreinte du moteur annoncée. Un autre PC ne peut pas la reprendre.
+3. Il demande l'accès au moteur sous le nom `base32(SHA-256("Accio PC proprietaire v1 nom\0" ‖
+   empreinte de son certificat))[:16]`, puis `admettre` sur le canal pendant cette demande. Le
+   PC approuve la demande de ce nom **et** de ce certificat (8 s d'attente au plus), comme pour
+   l'association v3, et lie l'appareil à la clé.
+
+Retirer un téléphone perdu : `retirer` depuis un autre téléphone du propriétaire, puis
+`remplacer` sur chaque PC (nouvelle clé, nouvelle phrase). Un appareil retiré perd l'accès tout de
+suite, même en pleine session. Le retrait depuis l'interface du PC oublie aussi l'appareil dans
+la liste du propriétaire.
+
+Un appareil retiré reste noté par le PC, même s'il n'y était jamais venu : la clé de propriétaire
+ne l'y admet jamais, même s'il la détient encore (Trousseau iCloud d'un téléphone perdu). Seule
+une association depuis le PC (QR code ou code manuel) le fait revenir ; son `enregistrer`
+suivant l'efface de cette liste. L'appareil d'un autre propriétaire, ou appairé sans clé, n'est
+jamais touché par `retirer`. La liste garde les 1 024 derniers retraits.
+
+Coût : un appareil inconnu obtient une poignée de main TLS hybride et une signature ML-DSA-87
+du PC par connexion (16 connexions à la fois au plus), puis seulement ces demandes. Sans clé
+de propriétaire, rien ne change : l'inconnu est refusé à la poignée de main.
 
 ## Essais
 
 - Unitaires (`cargo test`) : faux client TLS avec certificats générés, anciens messages, refus
   (certificat inconnu, retiré, absent, faux PC), messages versionnés, version en retard, arrêt,
-  code manuel (bon, faux, 5 échecs, un seul usage, échange coupé).
+  code manuel en TLS hybride (sans association, sans code, sans préambule, bon, faux, 5 échecs,
+  rien au journal), association v3, clé de propriétaire (enregistrement, attestation, admission,
+  liste, retrait, remplacement et leurs refus).
 - Le banc local dépendant de l’ancien protocole a été retiré ; refaire la validation native sans élévation avant de la déclarer acquise.
 - Client d'essai en ligne de commande : `accio-pc essai-collage` (`src/collage.rs`, `essai`).
 - Banc historique du service, à adapter et revalider avec le profil natif : `outils/essai-collage-service.ps1`, élevé, sans installation de pilote.
@@ -337,20 +422,57 @@ issu de GitHub. Secure Boot, HVCI, Defender et SAC en évaluation sont restés a
 Ce banc ne valide pas à lui seul un flux ni le cycle des modes d’écran. Le manifeste
 signé sélectionne maintenant explicitement le paquet natif avec `moteur_natif`.
 
-## Première association native
+## Première association native (v3)
 
-Le QR `ACCIO:2` garde les mêmes champs et la même présentation que `ACCIO:1`.
-Le code manuel garde SPAKE2 et ajoute `moteur: "natif"` à sa boîte authentifiée.
-L’application sonde le certificat QUIC, vérifie les 128 bits du QR ou les 256 bits
-de la boîte, puis épingle les 256 bits avant d’envoyer le jeton aléatoire du QR.
-La demande d’accès prouve la clé du téléphone et ne démarre aucun flux.
+QR code `ACCIO:3:<secret>:<empreinte>:<adresse>[:<port>]` (`src/association.rs`) : `secret`,
+80 bits aléatoires en base 32 (16 caractères) ; `empreinte`, 128 premiers bits du SHA-256 du
+certificat du moteur, base 32 ; `adresse`, IPv4 en hexadécimal ; `port`, seulement s'il diffère
+de 48989. Plus de code à 4 chiffres. Le code manuel donne le même `secret` après sa preuve.
 
-Le compagnon accepte une seule demande locale directe portant ce jeton. Il donne
-à l’API administrative l’empreinte et le nom observés, revérifiés avant approbation.
-L’identifiant numérique de la file peut être zéro et ne constitue aucune preuve.
-Les routes de lecture et d’approbation sont présentes dans le profil embarqué ;
-elles restent protégées par le contrôle administratif local. Une demande ambiguë,
-relayée ou issue d’une page est refusée. L’annulation et l’approbation sont sérialisées.
+Le secret ne circule jamais. Les deux côtés tirent de son texte la clé d'association
+(`securite/src/association.rs`) :
+
+- `K = Argon2id(secret, sel = "Accio PC association 3\0" ‖ 16 premiers octets de l'empreinte)`,
+  RFC 9106, version 0x13, 64 Mio, 3 passes, 4 voies, 32 octets ;
+- nom de la demande d'appairage : base 32 des 10 premiers octets de
+  `HMAC-SHA-256(K, "Accio PC association 3 nom")` (16 caractères) ;
+- preuve du rôle `A` (appli) ou `P` (PC) : `HMAC-SHA-256(K, "Accio PC association 3 preuve\0" ‖
+  rôle ‖ exportateur)`, exportateur TLS de la connexion du canal (étiquette
+  `EXPORTER-Accio-association-v3`, 32 octets, sans contexte).
+
+Déroulé :
+
+1. L’application sonde le certificat QUIC du moteur, vérifie les 128 bits du QR ou les 256 bits
+   reçus du code manuel, puis envoie sa demande d’accès sous le nom tiré de `K`. Cette demande prouve la
+   clé du téléphone et ne démarre aucun flux. Elle attend l’approbation (15 s au plus).
+2. Pendant ce temps, l’application ouvre le canal (TLS 1.3 hybride, certificat du moteur
+   vérifié par son SHA-256 complet, SNI de l’identité native) avec son certificat d’appareil,
+   encore inconnu du moteur. Pendant une association, et seulement pendant elle, le PC laisse
+   entrer ce certificat pour une seule chose : préambule `ACCIOPQ1` exigé, puis
+   `ACCIOASSOC3 <preuve A en 64 chiffres hexadécimaux>\n`. Toute autre demande reçoit
+   `ACCIOASSOC3 refus\n`.
+3. Preuve fausse : `ACCIOASSOC3 refus\n`, comptée ; au 5e échec l’association s’arrête
+   (`bloquee`). Preuve juste : le PC cherche jusqu’à 8 s la demande d’appairage au nom attendu
+   **et** à l’empreinte du certificat de cette connexion, locale, directe, unique. Une autre
+   demande au même nom (le nom a pu être observé) arrête tout. Il l’approuve (tous les droits,
+   sans échéance ; empreinte et nom revérifiés par le moteur), puis répond
+   `ACCIOASSOC3 <preuve P>\n`.
+4. L’application vérifie la preuve du PC. Fausse ou absente : le PC n’est pas gardé, sa clé
+   ML-DSA-87 retenue au préambule est oubliée. Juste : elle garde le PC, sa clé ML-DSA-87 et le
+   certificat du canal, puis attend les métadonnées authentifiées du canal comme avant.
+
+Réassociation d’un téléphone déjà appairé (l’application a oublié ce PC, l’identité du
+téléphone reste la même) : le moteur accorde sa demande d’accès sans attente. Pendant une
+association, le canal exige le préambule `ACCIOPQ1` de tout appareil, appairé ou non ; un
+appareil déjà pleinement autorisé qui prouve l’association la termine sous son nom (`appaire`),
+sans approbation au moteur, et reçoit la preuve du PC. Ses demandes ordinaires restent servies.
+
+Un intermédiaire capable de se faire passer pour le moteur (clé classique cassée) voit au plus
+le nom de la demande. Il ne sait produire aucune preuve : `K` exige le secret, et chaque preuve
+ne vaut que pour sa connexion. Le PC n’approuve donc jamais son certificat, et l’application
+refuse un PC qui ne prouve pas. Tout est symétrique (Argon2id, HMAC-SHA-256) : un ordinateur
+quantique n’y gagne qu’une recherche de Grover sur 80 bits d’Argon2id, hors de portée en
+5 minutes. L’annulation et l’approbation sont sérialisées.
 
 Sur un PC migré, le canal conserve le certificat historique par défaut. Le SNI
 `accio.<32 premiers chiffres hexadécimaux du SHA-256>.<32 suivants>` sélectionne
@@ -360,8 +482,9 @@ L’application récupère le certificat complet en vérifiant son SHA-256, puis
 les métadonnées authentifiées du canal Accio avant de terminer l’association.
 
 Le banc réel `association_native_par_code_manuel_et_annulation` vérifie le code
-manuel, le refus d’un mauvais jeton, l’annulation, l’approbation, le canal TLS et
-la révocation persistante après relance. Ce banc ne lance aucun flux et n’installe
+manuel, le refus d’un mauvais nom de demande, l’annulation, la preuve d’association sur le
+canal pendant la demande QUIC, l’approbation, le canal TLS et la révocation persistante après
+relance. Il n’est pas lancé par la compilation GitHub. Ce banc ne lance aucun flux et n’installe
 aucun pilote. Les essais physiques iPhone et les performances restent distincts.
 Le lanceur fournit une clé RSA 2048 éphémère au format PKCS#8 PEM dans
 `ACCIO_NATIVE_PAIRING_RSA_KEY`, sous des permissions administrateur/SYSTEM,
