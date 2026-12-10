@@ -112,7 +112,16 @@ pub fn creer_appli(
             _ => serde_json::Value::String("capture illisible".into()),
         };
     }
+    // Versions en tête : appli (version, build, commit) et compagnon (version, commit)
+    let version_appli = appli.get("app").map(|a| {
+        let champ = |k: &str| a.get(k).and_then(|v| v.as_str()).unwrap_or("?").to_owned();
+        format!("{} (build {}, {})", champ("v"), champ("b"), champ("c"))
+    });
     let rapport = serde_json::json!({
+        "versions": {
+            "appli": version_appli,
+            "compagnon": format!("{} ({})", env!("CARGO_PKG_VERSION"), env!("ACCIO_COMMIT")),
+        },
         "recu": crate::ecran_session::maintenant(),
         "appareil": appareil,
         "appli": appli,
@@ -289,8 +298,9 @@ fn nettoyer_anciens(dossier: &Path, prefixe: &str, extension: &str) {
 /// Texte du rapport
 pub fn rediger(contenu: &Contenu) -> String {
     let mut r = format!(
-        "Accio PC, rapport de diagnostic\nCompagnon {}\n",
-        env!("CARGO_PKG_VERSION")
+        "Accio PC, rapport de diagnostic\nCompagnon {} ({})\n",
+        env!("CARGO_PKG_VERSION"),
+        env!("ACCIO_COMMIT")
     );
     for (titre, lignes) in &contenu.sections {
         let _ = write!(r, "\n== {titre}\n");

@@ -32,10 +32,11 @@ use windows::Win32::Devices::DeviceAndDriverInstallation::{
 };
 use windows::Win32::Devices::Display::{
     DISPLAYCONFIG_DEVICE_INFO_GET_SOURCE_NAME, DISPLAYCONFIG_MODE_INFO,
-    DISPLAYCONFIG_MODE_INFO_TYPE_SOURCE, DISPLAYCONFIG_PATH_INFO, DISPLAYCONFIG_SOURCE_DEVICE_NAME,
-    DisplayConfigGetDeviceInfo, GetDisplayConfigBufferSizes, QDC_ALL_PATHS, QDC_ONLY_ACTIVE_PATHS,
-    QueryDisplayConfig, SDC_ALLOW_CHANGES, SDC_APPLY, SDC_SAVE_TO_DATABASE, SDC_TOPOLOGY_CLONE,
-    SDC_TOPOLOGY_EXTEND, SDC_USE_SUPPLIED_DISPLAY_CONFIG, SDC_VALIDATE, SetDisplayConfig,
+    DISPLAYCONFIG_MODE_INFO_TYPE_SOURCE, DISPLAYCONFIG_PATH_INFO, DISPLAYCONFIG_RATIONAL,
+    DISPLAYCONFIG_SOURCE_DEVICE_NAME, DisplayConfigGetDeviceInfo, GetDisplayConfigBufferSizes,
+    QDC_ALL_PATHS, QDC_ONLY_ACTIVE_PATHS, QueryDisplayConfig, SDC_ALLOW_CHANGES, SDC_APPLY,
+    SDC_SAVE_TO_DATABASE, SDC_TOPOLOGY_CLONE, SDC_TOPOLOGY_EXTEND, SDC_USE_SUPPLIED_DISPLAY_CONFIG,
+    SDC_VALIDATE, SetDisplayConfig,
 };
 
 use crate::ecran_session::{EtatEcran, Mode};
@@ -66,11 +67,19 @@ use windows::Win32::Devices::DeviceAndDriverInstallation::{
     CM_DISABLE_UI_NOT_OK, CM_Disable_DevNode, CM_Enable_DevNode, CR_SUCCESS,
 };
 use windows::Win32::Graphics::Gdi::{
-    CDS_UPDATEREGISTRY, ChangeDisplaySettingsExW, DEVMODEW, DISP_CHANGE, DISP_CHANGE_SUCCESSFUL,
-    DISPLAY_DEVICE_ATTACHED_TO_DESKTOP, DISPLAY_DEVICEW, DM_DISPLAYFREQUENCY, DM_PELSHEIGHT,
-    DM_PELSWIDTH, ENUM_CURRENT_SETTINGS, EnumDisplayDevicesW, EnumDisplaySettingsW,
+    CDS_TYPE, CDS_UPDATEREGISTRY, ChangeDisplaySettingsExW, DEVMODEW, DISP_CHANGE,
+    DISP_CHANGE_SUCCESSFUL, DISPLAY_DEVICE_ATTACHED_TO_DESKTOP, DISPLAY_DEVICEW,
+    DM_DISPLAYFREQUENCY, DM_PELSHEIGHT, DM_PELSWIDTH, ENUM_CURRENT_SETTINGS,
+    ENUM_DISPLAY_SETTINGS_MODE, EnumDisplayDevicesW, EnumDisplaySettingsW,
 };
 use windows::Win32::System::Registry::RegDeleteKeyW;
+
+/// L'écran virtuel tourne au double du rythme de la session (`PUNKTFUNK_VDISPLAY_HZ_MULT`) :
+/// une image qui rate de peu le rafraîchissement du bureau s'affiche quand même
+pub const MULTIPLE_ECRAN_VIRTUEL: u32 = 2;
+pub const MULTIPLE_ECRAN_VIRTUEL_TEXTE: &str = "2";
+/// Fréquences d'origine des écrans du PC changées pour la session, rétablies à la fin
+const FICHIER_FREQUENCES: &str = "frequences-avant.json";
 
 /// Identifiant matériel du périphérique (celui de l'INF)
 pub const ID_MATERIEL: &str = "Root\\AccioVDD";
@@ -323,12 +332,16 @@ pub fn debut_session(
     frequence: u32,
     mode: Mode,
 ) -> Result<String, String> {
+    // Session interrompue avant sa fin : écrans du PC d'abord rendus à leur fréquence
+    let _ = retablir_frequences(dossier);
+    let session = frequence / MULTIPLE_ECRAN_VIRTUEL;
     match mode {
         Mode::Telquel => {
             // Un écran virtuel resté d'une session interrompue serait capturé à la place
             let retires = if virtuel_actif()? { activer(false)? } else { 0 };
+            let frequence_pc = adapter_frequence(dossier, &cible_capture(Mode::Telquel)?, session)?;
             Ok(format!(
-                "écran du PC tel quel, sans écran virtuel{}",
+                "écran du PC tel quel, sans écran virtuel{} ; {frequence_pc}",
                 if retires > 0 {
                     " (écran virtuel d'avant retiré)"
                 } else {
@@ -361,7 +374,26 @@ pub fn debut_session(
         }
         Mode::Meme => {
             let nom = afficher_nom(dossier, largeur, hauteur, frequence, false)?;
-            miroir(&nom, largeur, hauteur)
+            // Le miroir copie les écrans du PC : chacun à la fréquence qui suit la session,
+            // réglée avant « dupliquer », qui garde le mode de chaque écran
+            let d = disposition_active()?;
+            let mut pc: Vec<String> = d
+                .chemins
+                .iter()
+                .filter_map(nom_source)
+                .filter(|n| *n != nom)
+                .collect();
+            pc.sort_unstable();
+            pc.dedup();
+            let frequences = pc
+                .iter()
+                .map(|n| adapter_frequence(dossier, n, session))
+                .collect::<Result<Vec<_>, _>>()?;
+            Ok(format!(
+                "{} ; {}",
+                miroir(&nom, largeur, hauteur)?,
+                frequences.join(", ")
+            ))
         }
     }
 }
@@ -395,14 +427,40 @@ fn sources(d: &Disposition) -> Vec<(i32, u32, u32)> {
 /// Essai du 2026-12-03 : Windows recopie l'écran virtuel (IddCx) sur l'écran d'une carte NVIDIA
 /// par cette topologie ; une source commune demandée chemin par chemin est refusée (« paramètre
 /// incorrect »). La source du miroir est alors celle de l'écran du PC.
+///
+/// Chaque écran garde le mode qu'il avait avant (définition et fréquence) : laissé au choix de
+/// Windows, l'écran du PC passait à 60 Hz (2560 × 1440 à 120 Hz, essai du 2026-12-10), et la
+/// capture avec lui.
 fn miroir(nom: &str, largeur: u32, hauteur: u32) -> Result<String, String> {
-    use windows::Win32::Devices::Display::DISPLAYCONFIG_SCALING_ASPECTRATIOCENTEREDMAX;
+    use windows::Win32::Devices::Display::{
+        DISPLAYCONFIG_MODE_INFO_TYPE_TARGET, DISPLAYCONFIG_SCALING_ASPECTRATIOCENTEREDMAX,
+    };
     let erreur = |quoi: &str, r: i32| {
         format!(
             "{quoi} : {}",
             windows::core::Error::from_hresult(WIN32_ERROR(r as u32).to_hresult())
         )
     };
+    // Mode de chaque écran avant « dupliquer », par carte et sortie
+    let avant = disposition_active()?;
+    let modes_avant: Vec<(
+        (i32, u32, u32),
+        DISPLAYCONFIG_MODE_INFO,
+        DISPLAYCONFIG_RATIONAL,
+    )> = avant
+        .chemins
+        .iter()
+        .filter_map(|c| {
+            // SAFETY: index simple (sans QDC_VIRTUAL_MODE_AWARE).
+            let i = unsafe { c.targetInfo.Anonymous.modeInfoIdx } as usize;
+            let m = avant.modes.get(i)?;
+            (m.infoType == DISPLAYCONFIG_MODE_INFO_TYPE_TARGET).then_some((
+                cle_cible(c),
+                *m,
+                c.targetInfo.refreshRate,
+            ))
+        })
+        .collect();
     // SAFETY: drapeaux seuls, sans tableau.
     let r = unsafe { SetDisplayConfig(None, None, SDC_APPLY | SDC_TOPOLOGY_CLONE) };
     if r != 0 {
@@ -423,19 +481,25 @@ fn miroir(nom: &str, largeur: u32, hauteur: u32) -> Result<String, String> {
         }
         std::thread::sleep(Duration::from_millis(100));
     };
-    let source = source_de(&d, &d.chemins[0]).ok_or("mode du miroir introuvable")?;
+    source_de(&d, &d.chemins[0]).ok_or("mode du miroir introuvable")?;
     let mut chemins = d.chemins.clone();
     let mut modes = d.modes.clone();
-    if (source.width, source.height) != (largeur, hauteur) {
-        // Windows a pris une définition commune : celle de l'appareil est imposée, les écrans
-        // du PC la mettent à l'échelle sans la déformer
-        // SAFETY: index simple (sans QDC_VIRTUAL_MODE_AWARE).
-        let i = (unsafe { d.chemins[0].sourceInfo.Anonymous.modeInfoIdx }) as usize;
-        modes[i].Anonymous.sourceMode.width = largeur;
-        modes[i].Anonymous.sourceMode.height = hauteur;
-        for c in &mut chemins {
-            c.targetInfo.scaling = DISPLAYCONFIG_SCALING_ASPECTRATIOCENTEREDMAX;
-            c.targetInfo.Anonymous.modeInfoIdx = MODE_ABSENT;
+    // La définition de l'appareil est imposée, les écrans du PC la mettent à l'échelle sans la
+    // déformer, chacun dans son mode d'avant (ou au choix de Windows s'il était éteint)
+    // SAFETY: index simple (sans QDC_VIRTUAL_MODE_AWARE).
+    let i = (unsafe { d.chemins[0].sourceInfo.Anonymous.modeInfoIdx }) as usize;
+    modes[i].Anonymous.sourceMode.width = largeur;
+    modes[i].Anonymous.sourceMode.height = hauteur;
+    for c in &mut chemins {
+        c.targetInfo.scaling = DISPLAYCONFIG_SCALING_ASPECTRATIOCENTEREDMAX;
+        let cle = cle_cible(c);
+        match modes_avant.iter().find(|(k, _, _)| *k == cle) {
+            Some((_, mode, frequence)) => {
+                modes.push(*mode);
+                c.targetInfo.Anonymous.modeInfoIdx = (modes.len() - 1) as u32;
+                c.targetInfo.refreshRate = *frequence;
+            }
+            None => c.targetInfo.Anonymous.modeInfoIdx = MODE_ABSENT,
         }
     }
     // SAFETY: chemins et modes relus à l'instant, cohérents entre eux.
@@ -470,6 +534,15 @@ fn miroir(nom: &str, largeur: u32, hauteur: u32) -> Result<String, String> {
         "{nom} et {} écran(s) du PC, même image en {largeur} × {hauteur}",
         apres.chemins.len() - 1
     ))
+}
+
+/// Carte et sortie d'un chemin (identité de l'écran, stable d'une disposition à l'autre)
+fn cle_cible(c: &DISPLAYCONFIG_PATH_INFO) -> (i32, u32, u32) {
+    (
+        c.targetInfo.adapterId.HighPart,
+        c.targetInfo.adapterId.LowPart,
+        c.targetInfo.id,
+    )
 }
 
 /// Chemin d'affichage actif (DISPLAYCONFIG_PATH_ACTIVE)
@@ -892,7 +965,17 @@ fn avec_delai<T: Send + 'static>(
 /// Fin de session : écran virtuel retiré ; Windows rallume les écrans du PC avec leur
 /// disposition d'avant la session. Si la désactivation ne répond pas, les écrans du PC sont
 /// rallumés quand même : l'écran du PC ne reste jamais éteint.
-pub fn fin_session() -> Result<String, String> {
+pub fn fin_session(dossier: &Path) -> Result<String, String> {
+    let message = fin_session_ecrans()?;
+    let retablies = retablir_frequences(dossier);
+    Ok(if retablies.is_empty() {
+        message
+    } else {
+        format!("{message} ; {}", retablies.join(", "))
+    })
+}
+
+fn fin_session_ecrans() -> Result<String, String> {
     // Aucune autre disposition demandée avant le retrait : à la fin d'une session Même image,
     // repasser en mode étendu faisait reprendre sa capture au moteur, qui tenait alors l'écran
     // virtuel et en refusait le retrait (essai du 2026-12-03 à 07:29 : code 23, écran virtuel
@@ -1017,6 +1100,200 @@ pub fn decrire_disposition() -> Result<Vec<String>, String> {
             }
         })
         .collect())
+}
+
+/// Fréquence de l'écran du PC pour une session à `session` images par seconde, quand la capture
+/// le copie (Même image, Tel quel) : le flux ne peut pas aller plus vite que lui, et des images
+/// régulières demandent un multiple exact du rythme de la session.
+/// - la fréquence actuelle est un multiple : gardée ;
+/// - sinon, un multiple disponible : le double d'abord (comme l'écran virtuel), puis le rythme
+///   lui-même, puis le plus petit des autres ;
+/// - sinon, écran plus lent que la session : sa fréquence la plus haute ;
+/// - sinon (75 ou 165 Hz pour 60 ou 120, par exemple) : gardée, rien de plus régulier n'existe.
+pub fn choisir_frequence(actuelle: u32, disponibles: &[u32], session: u32) -> u32 {
+    if session == 0 {
+        return actuelle;
+    }
+    // Les fréquences NTSC sont arrondies (59, 119, 143 Hz) : 1 Hz d'écart toléré
+    let multiple = |f: u32| -> Option<u32> {
+        let k = (f + session / 2) / session;
+        (k >= 1 && f.abs_diff(k * session) <= 1).then_some(k)
+    };
+    if multiple(actuelle).is_some() {
+        return actuelle;
+    }
+    let rang = |k: u32| match k {
+        2 => 0,
+        1 => 1,
+        k => k,
+    };
+    if let Some(f) = disponibles
+        .iter()
+        .copied()
+        .filter_map(|f| multiple(f).map(|k| (rang(k), f)))
+        .min()
+        .map(|(_, f)| f)
+    {
+        return f;
+    }
+    if actuelle < session {
+        return disponibles.iter().copied().fold(actuelle, u32::max);
+    }
+    actuelle
+}
+
+#[derive(serde::Serialize, serde::Deserialize, Default)]
+struct FrequenceAvant {
+    nom: String,
+    largeur: u32,
+    hauteur: u32,
+    frequence: u32,
+}
+
+fn mode_actuel(nom: &str) -> Option<DEVMODEW> {
+    let nom_w = large(nom);
+    let mut lu = DEVMODEW {
+        dmSize: size_of::<DEVMODEW>() as u16,
+        ..Default::default()
+    };
+    // SAFETY: nom terminé par un zéro ; structure à la taille annoncée.
+    unsafe { EnumDisplaySettingsW(PCWSTR(nom_w.as_ptr()), ENUM_CURRENT_SETTINGS, &mut lu) }
+        .as_bool()
+        .then_some(lu)
+}
+
+/// Fréquences que l'écran `nom` propose à sa définition actuelle
+fn frequences_disponibles(nom: &str, actuel: &DEVMODEW) -> Vec<u32> {
+    let nom_w = large(nom);
+    let mut v = Vec::new();
+    for i in 0.. {
+        let mut m = DEVMODEW {
+            dmSize: size_of::<DEVMODEW>() as u16,
+            ..Default::default()
+        };
+        // SAFETY: nom terminé par un zéro ; index lu jusqu'au refus ; structure à la taille annoncée.
+        if !unsafe {
+            EnumDisplaySettingsW(
+                PCWSTR(nom_w.as_ptr()),
+                ENUM_DISPLAY_SETTINGS_MODE(i),
+                &mut m,
+            )
+        }
+        .as_bool()
+        {
+            break;
+        }
+        if (m.dmPelsWidth, m.dmPelsHeight, m.dmBitsPerPel)
+            == (actuel.dmPelsWidth, actuel.dmPelsHeight, actuel.dmBitsPerPel)
+            && m.dmDisplayFrequency > 1
+        {
+            v.push(m.dmDisplayFrequency);
+        }
+    }
+    v.sort_unstable();
+    v.dedup();
+    v
+}
+
+/// Met l'écran du PC `nom` à la fréquence qui suit le mieux une session à `session` i/s
+/// (`choisir_frequence`), sans l'enregistrer : la fréquence d'origine est notée et rétablie en fin
+/// de session. Rend ce qui a été fait, pour le journal de la session.
+fn adapter_frequence(dossier: &Path, nom: &str, session: u32) -> Result<String, String> {
+    let actuel = mode_actuel(nom).ok_or_else(|| format!("mode de {nom} illisible"))?;
+    let avant = actuel.dmDisplayFrequency;
+    let choisie = choisir_frequence(avant, &frequences_disponibles(nom, &actuel), session);
+    if choisie == avant {
+        return Ok(format!("{nom} à {avant} Hz"));
+    }
+    let chemin = dossier.join(FICHIER_FREQUENCES);
+    let mut notees: Vec<FrequenceAvant> = std::fs::read_to_string(&chemin)
+        .ok()
+        .and_then(|t| serde_json::from_str(&t).ok())
+        .unwrap_or_default();
+    if !notees.iter().any(|f| f.nom == nom) {
+        notees.push(FrequenceAvant {
+            nom: nom.to_owned(),
+            largeur: actuel.dmPelsWidth,
+            hauteur: actuel.dmPelsHeight,
+            frequence: avant,
+        });
+        crate::ecran_session::ecrire_json(&chemin, &notees)?;
+    }
+    let mut mode = DEVMODEW {
+        dmSize: size_of::<DEVMODEW>() as u16,
+        dmFields: DM_PELSWIDTH | DM_PELSHEIGHT | DM_DISPLAYFREQUENCY,
+        dmPelsWidth: actuel.dmPelsWidth,
+        dmPelsHeight: actuel.dmPelsHeight,
+        dmDisplayFrequency: choisie,
+        ..Default::default()
+    };
+    let nom_w = large(nom);
+    // SAFETY: nom terminé par un zéro ; mode à la bonne taille ; changement non enregistré.
+    let r = unsafe {
+        ChangeDisplaySettingsExW(
+            PCWSTR(nom_w.as_ptr()),
+            Some(&raw mut mode),
+            None,
+            CDS_TYPE(0),
+            None,
+        )
+    };
+    if r != DISP_CHANGE_SUCCESSFUL {
+        return Ok(format!(
+            "{nom} à {avant} Hz ({choisie} Hz refusé par Windows, code {})",
+            r.0
+        ));
+    }
+    Ok(format!("{nom} passé de {avant} à {choisie} Hz"))
+}
+
+/// Rend aux écrans du PC la fréquence notée avant la session (fin de session, ou début de la
+/// suivante après une interruption). Rend ce qui a été rétabli.
+pub fn retablir_frequences(dossier: &Path) -> Vec<String> {
+    let chemin = dossier.join(FICHIER_FREQUENCES);
+    let Some(notees) = std::fs::read_to_string(&chemin)
+        .ok()
+        .and_then(|t| serde_json::from_str::<Vec<FrequenceAvant>>(&t).ok())
+    else {
+        return Vec::new();
+    };
+    let mut faits = Vec::new();
+    for f in &notees {
+        let Some(actuel) = mode_actuel(&f.nom) else {
+            continue;
+        };
+        if (actuel.dmPelsWidth, actuel.dmPelsHeight) != (f.largeur, f.hauteur)
+            || actuel.dmDisplayFrequency == f.frequence
+        {
+            continue;
+        }
+        let mut mode = DEVMODEW {
+            dmSize: size_of::<DEVMODEW>() as u16,
+            dmFields: DM_PELSWIDTH | DM_PELSHEIGHT | DM_DISPLAYFREQUENCY,
+            dmPelsWidth: f.largeur,
+            dmPelsHeight: f.hauteur,
+            dmDisplayFrequency: f.frequence,
+            ..Default::default()
+        };
+        let nom_w = large(&f.nom);
+        // SAFETY: nom terminé par un zéro ; mode à la bonne taille.
+        let r = unsafe {
+            ChangeDisplaySettingsExW(
+                PCWSTR(nom_w.as_ptr()),
+                Some(&raw mut mode),
+                None,
+                CDS_TYPE(0),
+                None,
+            )
+        };
+        faits.push(if r == DISP_CHANGE_SUCCESSFUL {
+            format!("{} revenu à {} Hz", f.nom, f.frequence)
+        } else {
+            format!("{} : {} Hz non rétabli (code {})", f.nom, f.frequence, r.0)
+        });
+    }
+    let _ = std::fs::remove_file(&chemin);
+    faits
 }
 
 /// Source GDI actuellement affichée après la préparation du mode Accio.
@@ -1786,6 +2063,25 @@ fn octets(mots: &[u16]) -> &[u8] {
 
 #[cfg(test)]
 mod tests {
+    use super::choisir_frequence;
+
+    #[test]
+    fn frequence_de_l_ecran_du_pc_selon_la_session() {
+        // Déjà un multiple : rien ne change
+        assert_eq!(choisir_frequence(120, &[60, 120, 144], 120), 120);
+        assert_eq!(choisir_frequence(240, &[60, 120, 240], 120), 240);
+        assert_eq!(choisir_frequence(119, &[59, 119, 143], 120), 119);
+        // 144 Hz pour 120 : 120 proposé, régulier ; le double d'abord s'il existe
+        assert_eq!(choisir_frequence(144, &[60, 120, 144], 120), 120);
+        assert_eq!(choisir_frequence(144, &[60, 120, 144, 240], 120), 240);
+        assert_eq!(choisir_frequence(165, &[60, 120, 165], 60), 120);
+        // Écran plus lent que la session : sa plus haute fréquence
+        assert_eq!(choisir_frequence(60, &[60, 75], 120), 75);
+        // Aucun multiple et écran plus rapide : gardé
+        assert_eq!(choisir_frequence(165, &[75, 165], 120), 165);
+        assert_eq!(choisir_frequence(144, &[144], 0), 144);
+    }
+
     use super::*;
 
     #[test]

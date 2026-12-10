@@ -8,7 +8,15 @@ use super::{CertificateDer, Deserialize, Moteur, json};
 /// `PUNKTFUNK_VBV_FRAMES` : une image complète peut prendre la place de 4 images. Avec une
 /// seule (réglage d'origine), l'image complète du début ou du retour dans l'appli tient dans
 /// 52 Ko à 25 Mb/s et 60 i/s : elle arrive floue en 2442 × 1230.
-pub const ENCODAGE: [(&str, &str); 1] = [("PUNKTFUNK_VBV_FRAMES", "4")];
+pub const ENCODAGE: [(&str, &str); 2] = [
+    ("PUNKTFUNK_VBV_FRAMES", "4"),
+    // Écran virtuel au double du rythme de la session (valeur par défaut du moteur, fixée ici :
+    // `ecran_virtuel` en déduit le rythme de la session pour régler l'écran du PC)
+    (
+        "PUNKTFUNK_VDISPLAY_HZ_MULT",
+        crate::ecran_virtuel::MULTIPLE_ECRAN_VIRTUEL_TEXTE,
+    ),
+];
 
 pub struct Natif {
     controle: Moteur,

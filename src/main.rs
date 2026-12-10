@@ -513,7 +513,7 @@ fn session_ecran_pour(args: &[String], appareil_natif: Option<&str>) -> Result<(
         .map(|m| format!("Début de session : {m}"))
         .map_err(|e| format!("Début de session impossible : {e}")),
         Some("fin") => {
-            let r = ecran_virtuel::fin_session();
+            let r = ecran_virtuel::fin_session(&dossier);
             let mut session = ecran_session::lire_session(&dossier);
             session.active = false;
             session.appareil = None;
