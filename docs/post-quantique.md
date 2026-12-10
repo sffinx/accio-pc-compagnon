@@ -49,8 +49,8 @@ Vérifiées en ligne le 10 décembre 2026.
   téléphones doivent donc être signés par le même compte. Non vérifié sur deux téléphones réels.
 - **Recherche des PC** : un nouveau téléphone cherche les PC sur son réseau Wi-Fi (annonces du
   réseau local). Retrouver un PC seulement joignable par Tailscale reste à faire.
-- **Retrait d'un appareil** : un PC éteint au moment du retrait le reçoit à sa prochaine réponse à
-  un téléphone du propriétaire. D'ici là, l'appareil retiré garde l'accès à ce PC.
+- **Retrait d'un appareil** : un PC éteint au moment du retrait le reçoit à sa prochaine réponse au
+  téléphone qui a fait le retrait. D'ici là, l'appareil retiré garde l'accès à ce PC.
 - **Phrase de 12 mots** : 128 bits d'entropie, soit la catégorie 1 du NIST face à un ordinateur
   quantique (Grover sur 2^128), en dessous de la catégorie 5 de ML-DSA-87 elle-même. Aucune
   attaque n'est possible sans la clé publique, que seuls les PC du propriétaire connaissent.
