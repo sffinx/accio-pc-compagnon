@@ -42,15 +42,17 @@ use crate::association::EnCours;
 use crate::code_manuel::{self, CodeManuel, Issue};
 use crate::ecran_session::{EtatEcran, Mode, Possibilite};
 use crate::identite::Identite;
+use crate::proprietaires::Registre;
 use accio_pc_securite::association;
 use accio_pc_securite::preuve::{self, IdentitePq, Preuve, Retenue, Role};
+use accio_pc_securite::proprietaire::{self, Acte};
 
 /// Écart du port du canal depuis la base (`ports`)
 pub const ECART: i32 = -3;
 /// Version des messages `ACCIO1`
 pub const PROTOCOLE: u64 = accio_pc_protocole::PROTOCOLE;
 /// Entête d'une demande (ligne), preuve d'association comprise (`ACCIOASSOC3` et 64 chiffres)
-const ENTETE_MAX: usize = 96;
+const ENTETE_MAX: usize = 192;
 /// Texte collé ou copié, rapport de l'appli
 const TEXTE_MAX: usize = 4 * 1024 * 1024;
 /// Un message `ACCIO1`
@@ -137,6 +139,23 @@ pub trait Hote: Send + Sync + 'static {
     }
     /// Preuve d'association fausse
     fn preuve_association_fausse(&self, _en_cours: &Arc<EnCours>) {}
+    /// Clés de propriétaire connues de ce PC
+    fn proprietaires(&self) -> Option<&Registre> {
+        None
+    }
+    /// Un téléphone admis par une clé de propriétaire : sa demande d'accès au moteur, à ce nom
+    /// et pour ce certificat, est approuvée. `Ok(None)` : demande pas encore arrivée.
+    fn admettre(&self, _nom_demande: &str, _certificat: &[u8]) -> Result<Option<String>, String> {
+        Err("admission indisponible".into())
+    }
+    /// Retire du moteur l'appareil de cette empreinte (hexadécimal)
+    fn retirer(&self, _empreinte: &str) -> Result<(), String> {
+        Err("retrait indisponible".into())
+    }
+    /// Appareils du moteur : empreinte, nom, début de la dernière session
+    fn appareils(&self) -> Vec<(String, String, i64)> {
+        Vec::new()
+    }
     /// Code manuel de l'association en cours
     fn code_manuel(&self) -> Option<Arc<CodeManuel>>;
     /// Code annulé après trop d'échanges sans succès
@@ -466,7 +485,13 @@ impl ClientCertVerifier for AppareilAppaire {
             Ok(Some(_)) => Ok(ClientCertVerified::assertion()),
             // Pendant une association, un appareil encore inconnu entre, pour la seule preuve
             // d'association (`servir_association`) ; la signature TLS de sa clé reste vérifiée.
-            Ok(None) if self.hote.association().is_some() => Ok(ClientCertVerified::assertion()),
+            // De même quand une clé de propriétaire est connue : admission par cette clé seulement.
+            Ok(None)
+                if self.hote.association().is_some()
+                    || self.hote.proprietaires().is_some_and(Registre::actif) =>
+            {
+                Ok(ClientCertVerified::assertion())
+            }
             Ok(None) => Err(rustls::Error::InvalidCertificate(
                 rustls::CertificateError::ApplicationVerificationFailure,
             )),
@@ -661,8 +686,12 @@ fn servir_tls(p: &Arc<Partage>, sock: TcpStream, debut: Instant) {
     let (appareil, pq) = match certificat.as_deref().map(|c| p.hote.appareil_pq(c)) {
         Some(Ok(Some(trouve))) => trouve,
         Some(Ok(None)) => {
-            match (p.hote.association(), certificat) {
-                (Some(en_cours), Some(c)) => servir_association(p, canal, &en_cours, &c, None),
+            let en_cours = p.hote.association();
+            let proprietaire = p.hote.proprietaires().is_some_and(Registre::actif);
+            match certificat {
+                Some(c) if en_cours.is_some() || proprietaire => {
+                    servir_association(p, canal, en_cours.as_ref(), &c, None);
+                }
                 _ => p.refuser("appareil inconnu ou retiré"),
             }
             return;
@@ -676,12 +705,23 @@ fn servir_tls(p: &Arc<Partage>, sock: TcpStream, debut: Instant) {
     // Pendant une association, un appareil déjà appairé peut se réassocier (l'appli a oublié ce
     // PC) : préambule hybride exigé de tous.
     if let Some(en_cours) = p.hote.association() {
-        servir_association(p, canal, &en_cours, &certificat, Some((appareil, pq)));
+        servir_association(p, canal, Some(&en_cours), &certificat, Some((appareil, pq)));
         return;
     }
     let mut lecteur = BufReader::new(canal);
-    let preambule = preambule_hybride(p, &mut lecteur, pq, false);
-    servir_demande(p, lecteur, &appareil, &certificat, preambule);
+    match preambule_hybride(p, &mut lecteur, pq, false) {
+        // Clé de propriétaire : préambule hybride exigé
+        Ok(Some((e, true))) if e.starts_with(ENTETE_PROPRIETAIRE) => {
+            servir_proprietaire(p, lecteur, Some(&appareil), &certificat, &e);
+        }
+        autre => servir_demande(
+            p,
+            lecteur,
+            &appareil,
+            &certificat,
+            autre.map(|o| o.map(|(e, _)| e)),
+        ),
+    }
 }
 
 /// Demande ordinaire d'un appareil appairé, après le préambule hybride
@@ -734,7 +774,7 @@ fn preambule_hybride(
     lecteur: &mut BufReader<Canal>,
     pq: IdentitePq,
     exigee: bool,
-) -> Result<Option<String>, String> {
+) -> Result<Option<(String, bool)>, String> {
     let Some(entete) = lire_ligne(lecteur, ENTETE_MAX)? else {
         return Ok(None);
     };
@@ -745,7 +785,7 @@ fn preambule_hybride(
         if exigee {
             return Err("preuve post-quantique absente".into());
         }
-        return Ok(Some(entete));
+        return Ok(Some((entete, false)));
     };
     let taille = taille
         .parse::<usize>()
@@ -786,7 +826,7 @@ fn preambule_hybride(
         .and_then(|()| canal.write_all(&reponse))
         .and_then(|()| canal.flush())
         .map_err(|e| erreur_io(&e))?;
-    lire_ligne(lecteur, ENTETE_MAX)
+    Ok(lire_ligne(lecteur, ENTETE_MAX)?.map(|e| (e, true)))
 }
 
 /// Entête de la preuve d'association v3, suivi de la preuve en hexadécimal
@@ -802,7 +842,7 @@ const ENTETE_ASSOCIATION: &str = "ACCIOASSOC3 ";
 fn servir_association(
     p: &Arc<Partage>,
     canal: Canal,
-    en_cours: &Arc<EnCours>,
+    en_cours: Option<&Arc<EnCours>>,
     certificat: &[u8],
     connu: Option<(String, IdentitePq)>,
 ) {
@@ -811,16 +851,21 @@ fn servir_association(
     let (entete, issue) = match preambule_hybride(p, &mut lecteur, pq, true) {
         // Sonde : simple fermeture
         Ok(None) => (ENTETE_ASSOCIATION, Ok(None)),
-        Ok(Some(e)) if e == code_manuel::ENTETE => {
+        Ok(Some((e, _))) if e.starts_with(ENTETE_PROPRIETAIRE) => {
+            let appareil = connu.as_ref().map(|(a, _)| a.as_str());
+            servir_proprietaire(p, lecteur, appareil, certificat, &e);
+            return;
+        }
+        Ok(Some((e, _))) if e == code_manuel::ENTETE => {
             let entete = code_manuel::ENTETE;
             (entete, servir_code(p, &mut lecteur).map(|()| None))
         }
-        Ok(Some(e)) => match &connu {
-            Some((appareil, _)) if !e.starts_with(ENTETE_ASSOCIATION) => {
+        Ok(Some((e, _))) => match (&connu, en_cours) {
+            (Some((appareil, _)), _) if !e.starts_with(ENTETE_ASSOCIATION) => {
                 servir_demande(p, lecteur, appareil, certificat, Ok(Some(e)));
                 return;
             }
-            _ => (
+            (_, Some(en_cours)) => (
                 ENTETE_ASSOCIATION,
                 prouver_association(
                     p,
@@ -831,6 +876,7 @@ fn servir_association(
                     &e,
                 ),
             ),
+            (_, None) => (ENTETE_ASSOCIATION, Err("appareil inconnu ou retiré".into())),
         },
         Err(e) => (ENTETE_ASSOCIATION, Err(e)),
     };
@@ -966,6 +1012,182 @@ fn prouver_association(
             return Err("demande d'appairage absente du moteur".into());
         }
         std::thread::sleep(Duration::from_millis(200));
+    }
+}
+
+/// Entête des demandes de clé de propriétaire, suivi de la demande
+const ENTETE_PROPRIETAIRE: &str = "ACCIOPROP1 ";
+
+/// Clé de propriétaire ([`accio_pc_securite::proprietaire`]), après le préambule hybride :
+/// `attestation` et `admettre` pour un téléphone encore inconnu ; `enregistrer`, `appareils`,
+/// `retirer` et `remplacer` pour un appareil appairé (`connu`, son nom). Une demande par
+/// connexion. Refus : `ACCIOPROP1 refus`.
+fn servir_proprietaire(
+    p: &Arc<Partage>,
+    mut lecteur: BufReader<Canal>,
+    connu: Option<&str>,
+    certificat: &[u8],
+    entete: &str,
+) {
+    if let Err(e) = proprietaire_demande(p, &mut lecteur, connu, certificat, entete) {
+        let _ = ecrire(&mut lecteur, "ACCIOPROP1 refus\n");
+        p.refuser(&format!("clé de propriétaire : {e}"));
+    }
+    lecteur.get_mut().fermer();
+}
+
+/// Identité que le propriétaire atteste : empreinte du certificat ML-DSA-87 que le PC prouve
+/// au préambule, et empreinte du certificat du moteur (celle du QR code).
+fn identite_attestee(p: &Arc<Partage>) -> Result<([u8; 32], [u8; 32]), String> {
+    let identite = match p.hote.identite_native().filter(|i| i.mldsa.is_some()) {
+        Some(i) => i,
+        None => p.hote.identite()?,
+    };
+    let pq = identite
+        .mldsa
+        .as_ref()
+        .ok_or("PC sans identité ML-DSA-87")?
+        .empreinte();
+    Ok((pq, preuve::empreinte(&identite.certificat)))
+}
+
+fn octets_hex(texte: Option<&&str>) -> Result<[u8; 32], String> {
+    texte
+        .and_then(|t| hex_preuve(t))
+        .ok_or_else(|| "identifiant illisible".into())
+}
+
+fn taille_attendue(texte: Option<&&str>, attendue: usize) -> Result<usize, String> {
+    texte
+        .and_then(|t| t.parse::<usize>().ok())
+        .filter(|n| *n == attendue)
+        .ok_or_else(|| "taille refusée".into())
+}
+
+fn proprietaire_demande(
+    p: &Arc<Partage>,
+    lecteur: &mut BufReader<Canal>,
+    connu: Option<&str>,
+    certificat: &[u8],
+    entete: &str,
+) -> Result<(), String> {
+    use proprietaire::{CLE, SIGNATURE};
+    let registre = p
+        .hote
+        .proprietaires()
+        .ok_or("clés de propriétaire indisponibles")?;
+    let ex = lecteur
+        .get_ref()
+        .conn
+        .export_keying_material(
+            [0u8; proprietaire::EXPORTATEUR],
+            proprietaire::ETIQUETTE,
+            None,
+        )
+        .map_err(|e| format!("exportateur TLS : {e}"))?;
+    let appareil = preuve::empreinte(certificat);
+    let mots: Vec<&str> = entete.split(' ').collect();
+    match (mots.get(1).copied(), connu) {
+        (Some("attestation"), _) => {
+            let id = octets_hex(mots.get(2))?;
+            let Some(attestation) = registre.attestation(&id) else {
+                return ecrire(lecteur, "ACCIOPROP1 inconnu\n");
+            };
+            let (_, moteur) = identite_attestee(p)?;
+            let pc = json!({"nom": p.hote.pc().get("nom").cloned().unwrap_or(Value::Null),
+                "empreinte": hex(&moteur)});
+            let mut reponse =
+                format!("ACCIOPROP1 attestation {}\n", attestation.len()).into_bytes();
+            reponse.extend_from_slice(&attestation);
+            reponse.extend_from_slice(pc.to_string().as_bytes());
+            reponse.push(b'\n');
+            envoyer(lecteur, &reponse)
+        }
+        (Some("admettre"), None) => {
+            let id = octets_hex(mots.get(2))?;
+            let signature = lire_corps(lecteur, taille_attendue(mots.get(3), SIGNATURE)?)?;
+            let cle = registre.cle(&id).ok_or("propriétaire inconnu")?;
+            proprietaire::verifier(&cle, Acte::Admission, &ex, &appareil, &signature)?;
+            let nom_demande = proprietaire::nom_demande(&appareil);
+            let fin = Instant::now() + ATTENTE_DEMANDE;
+            let nom = loop {
+                if let Some(nom) = p.hote.admettre(&nom_demande, certificat)? {
+                    break nom;
+                }
+                if Instant::now() >= fin {
+                    return Err("demande d'accès absente du moteur".into());
+                }
+                std::thread::sleep(Duration::from_millis(200));
+            };
+            registre.ajouter_appareil(&id, &appareil)?;
+            p.hote
+                .journal(&format!("Clé de propriétaire : {nom} admis sur ce PC"));
+            ecrire(lecteur, "ACCIOPROP1 ok\n")
+        }
+        (Some("enregistrer"), Some(nom)) => {
+            let corps = lire_corps(lecteur, taille_attendue(mots.get(2), CLE + SIGNATURE)?)?;
+            let (cle, attestation) = corps.split_at(CLE);
+            let (pq, moteur) = identite_attestee(p)?;
+            proprietaire::verifier(cle, Acte::Attestation, &pq, &moteur, attestation)?;
+            registre.enregistrer(cle, attestation, &appareil)?;
+            p.hote
+                .journal(&format!("Clé de propriétaire enregistrée par {nom}"));
+            ecrire(lecteur, "ACCIOPROP1 ok\n")
+        }
+        (Some("appareils"), Some(_)) => {
+            let id = octets_hex(mots.get(2))?;
+            let siens = registre.appareils(&id);
+            let moi = hex(&appareil);
+            if !siens.contains(&moi) {
+                return Err("appareil d'un autre propriétaire".into());
+            }
+            let liste: Vec<Value> = p
+                .hote
+                .appareils()
+                .into_iter()
+                .filter(|(e, _, _)| siens.contains(e))
+                .map(|(e, nom, derniere)| {
+                    json!({"id": e, "nom": nom, "derniere_connexion": derniere, "moi": e == moi})
+                })
+                .collect();
+            let corps = Value::Array(liste).to_string();
+            let mut reponse = format!("ACCIOPROP1 appareils {}\n", corps.len()).into_bytes();
+            reponse.extend_from_slice(corps.as_bytes());
+            envoyer(lecteur, &reponse)
+        }
+        (Some("retirer"), Some(nom)) => {
+            let id = octets_hex(mots.get(2))?;
+            let cible = octets_hex(mots.get(3))?;
+            let signature = lire_corps(lecteur, taille_attendue(mots.get(4), SIGNATURE)?)?;
+            let cle = registre.cle(&id).ok_or("propriétaire inconnu")?;
+            proprietaire::verifier(&cle, Acte::Retrait, &ex, &cible, &signature)?;
+            let cible = hex(&cible);
+            if !registre.appareils(&id).contains(&cible) {
+                return Err("appareil d'un autre propriétaire".into());
+            }
+            p.hote.retirer(&cible)?;
+            registre.oublier_appareil(&cible)?;
+            p.hote.journal(&format!(
+                "Appareil retiré depuis {nom} avec la clé de propriétaire"
+            ));
+            ecrire(lecteur, "ACCIOPROP1 ok\n")
+        }
+        (Some("remplacer"), Some(nom)) => {
+            let id = octets_hex(mots.get(2))?;
+            let corps = lire_corps(lecteur, taille_attendue(mots.get(3), CLE + 2 * SIGNATURE)?)?;
+            let (nouvelle, reste) = corps.split_at(CLE);
+            let (attestation, signature) = reste.split_at(SIGNATURE);
+            let ancienne = registre.cle(&id).ok_or("propriétaire inconnu")?;
+            let nouvel_id = proprietaire::identifiant(nouvelle);
+            proprietaire::verifier(&ancienne, Acte::Remplacement, &ex, &nouvel_id, signature)?;
+            let (pq, moteur) = identite_attestee(p)?;
+            proprietaire::verifier(nouvelle, Acte::Attestation, &pq, &moteur, attestation)?;
+            registre.remplacer(&id, nouvelle, attestation)?;
+            p.hote
+                .journal(&format!("Clé de propriétaire remplacée depuis {nom}"));
+            ecrire(lecteur, "ACCIOPROP1 ok\n")
+        }
+        _ => Err("demande refusée".into()),
     }
 }
 
@@ -1611,6 +1833,41 @@ pub mod client {
             .map_err(|e| format!("exportateur TLS : {e}"))
     }
 
+    /// Exportateur des actes de la clé de propriétaire sur cette connexion
+    pub fn exportateur_proprietaire(flux: &BufReader<Flux>) -> Result<[u8; 32], String> {
+        use accio_pc_securite::proprietaire as p;
+        flux.get_ref()
+            .conn
+            .export_keying_material([0u8; p::EXPORTATEUR], p::ETIQUETTE, None)
+            .map_err(|e| format!("exportateur TLS : {e}"))
+    }
+
+    /// Demande de clé de propriétaire, comme l'appli : préambule hybride, `ACCIOPROP1 <demande>`
+    /// et son corps, puis la ligne de réponse (sans l'entête). Le corps éventuel de la réponse
+    /// se lit ensuite ([`octets`], [`ligne`]).
+    pub fn proprietaire(
+        flux: &mut BufReader<Flux>,
+        signataire: &accio_pc_securite::preuve::Signataire,
+        demande: &str,
+        corps: &[u8],
+    ) -> Result<String, String> {
+        prouver(flux, signataire)?;
+        let mut octets = format!("ACCIOPROP1 {demande}\n").into_bytes();
+        octets.extend_from_slice(corps);
+        envoyer(flux, &octets)?;
+        let reponse = ligne(flux)?;
+        reponse
+            .strip_prefix("ACCIOPROP1 ")
+            .map(str::to_owned)
+            .ok_or_else(|| format!("réponse inattendue : {reponse}"))
+    }
+
+    pub fn octets(flux: &mut BufReader<Flux>, n: usize) -> Result<Vec<u8>, String> {
+        let mut o = vec![0; n];
+        flux.read_exact(&mut o).map_err(|e| e.to_string())?;
+        Ok(o)
+    }
+
     /// `MBCOPY1` : texte du presse-papiers du PC
     pub fn copier(flux: &mut BufReader<Flux>) -> Result<String, String> {
         envoyer(flux, b"MBCOPY1\n")?;
@@ -2114,6 +2371,24 @@ impl Hote for HoteService {
         self.coeur.reprendre_association(en_cours, appareil)
     }
 
+    fn proprietaires(&self) -> Option<&Registre> {
+        self.natif.as_ref()?;
+        Some(self.coeur.proprietaires())
+    }
+
+    fn admettre(&self, nom_demande: &str, certificat: &[u8]) -> Result<Option<String>, String> {
+        self.coeur
+            .admettre_appareil(nom_demande, &preuve::empreinte(certificat))
+    }
+
+    fn retirer(&self, empreinte: &str) -> Result<(), String> {
+        self.coeur.retirer_par_empreinte(empreinte)
+    }
+
+    fn appareils(&self) -> Vec<(String, String, i64)> {
+        self.coeur.liste_appareils()
+    }
+
     fn preuve_association_fausse(&self, en_cours: &Arc<EnCours>) {
         self.coeur.preuve_association_fausse(en_cours);
     }
@@ -2201,6 +2476,7 @@ mod tests {
         association: Mutex<Option<Arc<EnCours>>>,
         demandes: Mutex<Vec<Vec<u8>>>,
         preuves_fausses: AtomicUsize,
+        registre: Registre,
         fermeture: Mutex<Result<bool, String>>,
         rapports: Mutex<Vec<(String, Vec<u8>)>>,
         journal: Mutex<Vec<String>>,
@@ -2297,6 +2573,43 @@ mod tests {
         fn preuve_association_fausse(&self, _en_cours: &Arc<EnCours>) {
             self.preuves_fausses.fetch_add(1, Ordering::AcqRel);
         }
+        fn proprietaires(&self) -> Option<&Registre> {
+            Some(&self.registre)
+        }
+        fn admettre(&self, nom_demande: &str, certificat: &[u8]) -> Result<Option<String>, String> {
+            if nom_demande != proprietaire::nom_demande(&preuve::empreinte(certificat)) {
+                return Err("nom de demande inattendu".into());
+            }
+            if !self
+                .demandes
+                .lock()
+                .expect("verrou")
+                .iter()
+                .any(|c| c == certificat)
+            {
+                return Ok(None);
+            }
+            self.appareils
+                .lock()
+                .expect("verrou")
+                .push((certificat.to_vec(), "iPhone 3".into()));
+            Ok(Some("iPhone 3".into()))
+        }
+        fn retirer(&self, empreinte: &str) -> Result<(), String> {
+            self.appareils
+                .lock()
+                .expect("verrou")
+                .retain(|(c, _)| hex(&preuve::empreinte(c)) != empreinte);
+            Ok(())
+        }
+        fn appareils(&self) -> Vec<(String, String, i64)> {
+            self.appareils
+                .lock()
+                .expect("verrou")
+                .iter()
+                .map(|(c, n)| (hex(&preuve::empreinte(c)), n.clone(), 0))
+                .collect()
+        }
         fn code_manuel(&self) -> Option<Arc<CodeManuel>> {
             self.code.lock().expect("verrou").clone()
         }
@@ -2339,6 +2652,7 @@ mod tests {
                 association: Mutex::new(None),
                 demandes: Mutex::new(Vec::new()),
                 preuves_fausses: AtomicUsize::new(0),
+                registre: Registre::en_memoire(),
                 fermeture: Mutex::new(Ok(false)),
                 rapports: Mutex::new(Vec::new()),
                 journal: Mutex::new(Vec::new()),
@@ -2891,6 +3205,183 @@ mod tests {
         let mut f = b.client(&b.iphone).unwrap();
         client::envoyer(&mut f, b"MBSEQ1\n").unwrap();
         assert!(client::ligne(&mut f).unwrap().starts_with("MBSEQ "));
+    }
+
+    /// Clé de propriétaire : un appareil appairé l'enregistre avec l'attestation de ce PC ; un
+    /// nouveau téléphone inconnu reconnaît le PC par l'attestation, s'y fait admettre, liste les
+    /// appareils du propriétaire, retire l'ancien, puis remplace la clé. Rien d'autre ne passe.
+    #[test]
+    fn cle_de_proprietaire_admet_retire_et_remplace() {
+        use accio_pc_securite::proprietaire::{CLE, Proprietaire, SIGNATURE};
+        let b = Banc::nouveau();
+        let pq_pc = pc_hybride(&b).empreinte();
+        let moteur = preuve::empreinte(&b.hote.pc.certificat);
+        let appli = signataire_mldsa();
+        let cle = Proprietaire::depuis_entropie(&[9; 16]).unwrap();
+        let id = |p: &Proprietaire| hex(&p.identifiant());
+        let enregistrer = |qui: &Certifie, p: &Proprietaire, pq: &[u8; 32]| {
+            let mut corps = p.publique();
+            corps.extend(p.signer(Acte::Attestation, pq, &moteur).unwrap());
+            let mut f = b.client(qui).unwrap();
+            client::proprietaire(
+                &mut f,
+                &appli,
+                &format!("enregistrer {}", corps.len()),
+                &corps,
+            )
+        };
+        let nouveau = Certifie::nouveau("iphone-3");
+        let sans_epingle = |qui: &Certifie| {
+            client::connecter_sans_epinglage(b.serveur.adresse(), qui.certificat.clone(), qui.cle())
+                .unwrap()
+        };
+        // Sans clé connue, l'inconnu n'entre pas.
+        assert!(b.refuse(&nouveau));
+        // Attestation d'une autre identité : refus, rien n'est gardé.
+        assert_eq!(enregistrer(&b.iphone, &cle, &[0; 32]).unwrap(), "refus");
+        assert!(!b.hote.registre.actif());
+        assert_eq!(enregistrer(&b.iphone, &cle, &pq_pc).unwrap(), "ok");
+        assert!(b.hote.registre.actif());
+        // Un inconnu reconnaît le PC par l'attestation, liée à l'identité qu'il prouve.
+        let mut f = sans_epingle(&nouveau);
+        let r = client::proprietaire(&mut f, &appli, &format!("attestation {}", id(&cle)), &[])
+            .unwrap();
+        assert_eq!(r, format!("attestation {SIGNATURE}"));
+        let attestation = client::octets(&mut f, SIGNATURE).unwrap();
+        let pc: Value = serde_json::from_str(&client::ligne(&mut f).unwrap()).unwrap();
+        assert_eq!(pc["empreinte"], hex(&moteur));
+        assert_eq!(pc["nom"], "PC");
+        assert!(
+            proprietaire::verifier(
+                &cle.publique(),
+                Acte::Attestation,
+                &pq_pc,
+                &moteur,
+                &attestation
+            )
+            .is_ok()
+        );
+        let mut f = sans_epingle(&nouveau);
+        assert_eq!(
+            client::proprietaire(
+                &mut f,
+                &appli,
+                &format!("attestation {}", "00".repeat(32)),
+                &[]
+            )
+            .unwrap(),
+            "inconnu"
+        );
+        // Rien d'autre pour l'inconnu : ni demande ordinaire, ni enregistrement.
+        let mut f = sans_epingle(&nouveau);
+        client::prouver(&mut f, &appli).unwrap();
+        client::envoyer(&mut f, b"MBSEQ1\n").unwrap();
+        assert_eq!(client::ligne(&mut f).unwrap(), "ACCIOASSOC3 refus");
+        assert_eq!(enregistrer(&nouveau, &cle, &pq_pc).unwrap(), "refus");
+        let admettre = |p: &Proprietaire, valeur: Option<[u8; 32]>| {
+            let mut f = sans_epingle(&nouveau);
+            let ex = client::exportateur_proprietaire(&f).unwrap();
+            let lie = valeur.unwrap_or_else(|| preuve::empreinte(&nouveau.certificat));
+            let sig = p.signer(Acte::Admission, &ex, &lie).unwrap();
+            client::proprietaire(
+                &mut f,
+                &appli,
+                &format!("admettre {} {}", id(&cle), sig.len()),
+                &sig,
+            )
+        };
+        // Autre clé, ou signature pour un autre certificat : refus.
+        let autre = Proprietaire::depuis_entropie(&[10; 16]).unwrap();
+        assert_eq!(admettre(&autre, None).unwrap(), "refus");
+        assert_eq!(admettre(&cle, Some([0; 32])).unwrap(), "refus");
+        // Signature juste sans demande d'accès au moteur : refus après l'attente.
+        assert_eq!(admettre(&cle, None).unwrap(), "refus");
+        b.hote
+            .demandes
+            .lock()
+            .unwrap()
+            .push(nouveau.certificat.to_vec());
+        assert_eq!(admettre(&cle, None).unwrap(), "ok");
+        let ancien = hex(&preuve::empreinte(&b.iphone.certificat));
+        let moi = hex(&preuve::empreinte(&nouveau.certificat));
+        assert_eq!(
+            b.hote.registre.appareils(&cle.identifiant()),
+            vec![ancien.clone(), moi.clone()]
+        );
+        // Désormais appairé : la liste des appareils du propriétaire.
+        let mut f = b.client(&nouveau).unwrap();
+        let r =
+            client::proprietaire(&mut f, &appli, &format!("appareils {}", id(&cle)), &[]).unwrap();
+        let n = r.strip_prefix("appareils ").unwrap().parse().unwrap();
+        let liste: Value = serde_json::from_slice(&client::octets(&mut f, n).unwrap()).unwrap();
+        assert_eq!(liste[0]["id"], ancien);
+        assert_eq!(liste[0]["nom"], "iPhone");
+        assert_eq!(liste[1]["moi"], true);
+        // Retrait de l'ancien téléphone par la clé, lié à la connexion et à la cible.
+        let retirer = |p: &Proprietaire, cible: &str, signee: &str| {
+            let mut f = b.client(&nouveau).unwrap();
+            let ex = client::exportateur_proprietaire(&f).unwrap();
+            let sig = p
+                .signer(Acte::Retrait, &ex, &hex_preuve(signee).unwrap())
+                .unwrap();
+            client::proprietaire(
+                &mut f,
+                &appli,
+                &format!("retirer {} {cible} {}", id(&cle), sig.len()),
+                &sig,
+            )
+        };
+        assert_eq!(retirer(&cle, &ancien, &moi).unwrap(), "refus");
+        assert_eq!(retirer(&autre, &ancien, &ancien).unwrap(), "refus");
+        let etranger = "ab".repeat(32);
+        assert_eq!(retirer(&cle, &etranger, &etranger).unwrap(), "refus");
+        let seq = |qui: &Certifie| {
+            let mut f = b.client(qui).unwrap();
+            client::prouver(&mut f, &appli).unwrap();
+            client::envoyer(&mut f, b"MBSEQ1\n").unwrap();
+            client::ligne(&mut f).unwrap()
+        };
+        assert!(seq(&b.iphone).starts_with("MBSEQ "));
+        assert_eq!(retirer(&cle, &ancien, &ancien).unwrap(), "ok");
+        // Retiré : plus rien d'ordinaire, comme tout inconnu.
+        assert_eq!(seq(&b.iphone), "ACCIOASSOC3 refus");
+        assert_eq!(
+            b.hote.registre.appareils(&cle.identifiant()),
+            vec![moi.clone()]
+        );
+        // Remplacement : l'ancienne clé signe la nouvelle, la nouvelle atteste ce PC.
+        let remplacer = |vieille: &Proprietaire, nouvelle: &Proprietaire, pq: &[u8; 32]| {
+            let mut f = b.client(&nouveau).unwrap();
+            let ex = client::exportateur_proprietaire(&f).unwrap();
+            let mut corps = nouvelle.publique();
+            corps.extend(nouvelle.signer(Acte::Attestation, pq, &moteur).unwrap());
+            corps.extend(
+                vieille
+                    .signer(Acte::Remplacement, &ex, &nouvelle.identifiant())
+                    .unwrap(),
+            );
+            assert_eq!(corps.len(), CLE + 2 * SIGNATURE);
+            client::proprietaire(
+                &mut f,
+                &appli,
+                &format!("remplacer {} {}", id(&cle), corps.len()),
+                &corps,
+            )
+        };
+        let suivante = Proprietaire::depuis_entropie(&[11; 16]).unwrap();
+        assert_eq!(remplacer(&autre, &suivante, &pq_pc).unwrap(), "refus");
+        assert_eq!(remplacer(&cle, &suivante, &[0; 32]).unwrap(), "refus");
+        assert_eq!(remplacer(&cle, &suivante, &pq_pc).unwrap(), "ok");
+        assert!(b.hote.registre.cle(&cle.identifiant()).is_none());
+        assert_eq!(
+            b.hote.registre.appareils(&suivante.identifiant()),
+            vec![moi]
+        );
+        let journal = b.journal();
+        assert!(journal.contains("Clé de propriétaire enregistrée par iPhone"));
+        assert!(journal.contains("iPhone 3 admis sur ce PC"));
+        assert!(journal.contains("Appareil retiré depuis iPhone 3 avec la clé de propriétaire"));
+        assert!(journal.contains("Clé de propriétaire remplacée depuis iPhone 3"));
     }
 
     #[test]

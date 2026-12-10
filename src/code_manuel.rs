@@ -194,6 +194,23 @@ mod tests {
         CodeManuel::nouveau(&json!({"secret": "ABC"})).expect("code manuel")
     }
 
+    /// Vecteurs d'OpenSSL 3.5.9 (Argon2id, HMAC-SHA-256), repris par l'appli
+    /// (`libs/acciocode/src/association.rs`).
+    #[test]
+    fn vecteurs_communs_avec_l_appli() {
+        let hex = |o: &[u8]| o.iter().map(|b| format!("{b:02x}")).collect::<String>();
+        let k = cle_appli("ABCDEFGHJKLM", &[0x33; SEL]).expect("clé");
+        let ex = [0x44; EXPORTATEUR];
+        assert_eq!(
+            hex(&k.preuve(Role::Appareil, &ex)),
+            "9e40f9dde04fba47d2851151e1f0a5bc6fac727088f6f3f7ca95dd16fa53232f"
+        );
+        assert_eq!(
+            hex(&k.preuve(Role::Pc, &ex)),
+            "760e044533e61ed92a20a89eb81034a981acd12d6c4397d5ee4c1893fb1ff77c"
+        );
+    }
+
     #[test]
     fn code_tire_dans_l_alphabet() {
         let c = nouveau();

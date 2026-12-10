@@ -10,14 +10,17 @@
 //!   HMAC-SHA-256 sur l'exportateur TLS).
 //! - [`preuve`] : preuve ML-DSA-87 liée à une connexion TLS, qui rend hybride l'authentification
 //!   d'un canal déjà épinglé par une clé classique.
+//! - [`proprietaire`] : clé ML-DSA-87 du propriétaire, pour retrouver ses PC sans QR code et
+//!   retirer un téléphone perdu.
 //!
 //! Règles : algorithmes normalisés seulement (FIPS 203 ML-KEM, FIPS 204 ML-DSA, RFC 8032 Ed25519,
-//! RFC 10024 pour les échanges hybrides de TLS 1.3, RFC 9106 Argon2id), bibliothèque aws-lc-rs. Aucune
+//! RFC 10024 pour les échanges hybrides de TLS 1.3, RFC 9106 Argon2id, RFC 5869 HKDF), bibliothèque aws-lc-rs. Aucune
 //! cryptographie expérimentale. Pas de `unwrap()` hors des tests.
 
 #![forbid(unsafe_code)]
 
 pub mod association;
 pub mod preuve;
+pub mod proprietaire;
 pub mod publication;
 pub mod tls;

@@ -166,6 +166,8 @@ pub struct Coeur {
     association: Mutex<Option<Arc<EnCours>>>,
     /// Code manuel de l'association en cours (`code_manuel`, servi par `collage`)
     code_manuel: Mutex<Option<Arc<CodeManuel>>>,
+    /// Clés de propriétaire connues de ce PC (`<racine>\proprietaires.json`)
+    proprietaires: crate::proprietaires::Registre,
     releve_en_cours: AtomicBool,
 }
 
@@ -258,6 +260,8 @@ impl Coeur {
             },
             reglages: persistant.reglages,
         };
+        let (proprietaires, erreur_proprietaires) =
+            crate::proprietaires::Registre::charger(config.racine.join("proprietaires.json"));
         let coeur = Arc::new_cyclic(|moi| Coeur {
             moi: moi.clone(),
             config,
@@ -269,8 +273,14 @@ impl Coeur {
             generation_moteur: AtomicU64::new(0),
             association: Mutex::new(None),
             code_manuel: Mutex::new(None),
+            proprietaires,
             releve_en_cours: AtomicBool::new(false),
         });
+        if let Some(e) = erreur_proprietaires {
+            coeur.journal(&format!(
+                "Clés de propriétaire illisibles, aucune admission par elles : {e}"
+            ));
+        }
         coeur.lire_ecran();
         coeur.lire_session();
         coeur
@@ -929,6 +939,60 @@ impl Coeur {
         Ok(())
     }
 
+    /// Clés de propriétaire connues de ce PC
+    pub fn proprietaires(&self) -> &crate::proprietaires::Registre {
+        &self.proprietaires
+    }
+
+    /// Téléphone admis par une clé de propriétaire (signature vérifiée par le canal) : sa
+    /// demande d'accès au moteur est approuvée sous un nom unique. `Ok(None)` : pas encore là.
+    pub fn admettre_appareil(
+        &self,
+        nom_demande: &str,
+        empreinte: &[u8; 32],
+    ) -> Result<Option<String>, String> {
+        let Some(ControleMoteur::Natif(moteur)) = self.controle_moteur() else {
+            return Err("moteur arrêté".into());
+        };
+        let noms = self
+            .etat
+            .lock()
+            .map_err(|_| "état du compagnon indisponible")?
+            .appareils
+            .iter()
+            .map(|a| a.nom.clone())
+            .collect::<Vec<_>>();
+        let nom = nom_unique(&noms);
+        if moteur
+            .approuver_demande(nom_demande, empreinte, &nom)?
+            .is_none()
+        {
+            return Ok(None);
+        }
+        self.journal("Appareil admis par une clé de propriétaire");
+        self.rafraichir_appareils();
+        Ok(Some(nom))
+    }
+
+    /// Retrait demandé sur le canal avec la clé de propriétaire
+    pub fn retirer_par_empreinte(&self, empreinte: &str) -> Result<(), String> {
+        self.retirer_appareil(Some(&Value::String(empreinte.to_owned())))
+            .map(|_| ())
+    }
+
+    /// Appareils connus : empreinte, nom, début de la dernière session
+    pub fn liste_appareils(&self) -> Vec<(String, String, i64)> {
+        self.etat
+            .lock()
+            .map(|e| {
+                e.appareils
+                    .iter()
+                    .map(|a| (a.id.clone(), a.nom.clone(), a.derniere_connexion))
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
     /// Preuve d'association fausse sur le canal : après trop d'échecs, l'association s'arrête
     pub fn preuve_association_fausse(&self, en_cours: &Arc<EnCours>) {
         let echecs = en_cours.echec();
@@ -983,6 +1047,11 @@ impl Coeur {
                 {
                     self.journal(&format!(
                         "Choix d'écran de l'appareil retiré non oublié : {e}"
+                    ));
+                }
+                if let Err(e) = self.proprietaires.oublier_appareil(id) {
+                    self.journal(&format!(
+                        "Appareil retiré, clé de propriétaire non mise à jour : {e}"
                     ));
                 }
                 self.journal("Appareil retiré");

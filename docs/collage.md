@@ -239,12 +239,65 @@ recherche de Grover, soit environ 2^30 Argon2id à la suite, hors de portée aus
 attaquant n'a que 5 essais sur 2^60. Le journal note l'issue (« code manuel prouvé », « faux, n
 essais restants », « annulé »), jamais le code ni le contenu.
 
+## Clé de propriétaire (`ACCIOPROP1`)
+
+Retrouver ses PC sur un nouveau téléphone, sans QR code, et retirer un téléphone perdu
+(`securite/src/proprietaire.rs`). Chaque téléphone garde ses propres identités ; le propriétaire
+a en plus une clé ML-DSA-87 commune à ses téléphones (Trousseau iCloud, ou phrase de 12 mots).
+Le PC ne garde que la clé publique, son attestation et la liste des appareils de ce propriétaire
+(`<racine>\proprietaires.json`, dossier du service ; un fichier illisible n'est jamais écrasé).
+
+- Clé : `graine = HKDF-SHA-256(sel "Accio PC proprietaire v1", entropie de 16 octets, info
+  "ML-DSA-87 graine", 32 octets)`, puis ML-DSA-87 `KeyGen_internal(graine)` ; identifiant :
+  SHA-256 de la clé publique brute (2 592 octets). Phrase : BIP-39 de l'entropie, liste française.
+- Signatures (ML-DSA-87 pur, 4 627 octets) de `"Accio PC proprietaire v1\0" ‖ acte ‖ a ‖ b` :
+  `P` attestation (empreinte du certificat ML-DSA-87 du PC, empreinte du certificat du moteur),
+  `A` admission (exportateur, empreinte du certificat du téléphone), `X` retrait (exportateur,
+  empreinte de l'appareil retiré), `R` remplacement (exportateur, identifiant de la nouvelle
+  clé). Exportateur TLS : étiquette `EXPORTER-Accio-proprietaire-v1`, 32 octets, sans contexte.
+
+Sur le canal, préambule `ACCIOPQ1` exigé, une demande par connexion, `ACCIOPROP1 refus\n` pour
+tout refus (journal : « clé de propriétaire : … »). Identifiants et empreintes en 64 chiffres
+hexadécimaux.
+
+| Demande | Qui | Réponse |
+|---|---|---|
+| `ACCIOPROP1 enregistrer 7219\n` + clé publique + attestation | appareil appairé | `ACCIOPROP1 ok\n` : clé gardée, cet appareil lié à elle |
+| `ACCIOPROP1 attestation <id>\n` | tout appareil | `ACCIOPROP1 attestation 4627\n` + attestation + `{"nom": …, "empreinte": "<moteur>"}\n`, ou `ACCIOPROP1 inconnu\n` |
+| `ACCIOPROP1 admettre <id> 4627\n` + signature `A` | téléphone inconnu | `ACCIOPROP1 ok\n` après approbation de sa demande d'accès |
+| `ACCIOPROP1 appareils <id>\n` | appareil de ce propriétaire | `ACCIOPROP1 appareils <octets>\n` + `[{"id", "nom", "derniere_connexion", "moi"}]` |
+| `ACCIOPROP1 retirer <id> <cible> 4627\n` + signature `X` | appareil appairé | `ACCIOPROP1 ok\n` : cible retirée du moteur, ses sessions coupées |
+| `ACCIOPROP1 remplacer <id> 9846\n` + nouvelle clé + son attestation + signature `R` de l'ancienne | appareil appairé | `ACCIOPROP1 ok\n` : mêmes appareils, ancienne clé oubliée |
+
+Retrouver un PC (nouveau téléphone) :
+
+1. Le téléphone ouvre le canal de chaque PC candidat (réseau local, Tailscale) avec son
+   certificat d'appareil, encore inconnu : tant qu'une clé de propriétaire est connue, le PC le
+   laisse entrer pour ces seules demandes. Préambule : le PC prouve son identité ML-DSA-87.
+2. `attestation` : le téléphone vérifie, avec la clé publique tirée de la phrase ou du
+   Trousseau, que l'attestation couvre l'identité ML-DSA-87 prouvée sur cette connexion et
+   l'empreinte du moteur annoncée. Un autre PC ne peut pas la reprendre.
+3. Il demande l'accès au moteur sous le nom `base32(SHA-256("Accio PC proprietaire v1 nom\0" ‖
+   empreinte de son certificat))[:16]`, puis `admettre` sur le canal pendant cette demande. Le
+   PC approuve la demande de ce nom **et** de ce certificat (8 s d'attente au plus), comme pour
+   l'association v3, et lie l'appareil à la clé.
+
+Retirer un téléphone perdu : `retirer` depuis un autre téléphone du propriétaire, puis
+`remplacer` sur chaque PC (nouvelle clé, nouvelle phrase). Un appareil retiré perd l'accès tout de
+suite, même en pleine session. Le retrait depuis l'interface du PC oublie aussi l'appareil dans
+la liste du propriétaire.
+
+Coût : un appareil inconnu obtient une poignée de main TLS hybride et une signature ML-DSA-87
+du PC par connexion (16 connexions à la fois au plus), puis seulement ces demandes. Sans clé
+de propriétaire, rien ne change : l'inconnu est refusé à la poignée de main.
+
 ## Essais
 
 - Unitaires (`cargo test`) : faux client TLS avec certificats générés, anciens messages, refus
   (certificat inconnu, retiré, absent, faux PC), messages versionnés, version en retard, arrêt,
   code manuel en TLS hybride (sans association, sans code, sans préambule, bon, faux, 5 échecs,
-  rien au journal), association v3.
+  rien au journal), association v3, clé de propriétaire (enregistrement, attestation, admission,
+  liste, retrait, remplacement et leurs refus).
 - Le banc local dépendant de l’ancien protocole a été retiré ; refaire la validation native sans élévation avant de la déclarer acquise.
 - Client d'essai en ligne de commande : `accio-pc essai-collage` (`src/collage.rs`, `essai`).
 - Banc historique du service, à adapter et revalider avec le profil natif : `outils/essai-collage-service.ps1`, élevé, sans installation de pilote.

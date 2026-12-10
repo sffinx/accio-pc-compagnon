@@ -3,7 +3,8 @@
 État au 10 décembre 2026, pour le compagnon (ce dépôt) et l'appli iPhone (`accio-pc-ios`).
 Seules des primitives normalisées et auditées servent : FIPS 203 (ML-KEM), FIPS 204 (ML-DSA),
 RFC 10024 (échanges TLS hybrides), RFC 8446 (TLS 1.3 et son exportateur), RFC 2104 (HMAC),
-RFC 9106 (Argon2id). Aucune construction expérimentale.
+RFC 9106 (Argon2id), RFC 5869 (HKDF), BIP-39 (encodage de la phrase, licence MIT). Aucune
+construction expérimentale.
 
 ## Ce qui est protégé
 
@@ -34,8 +35,18 @@ Vérifiées en ligne le 10 décembre 2026.
   individuel). Voir l'étude ci-dessous.
 - **Apple** : le guide de sécurité d'Apple annonce ML-KEM et ML-DSA pour iMessage, TLS,
   le VPN et CryptoKit. Il n'annonce rien pour le Trousseau iCloud ni la sauvegarde iCloud. Accio
-  n'y synchronise aucune clé. La signature des applis (SideStore) et le magasin de certificats
-  d'iOS restent classiques et hors de notre portée.
+  n'y synchronise que l'entropie de la clé de propriétaire (décision du 10 décembre : Trousseau
+  par défaut). Sa protection en transit et chez Apple dépend donc d'Apple, et rien ne la dit
+  post-quantique. La phrase de 12 mots, sur papier, évite cette dépendance. Les identités de
+  chaque téléphone ne quittent jamais l'appareil. La signature des applis (SideStore) et le
+  magasin de certificats d'iOS restent classiques et hors de notre portée.
+- **Téléphone perdu et iCloud** : tant que le téléphone perdu reste dans le compte Apple, le
+  Trousseau peut lui synchroniser la clé de propriétaire, même remplacée. Le retirer d'Accio ne
+  suffit pas : il faut aussi l'effacer ou le retirer du compte Apple (Localiser). L'appli le dit
+  au moment du retrait.
+- **Phrase de 12 mots** : 128 bits d'entropie, soit la catégorie 1 du NIST face à un ordinateur
+  quantique (Grover sur 2^128), en dessous de la catégorie 5 de ML-DSA-87 elle-même. Aucune
+  attaque n'est possible sans la clé publique, que seuls les PC du propriétaire connaissent.
 - **Windows** : DPAPI chiffre en AES-256 sous une clé dérivée du compte, donc en symétrique.
   La signature Authenticode des binaires et du pilote reste classique.
 - **Téléchargements** : le TLS vers GitHub dépend de GitHub. L'intégrité des mises à jour ne
@@ -91,3 +102,23 @@ Le même principe sécurise le QR code : son jeton devient un secret qui ne circ
   d'exportateur `EXPORTER-Accio-code-v2` ; après la preuve du PC, ce que porte le QR code. Plus
   rien en clair : le port du canal refuse tout ce qui n'est pas TLS. La dépendance SPAKE2 est
   retirée. Format exact : `docs/collage.md`, « Code manuel d'association ».
+
+## Récupération : clé de propriétaire
+
+Décision du 10 décembre : Trousseau iCloud par défaut, phrase de 12 mots facultative,
+proposée après la première session. Conception retenue :
+
+- Une clé ML-DSA-87 par propriétaire, tirée de 16 octets d'entropie (HKDF-SHA-256 puis
+  `KeyGen_internal` de FIPS 204). Le Trousseau iCloud synchronise l'entropie ; la phrase en est
+  l'encodage BIP-39 en français (quatre lettres suffisent par mot, sans les accents). Vecteurs
+  recoupés entre OpenSSL 3.5.9 (appli) et aws-lc (PC).
+- Chaque téléphone garde ses propres identités, jamais synchronisées : on retire un téléphone
+  perdu sans toucher aux autres.
+- Le PC garde la clé publique et l'attestation que le propriétaire a signée pour son identité
+  ML-DSA-87. Un nouveau téléphone reconnaît le PC par cette attestation, liée à la preuve
+  `ACCIOPQ1` de la connexion, puis se fait admettre par une signature liée à la connexion et à
+  son certificat. Le PC n'approuve que sa demande d'accès au moteur, comme pour le QR code.
+- Retrait d'un téléphone perdu : signé par la clé, puis remplacement de la clé sur chaque PC
+  (nouvelle phrase si l'ancienne était notée).
+- Format exact : `docs/collage.md`, « Clé de propriétaire ». Fait côté PC ; l'appli suit.
+
