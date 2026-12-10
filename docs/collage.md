@@ -244,8 +244,9 @@ essais restants », « annulé »), jamais le code ni le contenu.
 Retrouver ses PC sur un nouveau téléphone, sans QR code, et retirer un téléphone perdu
 (`securite/src/proprietaire.rs`). Chaque téléphone garde ses propres identités ; le propriétaire
 a en plus une clé ML-DSA-87 commune à ses téléphones (Trousseau iCloud, ou phrase de 12 mots).
-Le PC ne garde que la clé publique, son attestation et la liste des appareils de ce propriétaire
-(`<racine>\proprietaires.json`, dossier du service ; un fichier illisible n'est jamais écrasé).
+Le PC ne garde que la clé publique, son attestation, la liste des appareils de ce propriétaire et
+celle des appareils retirés (`<racine>\proprietaires.json`, dossier du service ; un fichier
+illisible n'est jamais écrasé).
 
 - Clé : `graine = HKDF-SHA-256(sel "Accio PC proprietaire v1", entropie de 16 octets, info
   "ML-DSA-87 graine", 32 octets)`, puis ML-DSA-87 `KeyGen_internal(graine)` ; identifiant :
@@ -264,10 +265,10 @@ hexadécimaux.
 |---|---|---|
 | `ACCIOPROP1 enregistrer 7219\n` + clé publique + attestation | appareil appairé | `ACCIOPROP1 ok\n` : clé gardée, cet appareil lié à elle |
 | `ACCIOPROP1 attestation <id>\n` | tout appareil | `ACCIOPROP1 attestation 4627\n` + attestation + `{"nom": …, "empreinte": "<moteur>"}\n`, ou `ACCIOPROP1 inconnu\n` |
-| `ACCIOPROP1 admettre <id> 4627\n` + signature `A` | téléphone inconnu | `ACCIOPROP1 ok\n` après approbation de sa demande d'accès |
+| `ACCIOPROP1 admettre <id> 4627\n` + signature `A` | téléphone inconnu | `ACCIOPROP1 ok\n` après approbation de sa demande d'accès ; `ACCIOPROP1 retire\n` si ce téléphone a été retiré de ce PC |
 | `ACCIOPROP1 appareils <id>\n` | appareil de ce propriétaire | `ACCIOPROP1 appareils <octets>\n` + `[{"id", "nom", "derniere_connexion", "moi"}]` |
-| `ACCIOPROP1 retirer <id> <cible> 4627\n` + signature `X` | appareil appairé | `ACCIOPROP1 ok\n` : cible retirée du moteur, ses sessions coupées |
-| `ACCIOPROP1 remplacer <id> 9846\n` + nouvelle clé + son attestation + signature `R` de l'ancienne | appareil appairé | `ACCIOPROP1 ok\n` : mêmes appareils, ancienne clé oubliée |
+| `ACCIOPROP1 retirer <id> <cible> 4627\n` + signature `X` | appareil appairé | `ACCIOPROP1 ok\n` : cible retirée du moteur, ses sessions coupées ; `ACCIOPROP1 inconnu\n` : cible jamais vue ici, notée comme retirée quand même |
+| `ACCIOPROP1 remplacer <id> 11846\n` + nouvelle clé + son attestation + signature `R` de l'ancienne | appareil appairé | `ACCIOPROP1 ok\n` : mêmes appareils, ancienne clé oubliée |
 
 Retrouver un PC (nouveau téléphone) :
 
@@ -286,6 +287,12 @@ Retirer un téléphone perdu : `retirer` depuis un autre téléphone du proprié
 `remplacer` sur chaque PC (nouvelle clé, nouvelle phrase). Un appareil retiré perd l'accès tout de
 suite, même en pleine session. Le retrait depuis l'interface du PC oublie aussi l'appareil dans
 la liste du propriétaire.
+
+Un appareil retiré reste noté par le PC, même s'il n'y était jamais venu : la clé de propriétaire
+ne l'y admet jamais, même s'il la détient encore (Trousseau iCloud d'un téléphone perdu). Seule
+une association depuis le PC (QR code ou code manuel) le fait revenir ; son `enregistrer`
+suivant l'efface de cette liste. L'appareil d'un autre propriétaire, ou appairé sans clé, n'est
+jamais touché par `retirer`. La liste garde les 1 024 derniers retraits.
 
 Coût : un appareil inconnu obtient une poignée de main TLS hybride et une signature ML-DSA-87
 du PC par connexion (16 connexions à la fois au plus), puis seulement ces demandes. Sans clé

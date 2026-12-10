@@ -41,9 +41,11 @@ Vérifiées en ligne le 10 décembre 2026.
   chaque téléphone ne quittent jamais l'appareil. La signature des applis (SideStore) et le
   magasin de certificats d'iOS restent classiques et hors de notre portée.
 - **Téléphone perdu et iCloud** : tant que le téléphone perdu reste dans le compte Apple, le
-  Trousseau peut lui synchroniser la clé de propriétaire, même remplacée. Le retirer d'Accio ne
-  suffit pas : il faut aussi l'effacer ou le retirer du compte Apple (Localiser). L'appli le dit
-  au moment du retrait.
+  Trousseau peut lui synchroniser la clé de propriétaire, même remplacée. Chaque PC joint au
+  moment du retrait le note comme retiré et ne l'admet plus jamais avec cette clé : son identité
+  d'appareil n'est jamais synchronisée, donc elle le désigne toujours. Un PC éteint à ce moment
+  l'apprend à sa prochaine réponse au téléphone qui a fait le retrait. Il faut quand même effacer
+  le téléphone ou le retirer du compte Apple (Localiser) ; l'appli le dit au moment du retrait.
 - **Synchronisation iCloud** : le Trousseau ne synchronise un élément qu'entre applis du même
   groupe d'accès (équipe de signature et identifiant d'appli). Avec SideStore, les deux
   téléphones doivent donc être signés par le même compte. Non vérifié sur deux téléphones réels.

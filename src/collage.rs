@@ -1108,6 +1108,13 @@ fn proprietaire_demande(
             let signature = lire_corps(lecteur, taille_attendue(mots.get(3), SIGNATURE)?)?;
             let cle = registre.cle(&id).ok_or("propriétaire inconnu")?;
             proprietaire::verifier(&cle, Acte::Admission, &ex, &appareil, &signature)?;
+            // Retiré de ce PC : seule une association depuis le PC le fait revenir. La réponse le
+            // dit, à un appareil qui a déjà prouvé la clé de propriétaire.
+            if registre.retire(&appareil) {
+                p.hote
+                    .journal("Clé de propriétaire : appareil retiré de ce PC, admission refusée");
+                return ecrire(lecteur, "ACCIOPROP1 retire\n");
+            }
             let nom_demande = proprietaire::nom_demande(&appareil);
             let fin = Instant::now() + ATTENTE_DEMANDE;
             let nom = loop {
@@ -1163,7 +1170,18 @@ fn proprietaire_demande(
             proprietaire::verifier(&cle, Acte::Retrait, &ex, &cible, &signature)?;
             let cible = hex(&cible);
             if !registre.appareils(&id).contains(&cible) {
-                return Err("appareil d'un autre propriétaire".into());
+                // Inconnu de ce PC : noté comme retiré, pour qu'une clé parvenue encore à un
+                // téléphone perdu ne l'y fasse jamais admettre. L'appareil d'un autre
+                // propriétaire, ou appairé ici sans clé, n'est pas touché.
+                let appaire = p.hote.appareils().iter().any(|(e, _, _)| *e == cible);
+                if appaire || registre.lie(&cible) {
+                    return Err("appareil d'un autre propriétaire".into());
+                }
+                registre.oublier_appareil(&cible)?;
+                p.hote.journal(&format!(
+                    "Appareil inconnu de ce PC noté comme retiré depuis {nom}"
+                ));
+                return ecrire(lecteur, "ACCIOPROP1 inconnu\n");
             }
             p.hote.retirer(&cible)?;
             registre.oublier_appareil(&cible)?;
@@ -3333,8 +3351,10 @@ mod tests {
         };
         assert_eq!(retirer(&cle, &ancien, &moi).unwrap(), "refus");
         assert_eq!(retirer(&autre, &ancien, &ancien).unwrap(), "refus");
+        // Inconnu de ce PC : rien à retirer, mais jamais admis par la clé.
         let etranger = "ab".repeat(32);
-        assert_eq!(retirer(&cle, &etranger, &etranger).unwrap(), "refus");
+        assert_eq!(retirer(&cle, &etranger, &etranger).unwrap(), "inconnu");
+        assert!(b.hote.registre.retire(&[0xab; 32]));
         let seq = |qui: &Certifie| {
             let mut f = b.client(qui).unwrap();
             client::prouver(&mut f, &appli).unwrap();
@@ -3349,6 +3369,34 @@ mod tests {
             b.hote.registre.appareils(&cle.identifiant()),
             vec![moi.clone()]
         );
+        // Jamais réadmis par la clé, même signée juste et avec une demande d'accès au moteur
+        // (téléphone perdu qui reçoit encore la clé par le Trousseau iCloud).
+        let perdu = preuve::empreinte(&b.iphone.certificat);
+        b.hote
+            .demandes
+            .lock()
+            .unwrap()
+            .push(b.iphone.certificat.to_vec());
+        let mut f = sans_epingle(&b.iphone);
+        let ex = client::exportateur_proprietaire(&f).unwrap();
+        let sig = cle.signer(Acte::Admission, &ex, &perdu).unwrap();
+        assert_eq!(
+            client::proprietaire(
+                &mut f,
+                &appli,
+                &format!("admettre {} {}", id(&cle), sig.len()),
+                &sig,
+            )
+            .unwrap(),
+            "retire"
+        );
+        assert!(b.hote.registre.retire(&perdu));
+        assert!(
+            b.journal()
+                .contains("appareil retiré de ce PC, admission refusée")
+        );
+        assert_eq!(seq(&b.iphone), "ACCIOASSOC3 refus");
+        b.hote.demandes.lock().unwrap().clear();
         // Remplacement : l'ancienne clé signe la nouvelle, la nouvelle atteste ce PC.
         let remplacer = |vieille: &Proprietaire, nouvelle: &Proprietaire, pq: &[u8; 32]| {
             let mut f = b.client(&nouveau).unwrap();

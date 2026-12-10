@@ -4,6 +4,10 @@
 //! présente à un nouveau téléphone pour se faire reconnaître) et les appareils qu'il a associés
 //! ou admis, par l'empreinte de leur certificat (l'identifiant du moteur). Jamais de clé privée,
 //! jamais les mots de la phrase. Gardé dans `<racine>\proprietaires.json`, dossier du service.
+//!
+//! Un appareil retiré reste noté : la clé de propriétaire ne le réadmet jamais, même si elle lui
+//! parvient encore (Trousseau iCloud d'un téléphone perdu). Seule une association depuis le PC
+//! (QR code ou code manuel) le fait revenir.
 
 use std::path::PathBuf;
 use std::sync::Mutex;
@@ -23,15 +27,27 @@ struct Entree {
     appareils: Vec<String>,
 }
 
-#[derive(Serialize, Deserialize, Default)]
+#[derive(Serialize, Deserialize, Clone, Default)]
+struct Contenu {
+    proprietaires: Vec<Entree>,
+    /// Empreintes (hexadécimal) des appareils retirés de ce PC, jamais réadmis par une clé
+    #[serde(default)]
+    retires: Vec<String>,
+}
+
+#[derive(Serialize, Deserialize)]
 struct Fichier {
     version: u32,
-    proprietaires: Vec<Entree>,
+    #[serde(flatten)]
+    contenu: Contenu,
 }
+
+/// Appareils retirés gardés en mémoire du PC, les plus anciens oubliés au-delà
+const RETIRES_MAX: usize = 1024;
 
 pub struct Registre {
     chemin: Option<PathBuf>,
-    entrees: Mutex<Vec<Entree>>,
+    entrees: Mutex<Contenu>,
 }
 
 fn hex(octets: &[u8]) -> String {
@@ -54,9 +70,9 @@ impl Registre {
     pub fn charger(chemin: PathBuf) -> (Self, Option<String>) {
         let lu = match std::fs::read_to_string(&chemin) {
             Ok(texte) => serde_json::from_str::<Fichier>(&texte)
-                .map(|f| f.proprietaires)
+                .map(|f| f.contenu)
                 .map_err(|e| format!("{} : {e}", chemin.display())),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Vec::new()),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Contenu::default()),
             Err(e) => Err(format!("{} : {e}", chemin.display())),
         };
         match lu {
@@ -70,7 +86,7 @@ impl Registre {
             Err(e) => (
                 Self {
                     chemin: None,
-                    entrees: Mutex::new(Vec::new()),
+                    entrees: Mutex::new(Contenu::default()),
                 },
                 Some(e),
             ),
@@ -81,14 +97,11 @@ impl Registre {
     pub fn en_memoire() -> Self {
         Self {
             chemin: Some(PathBuf::new()),
-            entrees: Mutex::new(Vec::new()),
+            entrees: Mutex::new(Contenu::default()),
         }
     }
 
-    fn modifier<T>(
-        &self,
-        f: impl FnOnce(&mut Vec<Entree>) -> Result<T, String>,
-    ) -> Result<T, String> {
+    fn modifier<T>(&self, f: impl FnOnce(&mut Contenu) -> Result<T, String>) -> Result<T, String> {
         let mut entrees = self
             .entrees
             .lock()
@@ -104,7 +117,7 @@ impl Registre {
                 &chemin,
                 &Fichier {
                     version: 1,
-                    proprietaires: copie.clone(),
+                    contenu: copie.clone(),
                 },
             )?;
         }
@@ -113,7 +126,16 @@ impl Registre {
     }
 
     fn lire<T>(&self, f: impl FnOnce(&[Entree]) -> T) -> Option<T> {
-        self.entrees.lock().ok().map(|e| f(&e))
+        self.entrees.lock().ok().map(|e| f(&e.proprietaires))
+    }
+
+    /// Appareil retiré de ce PC : jamais réadmis par une clé de propriétaire
+    pub fn retire(&self, appareil: &[u8; 32]) -> bool {
+        let appareil = hex(appareil);
+        self.entrees
+            .lock()
+            .map(|e| e.retires.contains(&appareil))
+            .unwrap_or(true)
     }
 
     /// Au moins une clé de propriétaire : le canal laisse alors entrer un appareil inconnu pour
@@ -152,6 +174,13 @@ impl Registre {
         .unwrap_or_default()
     }
 
+    /// Appareil lié à une clé de propriétaire de ce PC (empreinte en hexadécimal)
+    pub fn lie(&self, appareil: &str) -> bool {
+        let appareil = appareil.to_ascii_lowercase();
+        self.lire(|e| e.iter().any(|x| x.appareils.contains(&appareil)))
+            .unwrap_or(true)
+    }
+
     /// Clé (déjà vérifiée par son attestation) gardée, et l'appareil qui l'a présentée lié à elle
     pub fn enregistrer(
         &self,
@@ -164,7 +193,10 @@ impl Registre {
         }
         let id = proprietaire::identifiant(cle);
         let appareil = hex(appareil);
-        self.modifier(|e| {
+        self.modifier(|c| {
+            // Appareil appairé depuis le PC : il n'est plus retiré
+            c.retires.retain(|a| *a != appareil);
+            let e = &mut c.proprietaires;
             match e.iter_mut().find(|x| x.identifiant() == Some(id)) {
                 Some(x) => {
                     x.attestation = B64.encode(attestation);
@@ -184,8 +216,12 @@ impl Registre {
 
     pub fn ajouter_appareil(&self, id: &[u8; 32], appareil: &[u8; 32]) -> Result<(), String> {
         let appareil = hex(appareil);
-        self.modifier(|e| {
-            let x = e
+        self.modifier(|c| {
+            if c.retires.contains(&appareil) {
+                return Err("appareil retiré de ce PC".into());
+            }
+            let x = c
+                .proprietaires
                 .iter_mut()
                 .find(|x| x.identifiant().as_ref() == Some(id))
                 .ok_or("propriétaire inconnu")?;
@@ -196,18 +232,32 @@ impl Registre {
         })
     }
 
-    /// L'appareil n'appartient plus à personne (retiré du moteur)
+    /// L'appareil n'appartient plus à personne (retiré du moteur) et reste noté comme retiré
     pub fn oublier_appareil(&self, appareil: &str) -> Result<(), String> {
         let appareil = appareil.to_ascii_lowercase();
-        if !self
-            .lire(|e| e.iter().any(|x| x.appareils.contains(&appareil)))
-            .unwrap_or(false)
-        {
+        let deja = self
+            .entrees
+            .lock()
+            .map(|c| {
+                c.retires.contains(&appareil)
+                    && !c
+                        .proprietaires
+                        .iter()
+                        .any(|x| x.appareils.contains(&appareil))
+            })
+            .unwrap_or(false);
+        if deja {
             return Ok(());
         }
-        self.modifier(|e| {
-            for x in e.iter_mut() {
+        self.modifier(|c| {
+            for x in c.proprietaires.iter_mut() {
                 x.appareils.retain(|a| *a != appareil);
+            }
+            if !c.retires.contains(&appareil) {
+                c.retires.push(appareil);
+                if c.retires.len() > RETIRES_MAX {
+                    c.retires.remove(0);
+                }
             }
             Ok(())
         })
@@ -224,7 +274,8 @@ impl Registre {
             return Err("clé de propriétaire de taille invalide".into());
         }
         let id = proprietaire::identifiant(cle);
-        self.modifier(|e| {
+        self.modifier(|c| {
+            let e = &mut c.proprietaires;
             let i = e
                 .iter()
                 .position(|x| x.identifiant().as_ref() == Some(ancien))
@@ -277,6 +328,15 @@ mod tests {
         assert_eq!(r.appareils(&id1), vec!["aa".repeat(32), "bb".repeat(32)]);
         r.oublier_appareil(&"AA".repeat(32)).unwrap();
         assert_eq!(r.appareils(&id1), vec!["bb".repeat(32)]);
+        // Retiré : jamais réadmis par la clé, jusqu'à une nouvelle association depuis le PC
+        assert!(r.retire(&[0xaa; 32]) && !r.retire(&[0xbb; 32]));
+        assert!(!r.lie(&"aa".repeat(32)) && r.lie(&"BB".repeat(32)));
+        assert!(r.ajouter_appareil(&id1, &[0xaa; 32]).is_err());
+        r.oublier_appareil(&"aa".repeat(32)).unwrap();
+        r.enregistrer(&c1, &a1, &[0xaa; 32]).unwrap();
+        assert!(!r.retire(&[0xaa; 32]));
+        r.oublier_appareil(&"aa".repeat(32)).unwrap();
+        assert!(r.retire(&[0xaa; 32]));
         let (c2, a2) = cle(2);
         let id2 = r.remplacer(&id1, &c2, &a2).unwrap();
         assert!(r.cle(&id1).is_none());
@@ -286,6 +346,7 @@ mod tests {
         assert!(erreur.is_none());
         assert_eq!(relu.cle(&id2).unwrap(), c2);
         assert!(relu.ajouter_appareil(&id1, &[0xcc; 32]).is_err());
+        assert!(relu.retire(&[0xaa; 32]));
         // Fichier abîmé : jamais écrasé
         std::fs::write(&chemin, "{").unwrap();
         let (abime, erreur) = Registre::charger(chemin.clone());
