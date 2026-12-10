@@ -10,11 +10,11 @@
 //! - **Messages versionnés** (`ACCIO1`) : une connexion qui reste ouverte, un objet JSON par ligne.
 //!   État du PC (`pc.etat`), modes de l'écran (`ecran.modes`), choix du mode (`ecran.choix`),
 //!   veille, verrouillage et arrêt du PC (`pc.evenement`).
-//! - **Code manuel** (`ACCIOCODE1`, en clair : l'appli n'a encore aucun certificat du PC) :
-//!   `code_manuel`.
-//! - **Association v3** (`ACCIOASSOC3`) : pendant une association seulement, un appareil encore
-//!   inconnu du moteur prouve sur cette connexion qu'il a vu le QR code ; le PC approuve alors sa
-//!   demande d'appairage et prouve à son tour ([`crate::association`]).
+//! - **Association v3** (`ACCIOASSOC3`) et **code manuel** (`ACCIOCODE2`) : pendant une
+//!   association seulement, un appareil encore inconnu du moteur entre, préambule hybride exigé,
+//!   pour prouver le code manuel ou qu'il a vu le QR code ; le PC approuve alors sa demande
+//!   d'appairage et prouve à son tour ([`crate::association`], [`crate::code_manuel`]). Plus
+//!   aucun échange en clair.
 //!
 //! Le journal ne reçoit jamais de texte collé ni d'adresse : seulement le nom de l'appareil
 //! dans le moteur et des tailles. Format exact : `docs/collage.md`.
@@ -419,67 +419,12 @@ fn servir(p: &Arc<Partage>, sock: TcpStream) {
     if !matches!(sock.peek(&mut premier), Ok(1)) {
         return;
     }
-    // 0x16 : début d'une poignée de main TLS
+    // 0x16 : début d'une poignée de main TLS. Plus rien en clair, code manuel compris.
     if premier[0] == 0x16 {
         servir_tls(p, sock, debut);
-    } else if let Err(e) = servir_code(p, sock) {
-        p.refuser(&e);
+    } else {
+        p.refuser("demande en clair");
     }
-}
-
-// --- Code manuel (en clair) ---
-
-struct LectureBornee {
-    socket: TcpStream,
-    fin: Instant,
-}
-impl Read for LectureBornee {
-    fn read(&mut self, tampon: &mut [u8]) -> io::Result<usize> {
-        let reste = self.fin.saturating_duration_since(Instant::now());
-        if reste.is_zero() {
-            return Err(io::ErrorKind::TimedOut.into());
-        }
-        self.socket.set_read_timeout(Some(reste.min(DELAI_CODE)))?;
-        self.socket.read(tampon)
-    }
-}
-
-fn servir_code(p: &Partage, sock: TcpStream) -> Result<(), String> {
-    let mut lecture = BufReader::new(LectureBornee {
-        socket: sock.try_clone().map_err(|e| e.to_string())?,
-        fin: Instant::now() + DELAI_DEMANDE,
-    });
-    let mut ecriture = sock;
-    let entete = lire_ligne(&mut lecture, ENTETE_MAX)?;
-    if entete.as_deref() != Some(code_manuel::ENTETE) {
-        return Err("demande inconnue".into());
-    }
-    lecture.get_mut().fin = Instant::now() + 2 * DELAI_CODE;
-    let Some(code) = p.hote.code_manuel() else {
-        // Message de l'appli lu avant de répondre : fermer sur des octets non lus couperait la
-        // connexion (RST) avant que l'appli lise la réponse
-        lire_ligne(&mut lecture, MESSAGE_MAX)?;
-        let _ = ecriture.write_all(b"{\"erreur\":\"aucun_code\"}\n");
-        return Ok(());
-    };
-    match code.repondre(&mut lecture, &mut ecriture)? {
-        Issue::Reussi => p
-            .hote
-            .journal("Association : code manuel prouvé, appairage attendu"),
-        Issue::Faux { restants } => p.hote.journal(&format!(
-            "Association : code manuel faux, {restants} essais restants"
-        )),
-        Issue::Annule => {
-            p.hote.journal(&format!(
-                "Association : code manuel annulé après {} échanges sans succès",
-                code_manuel::ESSAIS_MAX
-            ));
-            p.hote.code_annule();
-        }
-        Issue::Interrompu => p.hote.journal("Association : échange du code manuel coupé"),
-        Issue::Indisponible => {}
-    }
-    Ok(())
 }
 
 // --- TLS ---
@@ -828,18 +773,28 @@ const ENTETE_ASSOCIATION: &str = "ACCIOASSOC3 ";
 /// Association v3 ([`accio_pc_securite::association`]) : un appareil encore inconnu du moteur
 /// prouve, sur cette connexion à échange hybride, qu'il a vu le QR code. Préambule hybride
 /// exigé, puis `ACCIOASSOC3 <preuve>`. Le PC approuve alors la demande d'appairage de ce même
-/// certificat et répond `ACCIOASSOC3 <sa preuve>`, ou `ACCIOASSOC3 refus`. Rien d'autre n'est
-/// servi à cet appareil avant son approbation.
+/// certificat et répond `ACCIOASSOC3 <sa preuve>`, ou `ACCIOASSOC3 refus`. Ou bien
+/// `ACCIOCODE2` : le code manuel ([`servir_code`]). Rien d'autre n'est servi à cet appareil
+/// avant son approbation.
 fn servir_association(p: &Arc<Partage>, canal: Canal, en_cours: &Arc<EnCours>, certificat: &[u8]) {
     let mut lecteur = BufReader::new(canal);
-    let issue = prouver_association(p, &mut lecteur, en_cours, certificat);
-    let reponse = match &issue {
-        Ok(Some(preuve_pc)) => {
-            let hex: String = preuve_pc.iter().map(|b| format!("{b:02x}")).collect();
-            format!("{ENTETE_ASSOCIATION}{hex}\n")
+    let (entete, issue) = match preambule_hybride(p, &mut lecteur, IdentitePq::Aucune, true) {
+        // Sonde : simple fermeture
+        Ok(None) => (ENTETE_ASSOCIATION, Ok(None)),
+        Ok(Some(e)) if e == code_manuel::ENTETE => {
+            let entete = code_manuel::ENTETE;
+            (entete, servir_code(p, &mut lecteur).map(|()| None))
         }
+        Ok(Some(e)) => (
+            ENTETE_ASSOCIATION,
+            prouver_association(p, &mut lecteur, en_cours, certificat, &e),
+        ),
+        Err(e) => (ENTETE_ASSOCIATION, Err(e)),
+    };
+    let reponse = match &issue {
+        Ok(Some(preuve_pc)) => format!("{ENTETE_ASSOCIATION}{}\n", hex(preuve_pc)),
         Ok(None) => String::new(),
-        Err(_) => format!("{ENTETE_ASSOCIATION}refus\n"),
+        Err(_) => format!("{} refus\n", entete.trim_end()),
     };
     let canal = lecteur.get_mut();
     if !reponse.is_empty() {
@@ -853,17 +808,85 @@ fn servir_association(p: &Arc<Partage>, canal: Canal, en_cours: &Arc<EnCours>, c
     }
 }
 
+/// Code manuel ([`crate::code_manuel`]), après le préambule hybride : le PC envoie le sel du
+/// code, l'appli sa preuve, puis le PC la sienne et ce que porte le QR code. Les refus prévus
+/// (aucun code, code faux, annulé) sont des réponses, pas des erreurs.
+fn servir_code(p: &Arc<Partage>, lecteur: &mut BufReader<Canal>) -> Result<(), String> {
+    let entete = code_manuel::ENTETE;
+    let Some(code) = p.hote.code_manuel() else {
+        return ecrire(lecteur, &format!("{entete} aucun\n"));
+    };
+    ecrire(lecteur, &format!("{entete} {}\n", hex(code.sel())))?;
+    // Argon2id sur l'appareil : le temps de le calculer
+    lecteur.get_mut().fin = Instant::now() + DELAI_CODE;
+    let ligne = lire_ligne(lecteur, ENTETE_MAX)?.ok_or("échange du code manuel coupé")?;
+    let recue = ligne
+        .strip_prefix(entete)
+        .and_then(|r| r.strip_prefix(' '))
+        .and_then(hex_preuve)
+        .ok_or("preuve du code manuel illisible")?;
+    let ex = lecteur
+        .get_ref()
+        .conn
+        .export_keying_material(
+            [0u8; association::EXPORTATEUR],
+            code_manuel::ETIQUETTE,
+            None,
+        )
+        .map_err(|e| format!("exportateur TLS : {e}"))?;
+    match code.verifier(&ex, &recue) {
+        Issue::Reussi => {
+            let (preuve_pc, contenu) = code.reponse(&ex);
+            let mut reponse = format!("{entete} {}\n", hex(&preuve_pc)).into_bytes();
+            reponse.extend_from_slice(contenu);
+            reponse.push(b'\n');
+            let canal = lecteur.get_mut();
+            canal
+                .write_all(&reponse)
+                .and_then(|()| canal.flush())
+                .map_err(|e| erreur_io(&e))?;
+            p.hote
+                .journal("Association : code manuel prouvé, appairage attendu");
+        }
+        Issue::Faux { restants } => {
+            ecrire(lecteur, &format!("{entete} faux {restants}\n"))?;
+            p.hote.journal(&format!(
+                "Association : code manuel faux, {restants} essais restants"
+            ));
+        }
+        Issue::Annule => {
+            ecrire(lecteur, &format!("{entete} annule\n"))?;
+            p.hote.journal(&format!(
+                "Association : code manuel annulé après {} preuves fausses",
+                code_manuel::ESSAIS_MAX
+            ));
+            p.hote.code_annule();
+        }
+        Issue::Indisponible => ecrire(lecteur, &format!("{entete} aucun\n"))?,
+    }
+    Ok(())
+}
+
+fn ecrire(lecteur: &mut BufReader<Canal>, texte: &str) -> Result<(), String> {
+    let canal = lecteur.get_mut();
+    canal
+        .write_all(texte.as_bytes())
+        .and_then(|()| canal.flush())
+        .map_err(|e| erreur_io(&e))
+}
+
+fn hex(octets: &[u8]) -> String {
+    octets.iter().map(|b| format!("{b:02x}")).collect()
+}
+
 /// La preuve du PC si l'appareil a prouvé l'association et que sa demande est approuvée.
-/// `Ok(None)` : connexion fermée avant toute demande (sonde).
 fn prouver_association(
     p: &Arc<Partage>,
     lecteur: &mut BufReader<Canal>,
     en_cours: &Arc<EnCours>,
     certificat: &[u8],
+    entete: &str,
 ) -> Result<Option<[u8; association::PREUVE]>, String> {
-    let Some(entete) = preambule_hybride(p, lecteur, IdentitePq::Aucune, true)? else {
-        return Ok(None);
-    };
     let recue = entete
         .strip_prefix(ENTETE_ASSOCIATION)
         .ok_or("appareil inconnu ou retiré")?;
@@ -1283,8 +1306,11 @@ pub mod client {
     use std::sync::Arc;
     use std::time::Duration;
 
-    use rustls::pki_types::{CertificateDer, PrivateKeyDer, ServerName};
-    use rustls::{ClientConfig, ClientConnection, StreamOwned};
+    use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier};
+    use rustls::pki_types::{CertificateDer, PrivateKeyDer, ServerName, UnixTime};
+    use rustls::{
+        ClientConfig, ClientConnection, DigitallySignedStruct, SignatureScheme, StreamOwned,
+    };
 
     pub type Flux = StreamOwned<ClientConnection, TcpStream>;
 
@@ -1309,11 +1335,73 @@ pub mod client {
             attendu: certificat_pc,
             algorithmes: fournisseur.signature_verification_algorithms,
         });
+        connecter_avec(adresse, epingle, certificat, cle, nom)
+    }
+
+    /// Code manuel : le certificat du PC est encore inconnu. Il est accepté tel quel, la
+    /// signature de la poignée de main restant vérifiée ; seule la preuve du code par le PC
+    /// l'authentifie ([`code`]).
+    pub fn connecter_sans_epinglage(
+        adresse: SocketAddr,
+        certificat: CertificateDer<'static>,
+        cle: PrivateKeyDer<'static>,
+    ) -> Result<BufReader<Flux>, String> {
+        let fournisseur = accio_pc_securite::tls::fournisseur_partage();
+        let inconnu = Arc::new(PcInconnu(fournisseur.signature_verification_algorithms));
+        connecter_avec(adresse, inconnu, certificat, cle, "accio-pc".into())
+    }
+
+    #[derive(Debug)]
+    struct PcInconnu(rustls::crypto::WebPkiSupportedAlgorithms);
+
+    impl ServerCertVerifier for PcInconnu {
+        fn verify_server_cert(
+            &self,
+            _certificat: &CertificateDer<'_>,
+            _intermediaires: &[CertificateDer<'_>],
+            _nom: &ServerName<'_>,
+            _ocsp: &[u8],
+            _maintenant: UnixTime,
+        ) -> Result<ServerCertVerified, rustls::Error> {
+            Ok(ServerCertVerified::assertion())
+        }
+
+        fn verify_tls12_signature(
+            &self,
+            message: &[u8],
+            certificat: &CertificateDer<'_>,
+            signature: &DigitallySignedStruct,
+        ) -> Result<HandshakeSignatureValid, rustls::Error> {
+            rustls::crypto::verify_tls12_signature(message, certificat, signature, &self.0)
+        }
+
+        fn verify_tls13_signature(
+            &self,
+            message: &[u8],
+            certificat: &CertificateDer<'_>,
+            signature: &DigitallySignedStruct,
+        ) -> Result<HandshakeSignatureValid, rustls::Error> {
+            rustls::crypto::verify_tls13_signature(message, certificat, signature, &self.0)
+        }
+
+        fn supported_verify_schemes(&self) -> Vec<SignatureScheme> {
+            self.0.supported_schemes()
+        }
+    }
+
+    fn connecter_avec(
+        adresse: SocketAddr,
+        verificateur: Arc<dyn ServerCertVerifier>,
+        certificat: CertificateDer<'static>,
+        cle: PrivateKeyDer<'static>,
+        nom: String,
+    ) -> Result<BufReader<Flux>, String> {
+        let fournisseur = accio_pc_securite::tls::fournisseur_partage();
         let config = ClientConfig::builder_with_provider(fournisseur)
             .with_protocol_versions(accio_pc_securite::tls::VERSIONS)
             .map_err(|e| format!("TLS : {e}"))?
             .dangerous()
-            .with_custom_certificate_verifier(epingle)
+            .with_custom_certificate_verifier(verificateur)
             .with_client_auth_cert(vec![certificat], cle)
             .map_err(|e| format!("identité de l'appareil : {e}"))?;
         let nom = ServerName::try_from(nom).map_err(|e| e.to_string())?;
@@ -1406,6 +1494,62 @@ pub mod client {
         Ok(())
     }
 
+    /// Code manuel, comme l'appli : préambule hybride, sel du PC, preuve de l'appareil, puis la
+    /// preuve du PC, vérifiée, et ce que porte le QR code. `Ok(Err(…))` : refus du PC.
+    pub fn code(
+        flux: &mut BufReader<Flux>,
+        signataire: &accio_pc_securite::preuve::Signataire,
+        code: &str,
+    ) -> Result<Result<serde_json::Value, crate::code_manuel::Refus>, String> {
+        use crate::code_manuel as cm;
+        use accio_pc_securite::preuve::Role;
+        let ex = flux
+            .get_ref()
+            .conn
+            .export_keying_material(
+                [0u8; accio_pc_securite::association::EXPORTATEUR],
+                cm::ETIQUETTE,
+                None,
+            )
+            .map_err(|e| format!("exportateur TLS : {e}"))?;
+        prouver(flux, signataire)?;
+        envoyer(flux, format!("{}\n", cm::ENTETE).as_bytes())?;
+        let reponse = |flux: &mut BufReader<Flux>| -> Result<String, String> {
+            let l = ligne(flux)?;
+            l.strip_prefix(cm::ENTETE)
+                .and_then(|r| r.strip_prefix(' '))
+                .map(str::to_owned)
+                .ok_or_else(|| format!("réponse inattendue : {l}"))
+        };
+        let sel = reponse(flux)?;
+        if let Some(refus) = cm::refus(&sel) {
+            return Ok(Err(refus));
+        }
+        let sel = (0..sel.len())
+            .step_by(2)
+            .map(|i| {
+                sel.get(i..i + 2)
+                    .and_then(|o| u8::from_str_radix(o, 16).ok())
+            })
+            .collect::<Option<Vec<u8>>>()
+            .ok_or("sel illisible")?;
+        let cle = cm::cle_appli(code, &sel)?;
+        let preuve = super::hex(&cle.preuve(Role::Appareil, &ex));
+        envoyer(flux, format!("{} {preuve}\n", cm::ENTETE).as_bytes())?;
+        let fin = reponse(flux)?;
+        if let Some(refus) = cm::refus(&fin) {
+            return Ok(Err(refus));
+        }
+        let preuve_pc = super::hex_preuve(&fin).ok_or("preuve du PC illisible")?;
+        if !cle.verifier(Role::Pc, &ex, &preuve_pc) {
+            return Err("preuve du code par le PC fausse".into());
+        }
+        let contenu = ligne(flux)?;
+        serde_json::from_str(&contenu)
+            .map(Ok)
+            .map_err(|_| "contenu illisible".into())
+    }
+
     /// Valeur exportée de la connexion, que lie la preuve d'association
     pub fn exportateur_association(
         flux: &BufReader<Flux>,
@@ -1461,7 +1605,6 @@ pub mod client {
 ///   seul (300 s par défaut), sans
 ///   service ni droits d'administrateur (moteur d'essai d'`outils/moteur-essai.ps1`), avec le
 ///   presse-papiers de la session ; affiche son journal et un code manuel ;
-/// - `accio-pc essai-collage <ip:port> code <code>` : code manuel ; affiche ce que le PC envoie ;
 /// - `accio-pc essai-collage <ip:port> <certificat du PC> <certificat> <clé> <commande>`, fichiers
 ///   PEM, commande `copier`, `coller <texte>`, `seq`, `diag <fichier JSON>` ou
 ///   `sync <secondes> [<mode>]` (messages versionnés, choix du mode de l'écran).
@@ -1487,24 +1630,6 @@ pub fn essai(args: &[String]) -> Result<(), String> {
         .first()
         .and_then(|a| a.parse().ok())
         .ok_or("adresse attendue (ip:port)")?;
-    if arg(1) == Some("code") {
-        let code = arg(2)
-            .and_then(code_manuel::normaliser)
-            .ok_or("code de 12 caractères attendu")?;
-        let s = TcpStream::connect_timeout(&adresse, Duration::from_secs(5))
-            .map_err(|e| format!("connexion : {e}"))?;
-        s.set_read_timeout(Some(DELAI_CODE))
-            .map_err(|e| e.to_string())?;
-        let mut lecture = BufReader::new(s.try_clone().map_err(|e| e.to_string())?);
-        let mut ecriture = s;
-        return match code_manuel::demander(&code, &mut lecture, &mut ecriture)? {
-            Ok(contenu) => {
-                println!("Accepté : {}", String::from_utf8_lossy(&contenu));
-                Ok(())
-            }
-            Err(refus) => Err(format!("Refusé : {refus:?}")),
-        };
-    }
     let (Some(pc), Some(certificat), Some(cle), Some(commande)) = (arg(1), arg(2), arg(3), arg(4))
     else {
         return Err("certificat du PC, certificat, clé et commande attendus".into());
@@ -1600,7 +1725,6 @@ mod essai {
         dossier: PathBuf,
         presse_papiers: crate::presse_papiers::Agent,
         choix: Mutex<HashMap<String, Mode>>,
-        code: Mutex<Option<Arc<CodeManuel>>>,
     }
 
     impl Hote for HoteEssai {
@@ -1640,14 +1764,11 @@ mod essai {
             Ok(())
         }
         fn actualiser_ecran(&self) {}
+        /// Aucune association sur le serveur d'essai : ni QR code ni code manuel
         fn code_manuel(&self) -> Option<Arc<CodeManuel>> {
-            self.code.lock().ok()?.clone()
+            None
         }
-        fn code_annule(&self) {
-            if let Ok(mut c) = self.code.lock() {
-                *c = None;
-            }
-        }
+        fn code_annule(&self) {}
         fn rapport(&self, appareil: &str, rapport: &[u8]) {
             self.journal(&format!(
                 "Rapport de {appareil} : {} octets, JSON {}",
@@ -1665,13 +1786,10 @@ mod essai {
     }
 
     pub fn serveur(dossier: &Path, port: u16, duree: Duration) -> Result<(), String> {
-        let code = CodeManuel::nouveau(&json!({"essai": true, "code": "1234"}))?;
-        println!("Code manuel : {}", code.affichage());
         let hote = Arc::new(HoteEssai {
             dossier: dossier.to_path_buf(),
             presse_papiers: crate::presse_papiers::Agent::local(),
             choix: Mutex::new(HashMap::new()),
-            code: Mutex::new(Some(Arc::new(code))),
         });
         // Identité lisible tout de suite, sinon rien ne sert
         hote.identite()?;
@@ -3011,52 +3129,71 @@ mod tests {
         assert!(TcpStream::connect(b.serveur.adresse()).is_err());
     }
 
+    /// Code manuel : pendant une association, un appareil inconnu qui ne connaît pas encore le
+    /// certificat du PC prouve le code sur une connexion hybride ; le PC prouve à son tour, puis
+    /// envoie ce que porte le QR code. 5 preuves fausses annulent. Rien d'autre ne passe.
     #[test]
     fn code_manuel_par_le_canal() {
         let b = Banc::nouveau();
-        let demander = |code: &str| {
-            let s = TcpStream::connect(b.serveur.adresse()).expect("connexion");
-            let mut lecture = BufReader::new(s.try_clone().expect("socket"));
-            let mut ecriture = s;
-            code_manuel::demander(code, &mut lecture, &mut ecriture).expect("échange")
+        pc_hybride(&b);
+        let appli = signataire_mldsa();
+        let nouveau = Certifie::nouveau("iphone-2");
+        let essayer = |code: &str| {
+            let mut f = client::connecter_sans_epinglage(
+                b.serveur.adresse(),
+                nouveau.certificat.clone(),
+                nouveau.cle(),
+            )?;
+            client::code(&mut f, &appli, code)
         };
-        // Aucune association en cours
-        assert_eq!(demander("AAAAAAAAAAAA"), Err(code_manuel::Refus::AucunCode));
-        let code = Arc::new(
-            CodeManuel::nouveau(&json!({"jeton": "JETON", "code": "1234"})).expect("code"),
-        );
-        *b.hote.code.lock().expect("verrou") = Some(Arc::clone(&code));
-        let saisi = code_manuel::normaliser(&code.affichage()).expect("code");
-        let contenu = demander(&saisi).expect("accepté");
+        // Sans association : l'appareil inconnu est refusé.
+        assert!(essayer("AAAAAAAAAAAA").is_err());
+        let empreinte_pc = preuve::empreinte(&b.hote.pc.certificat);
+        let en_cours = Arc::new(EnCours::nouvelle("ABCDEFGHIJKLMNOP", &empreinte_pc).unwrap());
+        *b.hote.association.lock().unwrap() = Some(Arc::clone(&en_cours));
+        // Association sans code : aucun.
         assert_eq!(
-            serde_json::from_slice::<Value>(&contenu).expect("JSON")["jeton"],
-            "JETON"
+            essayer("AAAAAAAAAAAA").unwrap(),
+            Err(code_manuel::Refus::AucunCode)
         );
-        // Annulé après 5 échanges sans succès : le service en est prévenu
+        // Sans le préambule hybride : refus.
+        let mut f = client::connecter_sans_epinglage(
+            b.serveur.adresse(),
+            nouveau.certificat.clone(),
+            nouveau.cle(),
+        )
+        .unwrap();
+        client::envoyer(&mut f, b"ACCIOCODE2\n").unwrap();
+        assert_eq!(client::ligne(&mut f).unwrap(), "ACCIOASSOC3 refus");
+        let code = Arc::new(
+            CodeManuel::nouveau(&json!({"secret": "SECRET", "port": 47989})).expect("code"),
+        );
+        *b.hote.code.lock().unwrap() = Some(Arc::clone(&code));
+        let saisi = code_manuel::normaliser(&code.affichage()).expect("code");
+        let contenu = essayer(&saisi).unwrap().expect("accepté");
+        assert_eq!(contenu["secret"], "SECRET");
+        // Annulé après 5 preuves fausses : le service en est prévenu
         let autre = Arc::new(CodeManuel::nouveau(&json!({})).expect("code"));
-        *b.hote.code.lock().expect("verrou") = Some(Arc::clone(&autre));
+        *b.hote.code.lock().unwrap() = Some(Arc::clone(&autre));
         let faux = if saisi == "AAAAAAAAAAAA" {
             "BBBBBBBBBBBB"
         } else {
             "AAAAAAAAAAAA"
         };
-        for _ in 1..code_manuel::ESSAIS_MAX {
-            assert!(matches!(
-                demander(faux),
-                Err(code_manuel::Refus::CodeFaux { .. })
-            ));
+        for restants in (1..code_manuel::ESSAIS_MAX).rev() {
+            assert_eq!(
+                essayer(faux).unwrap(),
+                Err(code_manuel::Refus::CodeFaux { restants })
+            );
         }
-        assert_eq!(demander(faux), Err(code_manuel::Refus::CodeAnnule));
-        let fin = Instant::now() + Duration::from_secs(5);
-        while !b.hote.annule.load(Ordering::Acquire) && Instant::now() < fin {
-            std::thread::sleep(Duration::from_millis(20));
-        }
+        assert_eq!(essayer(faux).unwrap(), Err(code_manuel::Refus::CodeAnnule));
         assert!(b.hote.annule.load(Ordering::Acquire));
-        // Ni le code ni le contenu au journal
+        // Ni le code ni le contenu au journal ; l'association en cours n'a rien approuvé.
         let journal = b.journal();
         assert!(journal.contains("code manuel prouvé"));
         assert!(!journal.contains(&saisi));
-        assert!(!journal.contains("JETON"));
+        assert!(!journal.contains("SECRET"));
+        assert!(b.hote.appareil(&nouveau.certificat).unwrap().is_none());
     }
 
     #[test]

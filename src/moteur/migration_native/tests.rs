@@ -262,8 +262,6 @@ fn association_native_par_code_manuel_et_annulation() {
     use crate::canal::Gestionnaire;
     use crate::collage::{Evenements, Hote, HoteService, Serveur, client};
     use rustls::pki_types::{PrivateKeyDer, PrivatePkcs8KeyDer};
-    use std::io::BufReader;
-    use std::net::{TcpListener, TcpStream};
     use std::os::windows::process::CommandExt;
     use std::process::{Command, Stdio};
     use std::sync::Arc;
@@ -335,32 +333,30 @@ fn association_native_par_code_manuel_et_annulation() {
             assert_eq!(reponse["ok"], true);
             let code = crate::code_manuel::normaliser(reponse["donnees"]["code"].as_str().unwrap())
                 .unwrap();
-            let boite = coeur.code_manuel().unwrap();
-            let ecoute = TcpListener::bind("127.0.0.1:0").unwrap();
-            let adresse = ecoute.local_addr().unwrap();
-            let serveur_code = std::thread::spawn(move || {
-                let (mut flux, _) = ecoute.accept().unwrap();
-                flux.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
-                let mut lecture = BufReader::new(flux.try_clone().unwrap());
-                assert_eq!(
-                    crate::collage::lire_ligne(&mut lecture, 64)
-                        .unwrap()
-                        .as_deref(),
-                    Some("ACCIOCODE1")
-                );
-                boite.repondre(&mut lecture, &mut flux).unwrap();
-            });
-            let mut flux = TcpStream::connect(adresse).unwrap();
-            flux.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
-            let contenu = crate::code_manuel::demander(
-                &code,
-                &mut BufReader::new(flux.try_clone().unwrap()),
-                &mut flux,
+            // Même algorithme client que CryptoManager sur iOS, sans clé persistante de téléphone.
+            let signing_key = rcgen::KeyPair::from_pem(&cle_rsa).unwrap();
+            assert_eq!(signing_key.algorithm(), &rcgen::PKCS_RSA_SHA256);
+            let cert = rcgen::CertificateParams::new(vec!["telephone".into()])
+                .unwrap()
+                .self_signed(&signing_key)
+                .unwrap();
+            let identite = rcgen::CertifiedKey { cert, signing_key };
+            let cle_der = || {
+                PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(
+                    identite.signing_key.serialize_der(),
+                ))
+            };
+            // Code manuel sur le canal, comme l'appli : certificat du PC encore inconnu.
+            let mut flux = client::connecter_sans_epinglage(
+                serveur.adresse(),
+                identite.cert.der().clone(),
+                cle_der(),
             )
-            .unwrap()
             .unwrap();
-            serveur_code.join().unwrap();
-            let contenu: Value = serde_json::from_slice(&contenu).unwrap();
+            let contenu = client::code(&mut flux, &signataire, &code)
+                .unwrap()
+                .unwrap();
+            drop(flux);
             assert_eq!(contenu["moteur"], "natif");
             let certificat_natif = crate::identite::dechiffrer_natif(
                 &std::fs::read(cible.join(crate::identite::FICHIER_NATIF)).unwrap(),
@@ -386,14 +382,6 @@ fn association_native_par_code_manuel_et_annulation() {
                     true
                 );
             }
-            // Même algorithme client que CryptoManager sur iOS, sans clé persistante de téléphone.
-            let signing_key = rcgen::KeyPair::from_pem(&cle_rsa).unwrap();
-            assert_eq!(signing_key.algorithm(), &rcgen::PKCS_RSA_SHA256);
-            let cert = rcgen::CertificateParams::new(vec!["telephone".into()])
-                .unwrap()
-                .self_signed(&signing_key)
-                .unwrap();
-            let identite = rcgen::CertifiedKey { cert, signing_key };
             let cert = identite.cert.pem();
             let cle = identite.signing_key.serialize_pem();
             let mut enfant = Processus(
@@ -421,9 +409,7 @@ fn association_native_par_code_manuel_et_annulation() {
                     serveur.adresse(),
                     certificat_pc.clone(),
                     identite.cert.der().clone(),
-                    PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(
-                        identite.signing_key.serialize_der(),
-                    )),
+                    cle_der(),
                 )
             };
             // Pendant la demande QUIC, la preuve d'association sur le canal.

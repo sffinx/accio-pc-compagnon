@@ -9,13 +9,13 @@ et l'étend par des messages versionnés et le code manuel d'association.
 
 - Découverte native : annonce mDNS `_punktfunk._udp` du moteur, autorisée en UDP 5353
   depuis le réseau local uniquement. Son port média vaut base + 9 ; l’application en déduit
-  le port du code (base − 3), même avant le premier appairage. L’annonce ne donne aucune
-  confiance à un certificat : le code SPAKE2 et l’épinglage restent obligatoires.
+  le port du canal (base − 3), même avant le premier appairage. L’annonce ne donne aucune
+  confiance à un certificat : la preuve du code ou du QR code et l’épinglage restent obligatoires.
 - TCP, port de base − 3 (base : port HTTP du moteur d'Accio PC, choisi par `src/ports.rs`,
   48989 par défaut, donc 48986). Le service écoute sur toutes les adresses ; le pare-feu
   (« Accio PC - collage (TCP) ») ne l'ouvre qu'au réseau local. Accès partout : le pont réseau
   relaie ce port, l'appli y vient par 127.0.0.1.
-- Premier octet `0x16` : poignée de main TLS (ci-dessous). Sinon : code manuel, en clair.
+- Premier octet `0x16` : poignée de main TLS (ci-dessous). Sinon : refus, rien en clair.
 - 16 connexions à la fois au plus ; les refus vont au journal une fois par minute au plus.
 
 ### TLS mutuel
@@ -26,8 +26,9 @@ et l'étend par des messages versionnés et le code manuel d'association.
   le journal note « client sans échange TLS 1.3 hybride post-quantique ». Le groupe négocié est
   vérifié encore après la poignée de main. Le client local du moteur (`src/moteur.rs`) suit la
   même règle. L'appli iPhone (OpenSSL 3.5) impose les mêmes groupes de son côté.
-- Cette règle protège l'échange de clés. Les signatures RSA, ECDSA ou Ed25519 et l'association
-  SPAKE2 restent classiques face à un adversaire quantique actif.
+- Cette règle protège l'échange de clés. Les signatures RSA, ECDSA ou Ed25519 de la poignée de
+  main restent classiques ; la preuve `ACCIOPQ1` et les preuves d'association (Argon2id,
+  HMAC-SHA-256) couvrent un adversaire quantique actif.
 - Tests : groupe négocié vérifié par une vraie connexion rustls, refus des clients classiques
   (P-256, X25519, P-384) avec la raison au journal, et interopérabilité OpenSSL 3.5+ via
   `ACCIO_TEST_OPENSSL` et le test spécialisé `canal_hybride_interopere_avec_openssl`. Le banc iOS
@@ -59,7 +60,7 @@ et l'étend par des messages versionnés et le code manuel d'association.
 
 ## Anciens messages (une demande par connexion)
 
-Le serveur accepte 16 connexions simultanées, poignée de main comprise. Chaque écriture TLS dispose de 5 s. La poignée de main TLS et la demande historique doivent tenir ensemble dans 10 s. En ACCIO1, chaque message JSON est limité à 64 Kio et à 10 s de lecture. Une session silencieuse se ferme après 30 s. Le verrouillage interrompt toute copie ou tout collage en cours. Un déverrouillage ultérieur exige une nouvelle demande. Dans le protocole de code manuel, un seul échange à la fois peut utiliser le code, avec 5 essais au maximum, 30 s d’inactivité par lecture et 60 s au total après l’entête. Un échange concurrent reçoit `code_occupe`.
+Le serveur accepte 16 connexions simultanées, poignée de main comprise. Chaque écriture TLS dispose de 5 s. La poignée de main TLS et la demande historique doivent tenir ensemble dans 10 s. En ACCIO1, chaque message JSON est limité à 64 Kio et à 10 s de lecture. Une session silencieuse se ferme après 30 s. Le verrouillage interrompt toute copie ou tout collage en cours. Un déverrouillage ultérieur exige une nouvelle demande. Le code manuel passe par le canal TLS (`ACCIOCODE2`, ci-dessous) : 5 preuves fausses au plus, 30 s par lecture.
 
 Entête : une ligne ASCII terminée par `\n`, 32 octets au plus. Taille : 4 Mio au plus. Une
 demande inconnue ou refusée ferme la connexion sans réponse.
@@ -190,52 +191,60 @@ l'arrêt.
 ## Code manuel d'association
 
 Pour l'iPhone qui ne peut pas lire le QR code (conception 4.2). L'interface affiche un code de
-12 caractères à côté du QR code, groupé par 4 : `ABCD-EFGH-JKLM`.
+12 caractères à côté du QR code, groupé par 4 : `ABCD-EFGH-JKLM`. Il ne sert que pendant une
+association en cours : il donne à l'appli ce que porte le QR code.
 
 - Alphabet : `ABCDEFGHJKLMNPQRSTUVWXYZ23456789` (ni 0, ni O, ni 1, ni I) : 60 bits.
 - Saisie : l'appli met en majuscules, retire espaces et tirets, refuse tout autre caractère et
   toute longueur autre que 12. Le mot de passe est ces 12 caractères ASCII.
-- Même cycle que le QR code : 5 minutes, un seul usage. Chaque échange commencé compte : après
-  5 échanges sans succès, le code et l'association sont annulés (`association.etat` :
-  `bloquee`).
-- Il protège contre un faux PC sur le réseau local : seul le PC qui affiche le code peut ouvrir
-  la boîte, et la boîte porte l'empreinte du certificat du moteur.
+- Même cycle que le QR code : 5 minutes, un seul usage. Après 5 preuves fausses, le code et
+  l'association sont annulés (`association.etat` : `bloquee`).
+- Clé du code : `Kc = Argon2id(code, sel = "Accio PC association 3\0" ‖ sel du code)`, mêmes
+  paramètres que l'association v3 ; le sel du code, 16 octets aléatoires, est tiré avec le code.
+- Aucun échange en clair, aucune primitive en plus de l'association v3 : SPAKE2 est retiré.
 
-### Échange
+### Échange (`ACCIOCODE2`)
 
-Connexion TCP en clair au même port (l'appli a trouvé le PC sur le réseau local ; son port HTTP
-moins 3). Lignes JSON terminées par `\n`. SPAKE2 sur Ed25519 (bibliothèque `spake2` de
-RustCrypto, MIT ou Apache-2.0 ; compatible avec python-spake2 et magic-wormhole), rôles
-asymétriques : l'appli est le côté A, identité `accio-appli` ; le PC le côté B, identité
-`accio-pc`. Base 64 : standard, avec `=`.
+Sur le canal, en TLS 1.3 à échange hybride, avec le certificat d'appareil de l'appli, encore
+inconnu : pendant une association, le PC le laisse entrer comme pour la preuve v3. L'appli ne
+connaît pas encore le certificat du PC : elle l'accepte tel quel (signature de la poignée de
+main vérifiée) et ne lui fait confiance qu'après sa preuve du code. Préambule `ACCIOPQ1` exigé
+des deux côtés ; l'appli n'en garde rien si l'échange échoue.
 
-1. Appli : `ACCIOCODE1\n` puis `{"spake2": "<message A, 33 octets>"}`.
-2. PC : `{"spake2": "<message B, 33 octets>"}`, ou `{"erreur": "aucun_code"}` (aucune
-   association en cours, ou code déjà utilisé ou annulé), puis fermeture.
-3. Les deux côtés calculent la clé SPAKE2 `K` (32 octets).
-4. Appli : `{"preuve": "<HMAC-SHA256(K, \"accio-code-1 preuve appli\")>"}`.
-5. PC, preuve fausse : `{"erreur": "code_faux", "restants": <n>}`, ou `{"erreur":
-   "code_annule"}` au 5e échange sans succès. Preuve juste :
-   `{"boite": "<nonce (12 octets) ‖ chiffré ‖ étiquette (16 octets)>"}`, ChaCha20-Poly1305,
-   clé `HMAC-SHA256(K, "accio-code-1 boite pc")`, données associées `accio-code-1`.
-6. L'appli ouvre la boîte (échec : ce n'est pas le bon PC, ne rien garder). Contenu :
+1. Appli : `ACCIOCODE2\n`.
+2. PC : `ACCIOCODE2 <sel, 32 chiffres hexadécimaux>\n`, ou `ACCIOCODE2 aucun\n` (aucun code en
+   cours, déjà utilisé ou annulé).
+3. Appli : `ACCIOCODE2 <preuve A>\n`, `HMAC-SHA-256(Kc, "Accio PC association 3 preuve\0" ‖ A ‖
+   exportateur)`, exportateur TLS de la connexion, étiquette `EXPORTER-Accio-code-v2`, 32 octets,
+   sans contexte ; 64 chiffres hexadécimaux.
+4. PC, preuve fausse : `ACCIOCODE2 faux <restants>\n`, ou `ACCIOCODE2 annule\n` à la 5e. Preuve
+   juste : `ACCIOCODE2 <preuve P>\n` (rôle `P`), puis une ligne JSON, ce que porte le QR code :
 
 ```json
 {"secret": "ABCDEFGHIJKLMNOP", "empreinte": "<SHA-256 du certificat du moteur, 64 hexa>",
  "port": 48989, "nom": "BUREAU", "moteur": "natif"}
 ```
 
-7. La suite est celle du QR code (association v3 ci-dessous), avec `secret` et `empreinte`
-   (complète ici, pas seulement les 128 premiers bits).
+5. L'appli vérifie la preuve du PC (fausse : ce n'est pas le bon PC, ne rien garder). La suite
+   est celle du QR code (association v3 ci-dessous), avec `secret` et `empreinte` (complète ici,
+   pas seulement les 128 premiers bits).
 
-Délais : 30 s par étape. Le journal note l'issue (« code manuel prouvé », « faux, n essais
-restants », « annulé »), jamais le code.
+Toute erreur de format : `ACCIOCODE2 refus\n`, puis fermeture. Délais : 30 s par lecture
+(Argon2id : 0,16 s mesurées sur un processeur de serveur ; pas encore mesuré sur téléphone).
+
+Sécurité : un faux PC, ou un intermédiaire, ne prouve rien sans le code. La preuve A qu'il
+recueille ne se vérifie hors ligne qu'en essayant les 2^60 codes, chacun par Argon2id à 64 Mio :
+hors de portée pendant les 5 minutes de l'association. Un ordinateur quantique n'y gagne qu'une
+recherche de Grover, soit environ 2^30 Argon2id à la suite, hors de portée aussi. En ligne, un
+attaquant n'a que 5 essais sur 2^60. Le journal note l'issue (« code manuel prouvé », « faux, n
+essais restants », « annulé »), jamais le code ni le contenu.
 
 ## Essais
 
 - Unitaires (`cargo test`) : faux client TLS avec certificats générés, anciens messages, refus
   (certificat inconnu, retiré, absent, faux PC), messages versionnés, version en retard, arrêt,
-  code manuel (bon, faux, 5 échecs, un seul usage, échange coupé).
+  code manuel en TLS hybride (sans association, sans code, sans préambule, bon, faux, 5 échecs,
+  rien au journal), association v3.
 - Le banc local dépendant de l’ancien protocole a été retiré ; refaire la validation native sans élévation avant de la déclarer acquise.
 - Client d'essai en ligne de commande : `accio-pc essai-collage` (`src/collage.rs`, `essai`).
 - Banc historique du service, à adapter et revalider avec le profil natif : `outils/essai-collage-service.ps1`, élevé, sans installation de pilote.
@@ -358,7 +367,7 @@ signé sélectionne maintenant explicitement le paquet natif avec `moteur_natif`
 QR code `ACCIO:3:<secret>:<empreinte>:<adresse>[:<port>]` (`src/association.rs`) : `secret`,
 80 bits aléatoires en base 32 (16 caractères) ; `empreinte`, 128 premiers bits du SHA-256 du
 certificat du moteur, base 32 ; `adresse`, IPv4 en hexadécimal ; `port`, seulement s'il diffère
-de 48989. Plus de code à 4 chiffres. Le code manuel donne le même `secret` dans sa boîte.
+de 48989. Plus de code à 4 chiffres. Le code manuel donne le même `secret` après sa preuve.
 
 Le secret ne circule jamais. Les deux côtés tirent de son texte la clé d'association
 (`securite/src/association.rs`) :
@@ -374,7 +383,7 @@ Le secret ne circule jamais. Les deux côtés tirent de son texte la clé d'asso
 Déroulé :
 
 1. L’application sonde le certificat QUIC du moteur, vérifie les 128 bits du QR ou les 256 bits
-   de la boîte, puis envoie sa demande d’accès sous le nom tiré de `K`. Cette demande prouve la
+   reçus du code manuel, puis envoie sa demande d’accès sous le nom tiré de `K`. Cette demande prouve la
    clé du téléphone et ne démarre aucun flux. Elle attend l’approbation (15 s au plus).
 2. Pendant ce temps, l’application ouvre le canal (TLS 1.3 hybride, certificat du moteur
    vérifié par son SHA-256 complet, SNI de l’identité native) avec son certificat d’appareil,

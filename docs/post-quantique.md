@@ -47,10 +47,10 @@ Vérifiées en ligne le 10 décembre 2026.
 
 ## Étude : une alternative post-quantique à SPAKE2
 
-Le code manuel (`ACCIOCODE1`) fait aujourd'hui un SPAKE2 sur Ed25519, en clair. SPAKE2 est sûr
+Le code manuel (`ACCIOCODE1`) faisait un SPAKE2 sur Ed25519, en clair. SPAKE2 est sûr
 face à un ordinateur classique. Un attaquant actif doté d'un ordinateur quantique capable de
 calculer des logarithmes discrets pourrait, pendant l'échange, tester des codes hors ligne.
-Un attaquant passif qui enregistre l'échange pourrait plus tard ouvrir la boîte : elle ne porte
+Un attaquant passif qui enregistre l'échange pourrait plus tard ouvrir la boîte : elle ne portait
 que des valeurs à usage unique, déjà expirées.
 
 Options examinées :
@@ -61,7 +61,7 @@ Options examinées :
    reste classique. Utile comme étape, insuffisant comme cible.
 3. **Code à forte entropie dans un TLS 1.3 hybride, confirmé par HMAC sur l'exportateur, avec
    Argon2id** : retenu. Le code compte déjà 60 bits, n'est valable que 5 minutes, sert une fois,
-   et s'annule après 5 échanges. Argon2id (RFC 9106, 64 Mio, 3 passes) rend chaque essai hors
+   et s'annule après 5 preuves fausses. Argon2id (RFC 9106, 64 Mio, 3 passes) rend chaque essai hors
    ligne coûteux en mémoire et en temps : 2⁶⁰ essais en 5 minutes sont hors de portée, même avec
    l'algorithme de Grover. Toutes les pièces sont normalisées : TLS 1.3 hybride, exportateur TLS,
    Argon2id, HMAC-SHA-256.
@@ -85,5 +85,9 @@ Le même principe sécurise le QR code : son jeton devient un secret qui ne circ
   est hybride. L'appli ne garde la clé ML-DSA-87 du PC qu'après cette preuve : plus de confiance
   aveugle à la première connexion.
 - Aucune fenêtre où un appareil non prouvé serait appairé : l'approbation suit la preuve.
-- **Code manuel** `ACCIOCODE2` : TLS 1.3 hybride (nom de serveur dédié, sans certificat client
-  exigé), puis les mêmes preuves HMAC avec `K` tiré du code, puis la boîte du QR code dans le TLS.
+- **Code manuel** `ACCIOCODE2` (fait, PC d'abord) : sur le canal TLS 1.3 hybride, avec le
+  certificat d'appareil encore inconnu, préambule `ACCIOPQ1` exigé. Le PC envoie un sel aléatoire
+  de 16 octets ; `Kc = Argon2id(code, sel)` ; mêmes preuves HMAC dans les deux sens, étiquette
+  d'exportateur `EXPORTER-Accio-code-v2` ; après la preuve du PC, ce que porte le QR code. Plus
+  rien en clair : le port du canal refuse tout ce qui n'est pas TLS. La dépendance SPAKE2 est
+  retirée. Format exact : `docs/collage.md`, « Code manuel d'association ».
