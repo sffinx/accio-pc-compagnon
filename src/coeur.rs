@@ -1058,6 +1058,14 @@ impl Coeur {
         let mut masques = masques;
         masques.extend(canal::nom_console());
         let mut sections = Vec::new();
+        // Relevé frais : celui d'avant la session ne montre pas la disposition qu'elle a
+        // appliquée (même image en 60 Hz…)
+        if !self.autonome() && !self.releve_en_cours.swap(true, Ordering::AcqRel) {
+            if let Err(e) = self.service.relever_ecran() {
+                self.journal(&format!("Relevé de l'écran impossible : {e}"));
+            }
+            self.releve_en_cours.store(false, Ordering::Release);
+        }
         let ecran = ecran_session::dossier()
             .map(|d| ecran_session::lire_etat_ecran(&d))
             .unwrap_or_default();
@@ -1070,7 +1078,7 @@ impl Coeur {
                     "Session : {}",
                     if e.session.active {
                         format!(
-                            "en cours, {}",
+                            "en cours, écran demandé en {}",
                             e.session
                                 .definition
                                 .as_deref()
