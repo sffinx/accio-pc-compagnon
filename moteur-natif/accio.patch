@@ -541,6 +541,56 @@ index 2bbf330..722dc6e 100644
          /// The RFC has no test vectors, so an independent implementation checks the layout:
          /// `PF_OPENSSL=<openssl 3.5+> cargo test -p punktfunk-core --features quic openssl -- --ignored`
          #[test]
+diff --git a/crates/host/pf-capture/src/windows/idd/cursor_poll.rs b/crates/host/pf-capture/src/windows/idd/cursor_poll.rs
+index 72f3c51..d3b6dab 100644
+--- a/crates/host/pf-capture/src/windows/idd/cursor_poll.rs
++++ b/crates/host/pf-capture/src/windows/idd/cursor_poll.rs
+@@ -42,7 +42,7 @@ type Polled = (pf_frame::CursorOverlay, Option<ShapeClass>);
+ 
+ /// Off-thread GDI cursor poller. User32/gdi32 stay off the capture/encode thread;
+ /// the capture tick is one uncontended mutex read plus an `Arc` clone.
+-pub(super) struct CursorPoller {
++pub(crate) struct CursorPoller {
+     slot: Arc<Mutex<Option<Polled>>>,
+     stop: Arc<AtomicBool>,
+     thread: Option<std::thread::JoinHandle<()>>,
+@@ -69,7 +69,7 @@ impl CursorPoller {
+     /// A SEED, not the value: the poll thread re-reads the rect from the display actor's
+     /// snapshot on its [`Self::REATTACH`] cadence, because both mid-session mode changes
+     /// (`DisplayControl::resize`, `poll_display_hdr`) keep this poller.
+-    pub(super) fn spawn(
++    pub(crate) fn spawn(
+         ccd: pf_win_display::win_display::CcdTargetKey,
+         rect: (i32, i32, i32, i32),
+     ) -> Self {
+@@ -87,12 +87,12 @@ impl CursorPoller {
+     }
+ 
+     /// Latest poll; `None` until the first publish.
+-    pub(super) fn read(&self) -> Option<Polled> {
++    pub(crate) fn read(&self) -> Option<Polled> {
+         self.slot.lock().unwrap_or_else(|p| p.into_inner()).clone()
+     }
+ 
+     /// Worker still running; `false` degrades the capturer to the shm read.
+-    pub(super) fn alive(&self) -> bool {
++    pub(crate) fn alive(&self) -> bool {
+         self.thread.as_ref().is_some_and(|t| !t.is_finished())
+     }
+ }
+diff --git a/crates/host/pf-capture/src/windows/idd/mod.rs b/crates/host/pf-capture/src/windows/idd/mod.rs
+index 7b7ed4b..5ed101d 100644
+--- a/crates/host/pf-capture/src/windows/idd/mod.rs
++++ b/crates/host/pf-capture/src/windows/idd/mod.rs
+@@ -65,7 +65,7 @@ mod capturer;
+ mod channel;
+ mod cursor;
+ mod cursor_model;
+-mod cursor_poll;
++pub(crate) mod cursor_poll;
+ mod open;
+ use cursor_model::deliver_cursor_channel;
+ mod descriptor;
 diff --git a/crates/host/pf-capture/src/windows/remote/encoder.rs b/crates/host/pf-capture/src/windows/remote/encoder.rs
 index 0c93e50..c0d6cb2 100644
 --- a/crates/host/pf-capture/src/windows/remote/encoder.rs
@@ -558,10 +608,18 @@ index 0c93e50..c0d6cb2 100644
          let kbps = (bps / 1000).min(u64::from(u32::MAX)) as u32;
          if !self.ctl_logged(
 diff --git a/crates/host/pf-capture/src/windows/wgc.rs b/crates/host/pf-capture/src/windows/wgc.rs
-index 2d43d98..f31256b 100644
+index 2d43d98..8ae1550 100644
 --- a/crates/host/pf-capture/src/windows/wgc.rs
 +++ b/crates/host/pf-capture/src/windows/wgc.rs
-@@ -191,6 +191,40 @@ struct WorkerTransport {
+@@ -31,6 +31,7 @@ use crate::windows::remote::qpc;
+ use crate::windows::remote::source::{Geometry, RemoteSource};
+ use crate::windows::remote::supervisor::Supervision;
+ use crate::windows::remote::transport::{HandleTarget, RemoteEndpoint, Transport, TransportEvent};
++use crate::windows::idd_push::cursor_poll::CursorPoller;
+ use crate::{Capturer, EncodeCtlSender, EncoderSite, PixelFormat};
+ 
+ /// How long the worker has to say hello. A process's first lines of `main`.
+@@ -191,6 +192,40 @@ struct WorkerTransport {
      source: WgcSource,
      /// The source's size as the worker last reported it.
      size: (u32, u32),
@@ -602,7 +660,7 @@ index 2d43d98..f31256b 100644
  }
  
  impl Transport for WorkerTransport {
-@@ -241,10 +275,23 @@ impl Transport for WorkerTransport {
+@@ -241,10 +276,23 @@ impl Transport for WorkerTransport {
  
      /// The worker's exit, then its events. A gone source or a reply that is not a size ends
      /// the source.
@@ -627,7 +685,32 @@ index 2d43d98..f31256b 100644
          let mut news = Vec::new();
          while let Some((frame, body)) = self.link.event() {
              match frame.kind {
-@@ -347,6 +394,7 @@ pub fn open_wgc(
+@@ -286,6 +334,7 @@ pub fn open_wgc(
+     want_hdr: bool,
+     fps: u32,
+     own_priority: bool,
++    pointer_apart: Option<pf_win_display::win_display::CcdTargetKey>,
+     keepalive: Box<dyn Send>,
+ ) -> Result<Box<dyn Capturer>> {
+     let link = WorkerLink::start(worker)?;
+@@ -296,7 +345,8 @@ pub fn open_wgc(
+     let gdi_name = proto::gdi_name(&source.gdi_name)
+         .with_context(|| format!("monitor name {:?} is not a device name", source.gdi_name))?;
+     let open = proto::OpenSource {
+-        flags: proto::OPEN_CURSOR | if fp16 { proto::OPEN_FP16 } else { 0 },
++        flags: if pointer_apart.is_some() { 0 } else { proto::OPEN_CURSOR }
++            | if fp16 { proto::OPEN_FP16 } else { 0 },
+         frame_interval_100ns: 10_000_000 / fps.max(1),
+         gdi_name,
+     };
+@@ -342,11 +392,13 @@ pub fn open_wgc(
+     } else {
+         PixelFormat::Nv12
+     };
+-    Ok(Box::new(RemoteSource::new(
++    let source_name = source.gdi_name.clone();
++    let capture: Box<dyn Capturer> = Box::new(RemoteSource::new(
+         WorkerTransport {
              link,
              source,
              size: (width, height),
@@ -635,10 +718,85 @@ index 2d43d98..f31256b 100644
          },
          Geometry {
              width,
-@@ -362,3 +410,21 @@ pub fn open_wgc(
+@@ -360,5 +412,95 @@ pub fn open_wgc(
+         },
+         qpc::CLOCKS,
          keepalive,
-     )))
- }
+-    )))
++    ));
++    Ok(match pointer_apart {
++        Some(ccd) => {
++            let rect = pf_win_display::win_display::source_desktop_rect(ccd)
++                .unwrap_or((0, 0, i32::MAX, i32::MAX));
++            tracing::info!(
++                gdi = %source_name,
++                "capture worker: the pointer stays out of the frames; the client draws it"
++            );
++            Box::new(PointerApart {
++                inner: capture,
++                poll: CursorPoller::spawn(ccd, rect),
++                said_back: false,
++            })
++        }
++        None => capture,
++    })
++}
++
++/// Accio: a capture whose frames leave the pointer out, with the pointer read apart by the
++/// GDI poller the IDD-push path uses. The client draws it over the picture at once, as Chrome
++/// Remote Desktop does, instead of waiting for capture, encode and decode to move it.
++struct PointerApart {
++    inner: Box<dyn Capturer>,
++    poll: CursorPoller,
++    said_back: bool,
++}
++
++impl Capturer for PointerApart {
++    fn next_frame(&mut self, budget: crate::FirstFrame) -> Result<crate::CapturedFrame> {
++        self.inner.next_frame(budget)
++    }
++    fn try_latest(&mut self) -> Result<Option<crate::CapturedFrame>> {
++        self.inner.try_latest()
++    }
++    fn is_alive(&self) -> bool {
++        self.inner.is_alive()
++    }
++    fn events(&mut self) -> Vec<crate::SourceEvent> {
++        self.inner.events()
++    }
++    fn colour(&self) -> crate::ColourFacts {
++        self.inner.colour()
++    }
++    fn feed(&mut self) -> Option<&mut dyn crate::Feed> {
++        self.inner.feed()
++    }
++    fn cursor(&mut self) -> Option<&mut dyn crate::CursorSource> {
++        Some(self)
++    }
++    fn display(&mut self) -> Option<&mut dyn crate::DisplayControl> {
++        self.inner.display()
++    }
++    fn supervised(&mut self) -> Option<&mut dyn crate::Supervised> {
++        self.inner.supervised()
++    }
++    fn remote_encoder(&self) -> Option<&dyn crate::RemoteEncoder> {
++        self.inner.remote_encoder()
++    }
++}
++
++impl crate::CursorSource for PointerApart {
++    fn overlay(&mut self) -> Option<pf_frame::CursorOverlay> {
++        self.poll.read().map(|(overlay, _)| overlay)
++    }
++
++    /// The worker opened without the pointer for the capture's life.
++    fn set_forward(&mut self, client_draws: bool) {
++        if !client_draws && !self.said_back {
++            self.said_back = true;
++            tracing::warn!("capture worker: the client stopped drawing the pointer; the frames still leave it out");
++        }
++    }
++}
 +
 +#[cfg(test)]
 +mod accio_tests {
@@ -656,7 +814,7 @@ index 2d43d98..f31256b 100644
 +        assert!(w.ended(t0 + SECURE_POLL * 3, || false));
 +        assert!(!w.ended(t0 + SECURE_POLL * 4, || false));
 +    }
-+}
+ }
 diff --git a/crates/host/pf-encode-core/src/codec.rs b/crates/host/pf-encode-core/src/codec.rs
 index 37ac547..481144b 100644
 --- a/crates/host/pf-encode-core/src/codec.rs
@@ -1526,7 +1684,7 @@ index 065a3a4..2d5712f 100644
          let target = monitors::resolve(&monitors, &self.connector)?;
          check_mirrorable(target, self.compositor)?;
 diff --git a/crates/host/punktfunk-host/src/capture.rs b/crates/host/punktfunk-host/src/capture.rs
-index bf8259a..47a303a 100644
+index bf8259a..3769be0 100644
 --- a/crates/host/punktfunk-host/src/capture.rs
 +++ b/crates/host/punktfunk-host/src/capture.rs
 @@ -8,9 +8,8 @@
@@ -1541,6 +1699,44 @@ index bf8259a..47a303a 100644
  pub use pf_frame::PixelFormat;
  // `capturer_supports_hdr` is not re-exported: on Linux that name is the platform
  // floor and would silently miss the gamescope arm. Use [`capturer_supports_hdr_for`].
+@@ -182,6 +181,9 @@ pub(crate) struct VirtualCaptureRequest {
+     pub screen: u8,
+     pub gamescope_cursor: bool,
+     pub mirrored: bool,
++    /// Accio: the client draws the pointer. A capture worker leaves it out of its frames and
++    /// the host reads it apart (Windows).
++    pub cursor_forward: bool,
+     #[cfg(target_os = "macos")]
+     pub framing: Option<(punktfunk_core::video_fit::VideoFit, (u32, u32))>,
+ }
+@@ -504,6 +506,7 @@ pub fn capture_virtual_output(
+         stream_hz,
+         screen,
+         gamescope_cursor: _gamescope_cursor,
++        cursor_forward: _cursor_forward,
+         mirrored,
+         framing,
+     } = request;
+@@ -606,6 +609,7 @@ pub fn capture_virtual_output(
+         stream_hz: _stream_hz,
+         screen: _screen,
+         gamescope_cursor: _gamescope_cursor,
++        cursor_forward: _cursor_forward,
+         mirrored: _mirrored,
+     } = request;
+     anyhow::bail!("virtual-output capture requires Linux or Windows")
+diff --git a/crates/host/punktfunk-host/src/devtest.rs b/crates/host/punktfunk-host/src/devtest.rs
+index c59b640..fc06340 100644
+--- a/crates/host/punktfunk-host/src/devtest.rs
++++ b/crates/host/punktfunk-host/src/devtest.rs
+@@ -681,6 +681,7 @@ pub fn mirror_test(args: &[String]) -> Result<()> {
+             stream_hz: mode.refresh_hz,
+             screen: 0,
+             gamescope_cursor: false,
++            cursor_forward: false,
+             mirrored: true,
+         },
+     )
 diff --git a/crates/host/punktfunk-host/src/embedded.rs b/crates/host/punktfunk-host/src/embedded.rs
 new file mode 100644
 index 0000000..1d9d070
@@ -1954,6 +2150,26 @@ index 0000000..fafa127
 +        drop(again);
 +    }
 +}
+diff --git a/crates/host/punktfunk-host/src/gamestream/stream.rs b/crates/host/punktfunk-host/src/gamestream/stream.rs
+index a92749e..5655657 100644
+--- a/crates/host/punktfunk-host/src/gamestream/stream.rs
++++ b/crates/host/punktfunk-host/src/gamestream/stream.rs
+@@ -752,6 +752,7 @@ fn open_gs_mirror_source(
+             stream_hz: cfg.fps,
+             screen: 0,
+             gamescope_cursor: false,
++            cursor_forward: false,
+             mirrored: plan.mirrored,
+         },
+     )
+@@ -975,6 +976,7 @@ fn gs_capture_output(
+             stream_hz: cfg.fps,
+             screen: 0,
+             gamescope_cursor: crate::session_plan::gamescope_cursor_for(gamescope, route),
++            cursor_forward: false,
+             mirrored: plan.mirrored,
+             #[cfg(target_os = "macos")]
+             framing: None,
 diff --git a/crates/host/punktfunk-host/src/host.rs b/crates/host/punktfunk-host/src/host.rs
 index 281edb0..f237628 100644
 --- a/crates/host/punktfunk-host/src/host.rs
@@ -2548,10 +2764,22 @@ index ce796ad..2b78719 100644
          ev.kind,
          InputKind::KeyUp | InputKind::MouseButtonUp | InputKind::TouchUp | InputKind::TextInput
 diff --git a/crates/host/punktfunk-host/src/native/handshake.rs b/crates/host/punktfunk-host/src/native/handshake.rs
-index 0a414ee..1ef3fc1 100644
+index 0a414ee..9dcdaf6 100644
 --- a/crates/host/punktfunk-host/src/native/handshake.rs
 +++ b/crates/host/punktfunk-host/src/native/handshake.rs
-@@ -717,6 +717,28 @@ pub(super) async fn negotiate(
+@@ -400,8 +400,10 @@ pub(super) fn cursor_forward(
+         // into the IDD frame and a second copy doubles it. The encoder is not consulted: the
+         // driver blends the pointer on the capture-mouse flip; no Windows encode backend blends.
+         // A capture worker's picture carries the pointer already.
++        // Accio: a capture worker leaves the pointer out of its frames when asked, and the
++        // host reads it apart (`pf_capture::open_wgc`), so a mirror forwards it as well.
+         let _ = (compositor, codec, bit_depth, hdr, encoder);
+-        !worker && crate::windows::idd::hw_cursor_capable()
++        worker || crate::windows::idd::hw_cursor_capable()
+     }
+     #[cfg(target_os = "macos")]
+     {
+@@ -717,6 +719,28 @@ pub(super) async fn negotiate(
          chroma,
          ..
      } = verdict;
@@ -2580,7 +2808,7 @@ index 0a414ee..1ef3fc1 100644
      if owner_stream
          .is_some_and(|o| crate::vdisplay::admission::joined_hdr(o, session_hdr).is_none())
      {
-@@ -2209,6 +2231,13 @@ fn pcm_parts(n: &Negotiation<'_>) -> bool {
+@@ -2209,6 +2233,13 @@ fn pcm_parts(n: &Negotiation<'_>) -> bool {
              .has(punktfunk_core::quic::v2::registry::FEATURE_PCM_PARTS)
  }
  
@@ -2594,7 +2822,7 @@ index 0a414ee..1ef3fc1 100644
  #[cfg(test)]
  pub(crate) mod tests {
      use super::*;
-@@ -2788,6 +2817,15 @@ pub(crate) mod tests {
+@@ -2788,6 +2819,15 @@ pub(crate) mod tests {
  
      /// The 10-bit verdict is asked once for both gates, and only when a gate that needs it is
      /// open.
@@ -2667,7 +2895,7 @@ index 479b345..44c2372 100644
              idd_adaptive: pf_host_config::env_on("PUNKTFUNK_IDD_ADAPTIVE").unwrap_or(true),
              #[cfg(target_os = "windows")]
 diff --git a/crates/host/punktfunk-host/src/native/stream/pipeline.rs b/crates/host/punktfunk-host/src/native/stream/pipeline.rs
-index bfbc049..7e15763 100644
+index bfbc049..a882a90 100644
 --- a/crates/host/punktfunk-host/src/native/stream/pipeline.rs
 +++ b/crates/host/punktfunk-host/src/native/stream/pipeline.rs
 @@ -24,10 +24,10 @@ pub(in crate::native) struct Pipeline {
@@ -2683,6 +2911,14 @@ index bfbc049..7e15763 100644
  }
  
  /// Prep thread: sender delivers [`SessionContext`]; drop un-received aborts into keep-alive.
+@@ -742,6 +742,7 @@ fn attach_pipeline(
+             screen,
+             gamescope_cursor: plan.gamescope_cursor,
+             mirrored: plan.mirrored,
++            cursor_forward: plan.cursor_forward,
+             #[cfg(target_os = "macos")]
+             framing: intent.framing(),
+         },
 diff --git a/crates/host/punktfunk-host/src/native_pairing.rs b/crates/host/punktfunk-host/src/native_pairing.rs
 index 37945cf..3566694 100644
 --- a/crates/host/punktfunk-host/src/native_pairing.rs
@@ -2775,6 +3011,18 @@ index 88e0b4b..447463d 100644
      // An older install may still grant every local account read on the config tree; this strips it.
      #[cfg(windows)]
      crate::plugins::converge_config_dir_acls();
+diff --git a/crates/host/punktfunk-host/src/spike.rs b/crates/host/punktfunk-host/src/spike.rs
+index 03ab453..35d9550 100644
+--- a/crates/host/punktfunk-host/src/spike.rs
++++ b/crates/host/punktfunk-host/src/spike.rs
+@@ -254,6 +254,7 @@ pub fn run(opts: Options) -> Result<()> {
+                     screen: 0,
+                     gamescope_cursor: false,
+                     mirrored: crate::vdisplay::mirrors_pinned(),
++                    cursor_forward: false,
+                     #[cfg(target_os = "macos")]
+                     framing: None,
+                 },
 diff --git a/crates/host/punktfunk-host/src/vdisplay.rs b/crates/host/punktfunk-host/src/vdisplay.rs
 index b9efaad..06dea7c 100644
 --- a/crates/host/punktfunk-host/src/vdisplay.rs
@@ -3104,7 +3352,7 @@ index 0000000..9fd4b68
 +    }
 +}
 diff --git a/crates/host/punktfunk-host/src/windows/capture_worker.rs b/crates/host/punktfunk-host/src/windows/capture_worker.rs
-index 031080f..8e5241c 100644
+index 031080f..4b6df7e 100644
 --- a/crates/host/punktfunk-host/src/windows/capture_worker.rs
 +++ b/crates/host/punktfunk-host/src/windows/capture_worker.rs
 @@ -13,17 +13,67 @@ use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
@@ -3302,7 +3550,7 @@ index 031080f..8e5241c 100644
 +                target_id: 0,
 +                hdr: false,
 +            };
-+            let capture = pf_capture::open_wgc(worker, source, false, 30, false, Box::new(()))
++            let capture = pf_capture::open_wgc(worker, source, false, 30, false, None, Box::new(()))
 +                .expect("monitor capture");
 +            let mut params =
 +                pf_capture::DriverEncodeParams::for_session(pf_capture::SessionFacts {
@@ -3387,7 +3635,7 @@ index 031080f..8e5241c 100644
 +                target_id: 0,
 +                hdr: false,
 +            };
-+            let capture = pf_capture::open_wgc(worker, source, false, 30, false, Box::new(()))
++            let capture = pf_capture::open_wgc(worker, source, false, 30, false, None, Box::new(()))
 +                .expect("open the existing VM monitor");
 +            assert!(capture.is_alive());
 +            drop(capture);
@@ -3415,6 +3663,55 @@ index f52dd49..5518ebe 100644
      // First-comer-wins: claim before any client, or an idle service loses the driver to a stray host.
      crate::vdisplay::manager::claim_instance_eagerly();
      // Re-enable PnP monitors a prior Exclusive session disabled and never restored.
+diff --git a/crates/host/punktfunk-host/src/windows/idd.rs b/crates/host/punktfunk-host/src/windows/idd.rs
+index fde6013..6c50561 100644
+--- a/crates/host/punktfunk-host/src/windows/idd.rs
++++ b/crates/host/punktfunk-host/src/windows/idd.rs
+@@ -64,10 +64,11 @@ pub(crate) fn capture_virtual_output(
+         // gamescope is Linux-only.
+         gamescope_cursor: _gamescope_cursor,
+         mirrored,
++        cursor_forward,
+     } = request;
+     // A monitor this host did not create is captured by a worker; the driver has no part in it.
+     if vout.ownership == crate::vdisplay::DisplayOwnership::External {
+-        return capture_external_output(vout, want, stream_hz, screen, mirrored);
++        return capture_external_output(vout, want, stream_hz, screen, mirrored, cursor_forward);
+     }
+     let target = vout.win_capture.clone().ok_or_else(|| {
+         anyhow::anyhow!(
+@@ -163,6 +164,7 @@ fn capture_external_output(
+     stream_hz: u32,
+     screen: u8,
+     mirrored: bool,
++    cursor_forward: bool,
+ ) -> Result<Box<dyn Capturer>> {
+     let target = vout
+         .win_capture
+@@ -186,6 +188,7 @@ fn capture_external_output(
+         want.hdr,
+         stream_hz,
+         mirrored,
++        cursor_forward.then_some(key),
+         vout.keepalive,
+     )
+     .context("WGC capture open (no fallback)")
+@@ -312,6 +315,7 @@ mod live_tests {
+                 stream_hz: 60,
+                 screen: 0,
+                 gamescope_cursor: false,
++                cursor_forward: false,
+                 mirrored: false,
+             },
+         )
+@@ -441,6 +445,7 @@ mod live_tests {
+                 stream_hz: 60,
+                 screen: 0,
+                 gamescope_cursor: false,
++                cursor_forward: false,
+                 mirrored: false,
+             },
+         )
 diff --git a/crates/host/punktfunk-host/src/windows/mod.rs b/crates/host/punktfunk-host/src/windows/mod.rs
 index 6ec78ec..31a926a 100644
 --- a/crates/host/punktfunk-host/src/windows/mod.rs
