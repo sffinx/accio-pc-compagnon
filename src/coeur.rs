@@ -1155,6 +1155,12 @@ impl Coeur {
             lignes: 300,
             filtre: toutes_les_lignes,
         }];
+        journaux.push(Journal {
+            titre: "Moteur, sessions",
+            chemin: self.config.journal.with_file_name("moteur-sortie.log"),
+            lignes: 60,
+            filtre: crate::diagnostic::session_moteur,
+        });
         if let Ok(d) = ecran_session::dossier() {
             journaux.push(Journal {
                 titre: "Sessions",

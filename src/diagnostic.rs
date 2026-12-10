@@ -43,6 +43,23 @@ pub fn toutes_les_lignes(_: &str) -> bool {
     true
 }
 
+/// Lignes du moteur qui décrivent une session : poignée de main, mode d'écran, encodeur,
+/// rythme d'envoi, santé du lien, avertissements et erreurs
+pub fn session_moteur(ligne: &str) -> bool {
+    [
+        "handshake complete",
+        "mirroring",
+        "NVENC D3D11 session",
+        "encoder open backend",
+        "pacing at the link rate",
+        "link health",
+        " WARN ",
+        " ERROR ",
+    ]
+    .iter()
+    .any(|repere| ligne.contains(repere))
+}
+
 /// Avertissements et erreurs seulement (journal du moteur)
 pub fn avertissements(ligne: &str) -> bool {
     ["Warning:", "Error:", "Fatal:"]
@@ -73,8 +90,28 @@ pub fn creer_appli(
     contenu: &Contenu,
     lecteur: Option<&str>,
 ) -> Result<Rapport, String> {
-    let appli = serde_json::from_slice::<serde_json::Value>(appli)
+    let mut appli = serde_json::from_slice::<serde_json::Value>(appli)
         .unwrap_or_else(|_| serde_json::Value::String(String::from_utf8_lossy(appli).into()));
+    // Capture d'écran jointe (JPEG en base64) : un fichier à part, nommé dans le rapport
+    if let Some(capture) = appli.get_mut("capture") {
+        *capture = match capture
+            .as_str()
+            .map(|b| base64::Engine::decode(&base64::engine::general_purpose::STANDARD, b))
+        {
+            Some(Ok(jpeg)) if jpeg.starts_with(&[0xFF, 0xD8]) => {
+                match ecrire(dossier, "capture", "jpg", &jpeg, lecteur) {
+                    Ok(r) => serde_json::Value::String(
+                        r.chemin
+                            .file_name()
+                            .map(|n| n.to_string_lossy().into_owned())
+                            .unwrap_or_default(),
+                    ),
+                    Err(e) => serde_json::Value::String(format!("capture non enregistrée : {e}")),
+                }
+            }
+            _ => serde_json::Value::String("capture illisible".into()),
+        };
+    }
     let rapport = serde_json::json!({
         "recu": crate::ecran_session::maintenant(),
         "appareil": appareil,
@@ -486,6 +523,20 @@ mod tests {
             n("appareil ABCDEFGHIJKLMNOP refusé").as_deref(),
             Some("appareil <jeton> refusé")
         );
+    }
+
+    #[test]
+    fn lignes_de_session_du_moteur_retenues() {
+        assert!(super::session_moteur(
+            "2026-12-10T11:13:53Z  INFO pf_encode_win::nvenc: NVENC D3D11 session: 2442x1230@60"
+        ));
+        assert!(super::session_moteur(
+            "2026-12-10T11:14:50Z  INFO punktfunk_host::telemetry::link_health: link health"
+        ));
+        assert!(super::session_moteur("2026-12-10T11:14:50Z  WARN x: y"));
+        assert!(!super::session_moteur(
+            "2026-12-10T11:13:51Z  INFO punktfunk_host::native::stream: speed-test probe"
+        ));
     }
 
     #[test]
