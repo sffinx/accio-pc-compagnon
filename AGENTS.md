@@ -11,7 +11,7 @@ Dépôt public : aucun secret, identifiant, adresse de machine ou diagnostic per
 - `src/collage.rs`, `src/presse_papiers.rs`, protocole ACCIO1, association par QR/code manuel, diagnostics, choix d’écran et restauration sont des fonctions du compagnon à conserver.
 - AccioVDD reste notre pilote d’écran. Le mode autonome reste sans élévation, sous le compte connecté ; le service est prioritaire.
 - Tailscale intégré : pont Go, routes du compagnon et des médias natives ; aucune ouverture de port sur la box.
-- `docs/installation.md`, `docs/canal.md`, `docs/collage.md`, `docs/compatibilite.md` décrivent les contrats. Le journal de mission et la conception sont dans le dossier de gestion Accio PC, hors de ce dépôt public.
+- `docs/installation.md`, `docs/canal.md`, `docs/collage.md`, `docs/compatibilite.md` décrivent les contrats. `docs/post-quantique.md` décrit la protection post-quantique, ses limites externes et l'association v3. Le journal de mission et la conception sont dans le dossier de gestion Accio PC, hors de ce dépôt public.
 
 ## Validations et protection du PC
 
