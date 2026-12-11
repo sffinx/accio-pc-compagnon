@@ -1296,12 +1296,14 @@ impl Coeur {
             titre: "Service",
             chemin: self.config.journal.clone(),
             lignes: 300,
+            secondes: None,
             filtre: toutes_les_lignes,
         }];
         journaux.push(Journal {
             titre: "Moteur, sessions",
             chemin: self.config.journal.with_file_name("moteur-sortie.log"),
-            lignes: 60,
+            lignes: 720,
+            secondes: Some(6 * 60),
             filtre: crate::diagnostic::session_moteur,
         });
         if let Ok(d) = ecran_session::dossier() {
@@ -1309,6 +1311,7 @@ impl Coeur {
                 titre: "Sessions",
                 chemin: d.join("session.log"),
                 lignes: 60,
+                secondes: None,
                 filtre: toutes_les_lignes,
             });
         }
@@ -1317,6 +1320,7 @@ impl Coeur {
                 titre: "Moteur, avertissements et erreurs",
                 chemin: i.config.join(config_moteur::JOURNAL),
                 lignes: 100,
+                secondes: None,
                 filtre: avertissements,
             });
         }

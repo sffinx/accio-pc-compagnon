@@ -1,5 +1,5 @@
 diff --git a/crates/client/punktfunk-ffi/src/connection/control.rs b/crates/client/punktfunk-ffi/src/connection/control.rs
-index 99ec7f5..93018e5 100644
+index 99ec7f503..93018e5e5 100644
 --- a/crates/client/punktfunk-ffi/src/connection/control.rs
 +++ b/crates/client/punktfunk-ffi/src/connection/control.rs
 @@ -5,6 +5,46 @@
@@ -50,7 +50,7 @@ index 99ec7f5..93018e5 100644
  /// [`punktfunk_connect_ex`]). `AUTO` = a host that didn't say. Stock gamescope's
  /// PipeWire node carries no cursor, so the host composites one in.
 diff --git a/crates/client/punktfunk-ffi/src/connection/planes.rs b/crates/client/punktfunk-ffi/src/connection/planes.rs
-index 002f1b6..887b3b0 100644
+index 002f1b627..887b3b0d9 100644
 --- a/crates/client/punktfunk-ffi/src/connection/planes.rs
 +++ b/crates/client/punktfunk-ffi/src/connection/planes.rs
 @@ -416,6 +416,8 @@ pub struct PunktfunkAudioPcm {
@@ -79,7 +79,7 @@ index 002f1b6..887b3b0 100644
                  }
                  PunktfunkStatus::Ok
 diff --git a/crates/client/punktfunk-ffi/src/demo_host.rs b/crates/client/punktfunk-ffi/src/demo_host.rs
-index d4ed9ee..7764771 100644
+index d4ed9ee38..7764771bc 100644
 --- a/crates/client/punktfunk-ffi/src/demo_host.rs
 +++ b/crates/client/punktfunk-ffi/src/demo_host.rs
 @@ -292,7 +292,7 @@ async fn serve(
@@ -92,7 +92,7 @@ index d4ed9ee..7764771 100644
          grants: quic::GRANT_ALL,
          expires_in_secs: 0,
 diff --git a/crates/client/punktfunk-ffi/src/lib.rs b/crates/client/punktfunk-ffi/src/lib.rs
-index e7edecc..e73ca36 100644
+index e7edecca7..e73ca36eb 100644
 --- a/crates/client/punktfunk-ffi/src/lib.rs
 +++ b/crates/client/punktfunk-ffi/src/lib.rs
 @@ -350,8 +350,8 @@ mod abi_version_tests {
@@ -107,7 +107,7 @@ index e7edecc..e73ca36 100644
  
      /// The C cap and the wire's are one number.
 diff --git a/crates/core/punktfunk-core/src/client/mod.rs b/crates/core/punktfunk-core/src/client/mod.rs
-index 8d978f8..8e705cc 100644
+index 8d978f8fd..8e705cc6f 100644
 --- a/crates/core/punktfunk-core/src/client/mod.rs
 +++ b/crates/core/punktfunk-core/src/client/mod.rs
 @@ -1729,6 +1729,11 @@ impl NativeClient {
@@ -148,7 +148,7 @@ index 8d978f8..8e705cc 100644
      /// session joined to the same sink keeps hearing the game. Packets keep arriving and keep
      /// decoding — the embedder zeroes only what it queues for the device — so the decoder never
 diff --git a/crates/core/punktfunk-core/src/client/planes.rs b/crates/core/punktfunk-core/src/client/planes.rs
-index f759807..048d9e4 100644
+index f759807f1..048d9e471 100644
 --- a/crates/core/punktfunk-core/src/client/planes.rs
 +++ b/crates/core/punktfunk-core/src/client/planes.rs
 @@ -4,12 +4,33 @@
@@ -255,7 +255,7 @@ index f759807..048d9e4 100644
      use std::time::Duration;
  
 diff --git a/crates/core/punktfunk-core/src/client/pump/input_task.rs b/crates/core/punktfunk-core/src/client/pump/input_task.rs
-index 3f24088..77a400c 100644
+index 3f2408838..77a400c5d 100644
 --- a/crates/core/punktfunk-core/src/client/pump/input_task.rs
 +++ b/crates/core/punktfunk-core/src/client/pump/input_task.rs
 @@ -234,6 +234,7 @@ fn flush_dirty(
@@ -413,7 +413,7 @@ index 3f24088..77a400c 100644
 +    }
  }
 diff --git a/crates/core/punktfunk-core/src/lib.rs b/crates/core/punktfunk-core/src/lib.rs
-index 59b9958..f018257 100644
+index 59b9958d3..f0182574e 100644
 --- a/crates/core/punktfunk-core/src/lib.rs
 +++ b/crates/core/punktfunk-core/src/lib.rs
 @@ -117,11 +117,11 @@ fn env_value_on(value: &str) -> bool {
@@ -431,7 +431,7 @@ index 59b9958..f018257 100644
  #[cfg(test)]
  mod env_tests {
 diff --git a/crates/core/punktfunk-core/src/tls/kx.rs b/crates/core/punktfunk-core/src/tls/kx.rs
-index 2bbf330..722dc6e 100644
+index 2bbf33024..722dc6e32 100644
 --- a/crates/core/punktfunk-core/src/tls/kx.rs
 +++ b/crates/core/punktfunk-core/src/tls/kx.rs
 @@ -5,9 +5,12 @@
@@ -542,7 +542,7 @@ index 2bbf330..722dc6e 100644
          /// `PF_OPENSSL=<openssl 3.5+> cargo test -p punktfunk-core --features quic openssl -- --ignored`
          #[test]
 diff --git a/crates/host/pf-capture/src/windows/idd/cursor_poll.rs b/crates/host/pf-capture/src/windows/idd/cursor_poll.rs
-index 72f3c51..d3b6dab 100644
+index 72f3c5114..d3b6dabb6 100644
 --- a/crates/host/pf-capture/src/windows/idd/cursor_poll.rs
 +++ b/crates/host/pf-capture/src/windows/idd/cursor_poll.rs
 @@ -42,7 +42,7 @@ type Polled = (pf_frame::CursorOverlay, Option<ShapeClass>);
@@ -579,7 +579,7 @@ index 72f3c51..d3b6dab 100644
      }
  }
 diff --git a/crates/host/pf-capture/src/windows/idd/mod.rs b/crates/host/pf-capture/src/windows/idd/mod.rs
-index 7b7ed4b..5ed101d 100644
+index 7b7ed4b23..5ed101d0b 100644
 --- a/crates/host/pf-capture/src/windows/idd/mod.rs
 +++ b/crates/host/pf-capture/src/windows/idd/mod.rs
 @@ -65,7 +65,7 @@ mod capturer;
@@ -591,8 +591,137 @@ index 7b7ed4b..5ed101d 100644
  mod open;
  use cursor_model::deliver_cursor_channel;
  mod descriptor;
+diff --git a/crates/host/pf-capture/src/windows/remote/au_assembly.rs b/crates/host/pf-capture/src/windows/remote/au_assembly.rs
+index 1e36fe5f1..189c7e50b 100644
+--- a/crates/host/pf-capture/src/windows/remote/au_assembly.rs
++++ b/crates/host/pf-capture/src/windows/remote/au_assembly.rs
+@@ -116,6 +116,8 @@ pub(crate) struct AuAssembly<'a> {
+     pub(crate) last_arrival: Option<Duration>,
+     /// The driver's own split of that span, when its slot carried the stamps.
+     pub(crate) last_split: Option<DriverSplit>,
++    /// One presentation stamp for every chunk of the current access unit.
++    pts_ns: u64,
+     /// Bitstream capture while `PUNKTFUNK_IDD_DIAG` is on; dropped on the first write error.
+     dump: Option<AuDump>,
+ }
+@@ -138,14 +140,14 @@ impl<'a> AuAssembly<'a> {
+             au_repeat: false,
+             last_arrival: None,
+             last_split: None,
++            pts_ns: 0,
+             dump,
+         }
+     }
+ 
+-    /// One taken slot as a wire chunk, recording the progress clocks on the way through:
+-    /// the sequence pair the supervisor reads as encoder progress, and how old the OS present
+-    /// stamp already is — the ground truth for "late, not missing". The diagnostic dump takes
+-    /// its copy here, so a chunked session writes the same bytes in the same order.
++    /// Convert a slot to a wire chunk and record its original progress clocks. The first chunk
++    /// fixes the AU's presentation stamp: capture when present, otherwise encode submission.
++    /// A later chunk never re-dates the same picture at the time the host reads it.
+     fn chunk(&mut self, t: Taken) -> AuChunk {
+         self.last_wire_seq = t.wire_seq;
+         self.au_repeat = t.repeat;
+@@ -153,9 +155,17 @@ impl<'a> AuAssembly<'a> {
+         self.last_arrival =
+             (t.qpc_pts != 0).then(|| Duration::from_micros((self.clocks.qpc_age_us)(t.qpc_pts)));
+         self.last_split = self.clocks.driver_split(&t);
++        if t.flags & au::AU_FIRST != 0 {
++            let qpc = if t.qpc_pts == 0 {
++                t.qpc_submit
++            } else {
++                t.qpc_pts
++            };
++            self.pts_ns = self.clocks.pts_ns(qpc);
++        }
+         let chunk = AuChunk {
+             data: t.data,
+-            pts_ns: self.clocks.pts_ns(t.qpc_pts),
++            pts_ns: self.pts_ns,
+             keyframe: t.flags & au::AU_KEYFRAME != 0,
+             recovery_anchor: t.flags & au::AU_RECOVERY_ANCHOR != 0,
+             recovery_point: t.flags & au::AU_RECOVERY_POINT != 0,
+@@ -305,6 +315,7 @@ mod tests {
+             | au::AU_RECOVERY_CLOSE
+             | au::AU_CHUNK_ALIGNED;
+         drv.publish(b"idr", 40, 9, QPC_NOW - 2_000, WHOLE | marks);
++        drv.stamps = false;
+         drv.publish(b"p", 41, 10, 0, WHOLE);
+         let f = asm.poll(&mut no_wait).unwrap().unwrap();
+         assert_eq!(f.data, b"idr");
+@@ -322,6 +333,61 @@ mod tests {
+         assert!(asm.poll(&mut no_wait).unwrap().is_none());
+     }
+ 
++    fn taken_with_stamps(wire_seq: u32, qpc_pts: u64, qpc_submit: u64, flags: u32) -> Taken {
++        Taken {
++            data: vec![1],
++            wire_seq,
++            source_seq: wire_seq,
++            qpc_pts,
++            qpc_submit,
++            qpc_published: QPC_NOW,
++            flags,
++            repeat: qpc_pts == 0,
++        }
++    }
++
++    /// An idle refinement precedes the next capture even when the host reads both later.
++    #[test]
++    fn a_refinement_keeps_its_submission_time_before_the_next_capture() {
++        let mut buf = section();
++        let mut asm = assembly(SectionView::over(&mut buf), 0);
++        let first = asm.chunk(taken_with_stamps(
++            0,
++            QPC_NOW - 6_000,
++            QPC_NOW - 5_000,
++            WHOLE,
++        ));
++        let repeat = asm.chunk(taken_with_stamps(1, 0, QPC_NOW - 3_000, WHOLE));
++        assert_eq!(repeat.pts_ns, NOW_NS - 3_000_000);
++        assert_eq!(
++            asm.last_arrival, None,
++            "no invented capture time for a repeat"
++        );
++        assert_eq!(asm.last_split.unwrap().pool, None);
++        let next = asm.chunk(taken_with_stamps(
++            2,
++            QPC_NOW - 2_000,
++            QPC_NOW - 1_000,
++            WHOLE,
++        ));
++        assert!(first.pts_ns < repeat.pts_ns && repeat.pts_ns < next.pts_ns);
++    }
++
++    /// Chunks share one AU stamp, including a source that supplies no QPC stamps.
++    #[test]
++    fn chunks_keep_the_first_pts_while_the_host_waits() {
++        use crate::windows::remote::fake::clock;
++        let mut buf = section();
++        let mut asm = assembly(SectionView::over(&mut buf), 0);
++        asm.clocks = clock::CLOCKS;
++        let first = asm.chunk(taken_with_stamps(0, 0, 0, au::AU_FIRST));
++        clock::advance(Duration::from_millis(17));
++        let last = asm.chunk(taken_with_stamps(0, 0, 0, au::AU_LAST));
++        assert_eq!(first.pts_ns, last.pts_ns);
++        let next = asm.chunk(taken_with_stamps(1, 0, 0, WHOLE));
++        assert_eq!(next.pts_ns - first.pts_ns, 17_000_000);
++    }
++
+     /// Inside an access unit the next chunk is owed: the poll waits on the section until the
+     /// driver publishes it, and a keyframe bit on any chunk marks the frame.
+     #[test]
+@@ -573,6 +639,7 @@ mod tests {
+             au::AU_FIRST | au::AU_KEYFRAME,
+         );
+         drv.publish(b"rest", 0, 1, QPC_NOW - 1_000, au::AU_LAST);
++        drv.stamps = false;
+         drv.publish(b"p", 1, 2, 0, WHOLE);
+         while asm.poll(&mut no_wait).unwrap().is_some() {}
+         drop(asm);
 diff --git a/crates/host/pf-capture/src/windows/remote/encoder.rs b/crates/host/pf-capture/src/windows/remote/encoder.rs
-index 0c93e50..c0d6cb2 100644
+index 0c93e5065..c0d6cb2d9 100644
 --- a/crates/host/pf-capture/src/windows/remote/encoder.rs
 +++ b/crates/host/pf-capture/src/windows/remote/encoder.rs
 @@ -653,6 +653,11 @@ impl Encoder for EncoderProxy {
@@ -608,7 +737,7 @@ index 0c93e50..c0d6cb2 100644
          let kbps = (bps / 1000).min(u64::from(u32::MAX)) as u32;
          if !self.ctl_logged(
 diff --git a/crates/host/pf-capture/src/windows/wgc.rs b/crates/host/pf-capture/src/windows/wgc.rs
-index 2d43d98..8ae1550 100644
+index 2d43d98a8..8ae155083 100644
 --- a/crates/host/pf-capture/src/windows/wgc.rs
 +++ b/crates/host/pf-capture/src/windows/wgc.rs
 @@ -31,6 +31,7 @@ use crate::windows::remote::qpc;
@@ -816,7 +945,7 @@ index 2d43d98..8ae1550 100644
 +    }
  }
 diff --git a/crates/host/pf-encode-core/src/codec.rs b/crates/host/pf-encode-core/src/codec.rs
-index 37ac547..481144b 100644
+index 37ac5479d..481144bc6 100644
 --- a/crates/host/pf-encode-core/src/codec.rs
 +++ b/crates/host/pf-encode-core/src/codec.rs
 @@ -363,6 +363,12 @@ pub trait Encoder: Send {
@@ -833,7 +962,7 @@ index 37ac547..481144b 100644
      /// already accepted the rate. An asynchronous proxy leaves this false so
      /// parity does not move ahead of an unconfirmed encoder budget.
 diff --git a/crates/host/pf-encode-core/src/lib.rs b/crates/host/pf-encode-core/src/lib.rs
-index e23608e..a42c3a7 100644
+index e23608ee3..a42c3a74f 100644
 --- a/crates/host/pf-encode-core/src/lib.rs
 +++ b/crates/host/pf-encode-core/src/lib.rs
 @@ -24,6 +24,8 @@ pub mod nvenc_status;
@@ -846,7 +975,7 @@ index e23608e..a42c3a7 100644
  #[cfg(all(any(target_os = "linux", target_os = "windows"), feature = "nvenc"))]
  pub mod nvenc_session;
 diff --git a/crates/host/pf-encode-core/src/nvenc_core.rs b/crates/host/pf-encode-core/src/nvenc_core.rs
-index 2100539..6d17339 100644
+index 2100539d3..6d17339c2 100644
 --- a/crates/host/pf-encode-core/src/nvenc_core.rs
 +++ b/crates/host/pf-encode-core/src/nvenc_core.rs
 @@ -383,6 +383,26 @@ pub fn codec_guid(codec: Codec) -> nv::GUID {
@@ -886,7 +1015,7 @@ index 2100539..6d17339 100644
      let bps = c.bitrate.min(u32::MAX as u64) as u32;
 diff --git a/crates/host/pf-encode-core/src/nvenc_link.rs b/crates/host/pf-encode-core/src/nvenc_link.rs
 new file mode 100644
-index 0000000..cb86a3f
+index 000000000..cb86a3f67
 --- /dev/null
 +++ b/crates/host/pf-encode-core/src/nvenc_link.rs
 @@ -0,0 +1,13 @@
@@ -904,7 +1033,7 @@ index 0000000..cb86a3f
 +    1 // NV_ENC_ERR_NO_ENCODE_DEVICE
 +}
 diff --git a/crates/host/pf-encode-core/src/nvenc_session.rs b/crates/host/pf-encode-core/src/nvenc_session.rs
-index fb26b88..6dec3a7 100644
+index fb26b88e9..6dec3a7fd 100644
 --- a/crates/host/pf-encode-core/src/nvenc_session.rs
 +++ b/crates/host/pf-encode-core/src/nvenc_session.rs
 @@ -1597,6 +1597,8 @@ impl NvSession {
@@ -934,27 +1063,57 @@ index fb26b88..6dec3a7 100644
          if !self.inited {
              // No live session yet: the lazy open runs at the new rate.
 diff --git a/crates/host/pf-encode-session/src/drive.rs b/crates/host/pf-encode-session/src/drive.rs
-index 80d1683..6fcb1a3 100644
+index 80d168377..b3aee75b1 100644
 --- a/crates/host/pf-encode-session/src/drive.rs
 +++ b/crates/host/pf-encode-session/src/drive.rs
-@@ -164,6 +164,8 @@ impl<'a> Drive<'a> {
+@@ -119,9 +119,8 @@ impl Rates {
+ }
+ 
+ impl<'a> Drive<'a> {
+-    /// `stop` is the thread's stop event, alive for as long as this value. `block_after` is the
+-    /// fault-injection frame count ([`block_if_armed`]). The heap ring starts from the slot
+-    /// table as the last thread left it, so a slot the host still reads keeps its bytes.
++    /// Keep the stream cadence separate from the panel cadence. `stop` outlives this value,
++    /// and resuming the heap preserves slots that the host still reads.
+     #[allow(clippy::too_many_arguments)]
+     pub fn new(
+         enc: Box<dyn Encoder>,
+@@ -139,6 +138,14 @@ impl<'a> Drive<'a> {
+         let qpc_hz = qpc_frequency();
+         let ticks = |mhz: u64| qpc_hz * 1000 / mhz;
+         let frame_us = 1_000_000_000 / fps_mhz;
++        let refinements = topoff_frames(frame_us);
++        tracing::info!(
++            stream_mhz = rates.fps_mhz,
++            panel_mhz = rates.panel_mhz,
++            topoff_frames = refinements,
++            encoder_kbps = opened_kbps,
++            "Cadence vidéo et budget d’encodage"
++        );
+         Self {
+             enc,
+             pool,
+@@ -164,6 +171,8 @@ impl<'a> Drive<'a> {
              restamp: (u64::from(rates.panel_mhz) > fps_mhz)
                  .then(|| Restamp::new(ticks(rates.panel_mhz.into()))),
              last_frame: None,
 +            topoff_left: 0,
-+            topoff_frames: topoff_frames(frame_us),
++            topoff_frames: refinements,
              owed_since: None,
              ready_latch: false,
              timer: None,
-@@ -184,6 +186,20 @@ impl<'a> Drive<'a> {
-     /// composes at refresh adds nothing, and between caps the mark coalesces to the latest
-     /// position. `None` when no move is pending, the period has not elapsed, or the re-encode
-     /// was pre-empted by a queued composed frame.
-+    /// The screen stopped changing: its last picture went out at the quality one frame's bits
-+    /// bought, which on a thin budget leaves text soft for as long as the desktop stays still.
-+    /// Re-encoding it at the stream rate lets rate control spend the idle budget refining it
-+    /// (an HEVC desktop picture at 4 Mb/s: average QP 46 on the keyframe, 21 after 0.9 s, 11
-+    /// after 2 s). Bounded per change, so an idle desktop still costs nothing.
+@@ -179,11 +188,19 @@ impl<'a> Drive<'a> {
+         }
+     }
+ 
+-    /// A cursor-only frame when the pointer moved and a whole period passed with no frame of
+-    /// any kind, so the stream never exceeds its frame rate — a 1 kHz mouse over a desktop that
+-    /// composes at refresh adds nothing, and between caps the mark coalesces to the latest
+-    /// position. `None` when no move is pending, the period has not elapsed, or the re-encode
+-    /// was pre-empted by a queued composed frame.
++    /// A still picture is refined for a bounded number of frames after each change. A newer
++    /// composition or an unfinished encode takes priority, and every kind of frame shares
++    /// the stream credit.
 +    fn topoff_due(&self) -> bool {
 +        self.topoff_left > 0
 +            && self.inflight.is_empty()
@@ -964,10 +1123,11 @@ index 80d1683..6fcb1a3 100644
 +                .is_some_and(|t| t.elapsed() >= self.frame_interval)
 +    }
 +
++    /// A pending pointer move can reuse the stash after one period without another frame.
      fn cursor_frame(&mut self) -> Option<(usize, u64, u64)> {
          if !self.pool.cursor_pending() {
              return None;
-@@ -198,6 +214,16 @@ impl<'a> Drive<'a> {
+@@ -198,6 +215,16 @@ impl<'a> Drive<'a> {
      }
  }
  
@@ -984,7 +1144,7 @@ index 80d1683..6fcb1a3 100644
  /// A submitted frame whose access unit is still owed.
  #[derive(Clone, Copy)]
  struct Owed {
-@@ -251,6 +277,10 @@ pub struct Drive<'a> {
+@@ -251,6 +278,10 @@ pub struct Drive<'a> {
      /// When the last frame of any kind was taken; `None` before the first. A compose at
      /// refresh resets this every period, so the pointer rides the composed frames alone.
      last_frame: Option<Instant>,
@@ -995,44 +1155,113 @@ index 80d1683..6fcb1a3 100644
      /// Since when an AU has been owed with nothing produced; cleared by every chunk. The wedge
      /// clock, kept across parks so a stream of composed frames cannot re-arm it forever.
      owed_since: Option<Instant>,
-@@ -426,12 +456,22 @@ impl Drive<'_> {
-         if composed.is_some() {
-             self.credit.spend();
+@@ -365,7 +396,9 @@ impl Drive<'_> {
+                         }));
+                 }
+                 Ctl::ReconfigureBitrate(kbps) => {
+-                    if self.enc.reconfigure_bitrate(u64::from(kbps) * 1000) {
++                    let before = self.applied_kbps;
++                    let accepted = self.enc.reconfigure_bitrate(u64::from(kbps) * 1000);
++                    if accepted {
+                         // A backend that tracks its own clamp reports it; the rest took the ask.
+                         self.applied_kbps = self
+                             .enc
+@@ -374,6 +407,14 @@ impl Drive<'_> {
+                     } else {
+                         tracing::info!("encode: backend declined bitrate {kbps} kbps in place");
+                     }
++                    if kbps != before || !accepted {
++                        tracing::info!(
++                            requested_kbps = kbps,
++                            applied_kbps = self.applied_kbps,
++                            accepted,
++                            "Débit de l’encodeur confirmé"
++                        );
++                    }
+                     // Declined or clamped, the host must see what is encoding: the ctl has no
+                     // reply, so this stamp is the only thing that can contradict the ask.
+                     self.session.section.store_u32(
+@@ -414,25 +455,37 @@ impl Drive<'_> {
          }
-+        if composed.is_some() {
+     }
+ 
+-    /// The next frame to submit: a composed one the stream-rate credit covers, else the stash for
+-    /// a recovery ask nothing composed for, else a cursor-only re-encode. A composed frame the
+-    /// credit does not cover waits for it, which also holds the other two back. The ask survives a
+-    /// turn that found the stash slot busy — the AU owed on it is about to free it. Every frame
+-    /// taken stamps `last_frame`: that is the clock the cursor-only cap runs on.
++    /// Take a composition, a requested recovery, a pointer update or a bounded refinement, in
++    /// that order. Every selected frame spends the same credit and advances `last_frame`.
++    /// Recovery can run immediately; a queued composition still waits for stream credit.
+     fn take_next(&mut self) -> Option<(usize, u64, u64)> {
+         let budget = self.credit.frames(qpc_now());
+         let (composed, shed) = self.pool.take_within(budget);
+         self.report.shed += shed;
+         if composed.is_some() {
+-            self.credit.spend();
 +            self.topoff_left = self.topoff_frames;
-+        }
++            self.report.composed += 1;
+         }
          let mut next =
              composed.or_else(|| self.want_republish.then(|| self.pool.republish()).flatten());
++        if composed.is_none() && next.is_some() {
++            self.report.recovery += 1;
++        }
          self.cursor_only = next.is_none();
          if self.cursor_only {
              next = self.cursor_frame();
-         }
++            self.report.cursor += u64::from(next.is_some());
++        }
 +        if next.is_none() && self.topoff_due() {
 +            next = self.pool.republish();
 +            if next.is_some() {
 +                self.cursor_only = false;
 +                self.topoff_left -= 1;
++                self.report.topoff += 1;
 +            }
-+        }
+         }
          if next.is_some() {
++            self.credit.spend();
              self.want_republish = false;
              self.last_frame = Some(Instant::now());
-@@ -591,7 +631,12 @@ impl Drive<'_> {
+         }
+@@ -578,9 +631,9 @@ impl Drive<'_> {
+         }
+     }
+ 
+-    /// When the loop must wake without a signal: the credit a waiting composed frame needs, what
+-    /// is left of the period since the last frame when a cursor move is pending, or the re-entry
+-    /// cadence of a backend that owes an AU and signals nothing. `None` = park on the handles alone.
++    /// Wake for a composition's credit, a pointer update, a still-picture refinement or an
++    /// encoder poll. A queued composition suppresses the refinement timer while it waits.
++    /// `None` parks on the handles alone.
+     fn timer_due(&self) -> Option<Duration> {
+         let credit = (self.inflight.len() < MAX_INFLIGHT && self.pool.has_full())
+             .then(|| Duration::from_nanos(qpc_to_ns(self.credit.wait(), self.qpc_hz)));
+@@ -591,7 +644,13 @@ impl Drive<'_> {
          });
          let poll = (!self.inflight.is_empty() && self.enc.ready_event().is_none())
              .then_some(NO_EVENT_POLL);
 -        [credit, cursor, poll].into_iter().flatten().min()
-+        let topoff = (self.topoff_left > 0 && self.inflight.is_empty()).then(|| {
-+            self.last_frame
-+                .map(|t| self.frame_interval.saturating_sub(t.elapsed()))
-+                .unwrap_or_default()
-+        });
++        let topoff = (self.topoff_left > 0 && self.inflight.is_empty() && !self.pool.has_full())
++            .then(|| {
++                self.last_frame
++                    .map(|t| self.frame_interval.saturating_sub(t.elapsed()))
++                    .unwrap_or_default()
++            });
 +        [credit, cursor, poll, topoff].into_iter().flatten().min()
      }
  
      /// Arm the timer for `due`. `false` if the OS refused one: the park then runs on its handles
-@@ -731,6 +776,9 @@ impl Drive<'_> {
+@@ -704,6 +763,7 @@ impl Drive<'_> {
+         if !self.live.load(Ordering::Acquire) {
+             return;
+         }
++        self.report.note_chunk(chunk.data.len(), qpc_now());
+         self.mid_au = !chunk.last;
+         if chunk.first {
+             self.dropping_au = false;
+@@ -731,12 +791,16 @@ impl Drive<'_> {
              }
              // Stamped before the release: that release is what ends a bypass hold.
              self.report.note_encoded(owed.submitted, qpc_now());
@@ -1042,29 +1271,84 @@ index 80d1683..6fcb1a3 100644
              if owed.composed {
                  self.report.note_stamps(owed.qpc, owed.qpc_pts);
              }
-@@ -831,6 +879,11 @@ struct Report {
+             self.inflight.pop_front();
+             self.pool.release(owed.slot);
+             self.dropping_au = false;
++            self.report.maybe_log(qpc_now(), self.applied_kbps);
+         }
+         pf_encode_win::au_pool::give(chunk.data);
+     }
+@@ -790,7 +854,7 @@ impl Drive<'_> {
+         );
+         self.publish_seq = self.publish_seq.wrapping_add(1);
+         section.store_u64(offset_of!(AuHeader, last_au_qpc), now);
+-        self.report.note_publish(owed.qpc, now);
++        self.report.note_publish(owed.qpc, now, len, chunk.last);
+         section.publish_latest(FrameToken {
+             generation: self.session.generation,
+             seq: self.publish_seq,
+@@ -810,6 +874,9 @@ impl Drive<'_> {
+ /// names the vblank the frame is *for* rather than the one it came from puts it in the future,
+ /// which is not an age at all. `aged=0` means no measurement, not a zero one.
+ ///
++/// `published` counts complete AUs, `chunks` their fragments and `encoded` all completed
++/// encodes, including ones whose chunks were dropped. Payload rates exclude network headers,
++/// FEC, resends, audio and probes; `encoder_kbps` is the accepted target, not a byte measurement.
+ /// `enc_us` needs no present stamp: it is submit to the access unit's last chunk, the span a
+ /// bypass pool holds its next acquire for. `over` counts the ones longer than a frame period.
+ /// `shed` counts composed frames left out to hold the stream rate on a faster panel.
+@@ -821,16 +888,25 @@ struct Report {
+     period_us: u64,
+     since: u64,
+     n: u64,
++    chunks: u64,
++    encoded_bytes: u64,
++    published_bytes: u64,
+     aged: u64,
+     sum_us: u64,
+     max_us: u64,
+     submits: u64,
++    composed: u64,
++    topoff: u64,
++    cursor: u64,
++    recovery: u64,
+     parks: u64,
+     shed: u64,
+     enc_n: u64,
      enc_sum_us: u64,
      enc_max_us: u64,
      enc_over: u64,
 +    /// Frames in a row past their slot; carries across windows.
 +    late_run: u64,
-+    /// Frames and late frames of the current two-second span, and when it began.
-+    span: (u64, u64, u64),
-+    span_now: u64,
      gap_change: GapChange,
  }
  
-@@ -853,6 +906,9 @@ impl Report {
+@@ -843,16 +919,24 @@ impl Report {
+             period_us,
+             since: 0,
+             n: 0,
++            chunks: 0,
++            encoded_bytes: 0,
++            published_bytes: 0,
+             aged: 0,
+             sum_us: 0,
+             max_us: 0,
+             submits: 0,
++            composed: 0,
++            topoff: 0,
++            cursor: 0,
++            recovery: 0,
+             parks: 0,
+             shed: 0,
+             enc_n: 0,
              enc_sum_us: 0,
              enc_max_us: 0,
              enc_over: 0,
 +            late_run: 0,
-+            span: (0, 0, 0),
-+            span_now: 0,
              gap_change: GapChange::default(),
          }
      }
-@@ -869,6 +925,41 @@ impl Report {
+@@ -869,13 +953,40 @@ impl Report {
          self.enc_sum_us += us;
          self.enc_max_us = self.enc_max_us.max(us);
          self.enc_over += u64::from(us > self.period_us);
@@ -1073,71 +1357,234 @@ index 80d1683..6fcb1a3 100644
 +        } else {
 +            0
 +        };
-+        if self.span.2 == 0 {
-+            self.span.2 = now;
-+        }
-+        self.span.0 += 1;
-+        self.span.1 += u64::from(us > self.period_us);
-+        self.span_now = now;
 +    }
 +
-+    /// A quarter second of frames in a row past their slot: the preset is too slow for this
-+    /// GPU at this mode. Once per run.
-+    ///
-+    /// Scattered late frames count too: at 120 fps, 1 to 2.5 % of frames past their slot
-+    /// (12/2026, P4 on an RTX 3070 at 2442 x 1230 4:4:4) never made a quarter-second run, yet
-+    /// each one held the picture a frame and the pointer stuttered. Over two seconds, at least
-+    /// 1 % and three frames late eases the preset as well.
++    /// A quarter second of consecutive late frames signals sustained encode pressure.
++    /// Isolated initialization or scheduling spikes remain measurements, not a quality change.
 +    fn persistently_late(&mut self) -> bool {
 +        let n = (250_000 / self.period_us.max(1)).max(8);
 +        if self.late_run >= n {
 +            self.late_run = 0;
-+            self.span = (0, 0, 0);
 +            return true;
-+        }
-+        let (frames, late, since) = self.span;
-+        if since != 0 && self.span_now.saturating_sub(since) >= 2 * self.hz {
-+            self.span = (0, 0, 0);
-+            if late >= 3 && late * 100 >= frames {
-+                return true;
-+            }
 +        }
 +        false
      }
  
-     /// One published chunk, stamped `qpc` at compose and `now` at publish.
-@@ -905,8 +996,10 @@ impl Report {
+-    /// One published chunk, stamped `qpc` at compose and `now` at publish.
+-    fn note_publish(&mut self, qpc: u64, now: u64) {
++    /// Every byte produced by the encoder, even when the host cannot take its chunk.
++    fn note_chunk(&mut self, bytes: usize, now: u64) {
+         if self.since == 0 {
+             self.since = now;
+         }
++        self.encoded_bytes += bytes as u64;
++    }
++
++    /// Count chunks and bytes separately from complete published access units. Only the last
++    /// chunk establishes an AU's capture age; an unfinished AU is not a displayed frame.
++    fn note_publish(&mut self, qpc: u64, now: u64, bytes: u32, last: bool) {
++        self.chunks += 1;
++        self.published_bytes += u64::from(bytes);
++        if !last {
++            return;
++        }
+         self.n += 1;
+         if qpc != 0 && now > qpc {
+             let us = (now - qpc) * 1_000_000 / self.hz;
+@@ -883,15 +994,29 @@ impl Report {
+             self.sum_us += us;
+             self.max_us = self.max_us.max(us);
+         }
++    }
++
++    /// One line after the last chunk: targets, measured payload rates and complete AU counts.
++    /// Encoding includes every produced byte; publication excludes chunks the host could not take.
++    fn maybe_log(&mut self, now: u64, encoder_kbps: u32) {
+         let window_ms = (now - self.since) * 1_000 / self.hz;
+         if window_ms < Self::EVERY_MS {
+             return;
+         }
+         let (raw, pts) = self.gap_change.take();
++        let kbps = |bytes: u64| bytes.saturating_mul(8) / window_ms.max(1);
+         tracing::info!(
+-            "drive: win_ms={window_ms} published={} submits={} parks={} shed={} aged={} au_age_us mean={} max={} enc_us mean={} max={} over={} gap_change_us raw={} pts={}",
++            "drive: win_ms={window_ms} encoder_kbps={encoder_kbps} encoded_kbps={} published_kbps={} published={} chunks={} encoded={} submits={} composed={} topoff={} cursor={} recovery={} parks={} shed={} aged={} au_age_us mean={} max={} enc_us mean={} max={} over={} gap_change_us raw={} pts={}",
++            kbps(self.encoded_bytes),
++            kbps(self.published_bytes),
+             self.n,
++            self.chunks,
++            self.enc_n,
+             self.submits,
++            self.composed,
++            self.topoff,
++            self.cursor,
++            self.recovery,
+             self.parks,
+             self.shed,
+             self.aged,
+@@ -905,8 +1030,10 @@ impl Report {
          );
          // The stamps carry across windows; only the counts start over.
          let gap_change = core::mem::take(&mut self.gap_change);
-+        let (late_run, span, span_now) = (self.late_run, self.span, self.span_now);
++        let late_run = self.late_run;
          *self = Self::new(self.hz, self.period_us);
          self.gap_change = gap_change;
-+        (self.late_run, self.span, self.span_now) = (late_run, span, span_now);
++        self.late_run = late_run;
          self.since = now;
      }
  }
 diff --git a/crates/host/pf-encode-session/src/drive/tests.rs b/crates/host/pf-encode-session/src/drive/tests.rs
-index badf615..8aa51cc 100644
+index badf6159d..b89cd1ebd 100644
 --- a/crates/host/pf-encode-session/src/drive/tests.rs
 +++ b/crates/host/pf-encode-session/src/drive/tests.rs
-@@ -6,6 +6,7 @@
+@@ -5,6 +5,7 @@
+ //! its frame, and signals stop once the script has run out and nothing is owed. Nothing here
  //! waits on a clock, so a run is the same every time.
  
- use std::collections::VecDeque;
 +use super::Report;
+ use std::collections::VecDeque;
  use std::ffi::c_void;
  use std::mem::offset_of;
- use std::os::windows::io::RawHandle;
-@@ -492,3 +493,31 @@ fn a_stream_takes_its_fraction_from_the_panel() {
+@@ -149,6 +150,9 @@ struct PoolState {
+     seen: u32,
+     /// `(wire_seq, flags)` of each slot read, in publish order.
+     aus: Vec<(u32, u32)>,
++    /// Allow deterministic stash reuse without a clock-driven producer.
++    republish: bool,
++    cursor: bool,
+ }
+ 
+ struct ScriptedPool<'a> {
+@@ -193,15 +197,24 @@ impl FrameSource for ScriptedPool<'_> {
+     }
+ 
+     fn republish(&self) -> Option<Slot> {
+-        None
++        let mut st = lock(&self.state);
++        if !st.republish || !st.script.is_empty() {
++            return None;
++        }
++        st.taken += 1;
++        st.owed += 1;
++        Some((0, 0, st.taken))
+     }
+ 
+     fn cursor_pending(&self) -> bool {
+-        false
++        lock(&self.state).cursor
+     }
+ 
+     fn cursor_republish(&self) -> Option<Slot> {
+-        None
++        if !self.cursor_pending() {
++            return None;
++        }
++        self.republish()
+     }
+ 
+     fn cursor_changed(&self) {}
+@@ -311,6 +324,93 @@ fn frames(n: usize) -> Vec<Step> {
+     (0..n).map(|_| Step::Frame).collect()
+ }
+ 
++/// Re-encodes spend stream credit, so returning motion cannot borrow their entire budget.
++#[test]
++fn every_reencode_spends_the_shared_frame_credit() {
++    use std::time::Duration;
++    for kind in ["topoff", "recovery", "cursor"] {
++        let mem = Mem::new();
++        let session = session(&mem, 0);
++        let pool = ScriptedPool {
++            session: &session,
++            mem: mem.clone(),
++            wake: event(false),
++            stop: event(true),
++            frees: true,
++            state: Mutex::new(PoolState {
++                republish: true,
++                cursor: kind == "cursor",
++                ..PoolState::default()
++            }),
++        };
++        let live = AtomicBool::new(true);
++        let mut drive = Drive::new(
++            Box::new(FakeEncoder::new(WAVE)),
++            &pool,
++            &session,
++            raw(pool.stop),
++            &live,
++            Rates::off_panel(60, 120_000),
++            0,
++            None,
++        );
++        // A minute-long credit period prevents elapsed test time from adding a whole frame.
++        drive.credit = pf_frame::pace::FrameCredit::new(drive.qpc_hz * 60);
++        drive.frame_interval = Duration::ZERO;
++        drive.last_frame = Some(std::time::Instant::now());
++        drive.topoff_left = if kind == "topoff" { 2 } else { 0 };
++        for _ in 0..2 {
++            drive.want_republish = kind == "recovery";
++            assert!(drive.take_next().is_some(), "{kind}");
++        }
++        assert_eq!(drive.credit.frames(super::qpc_now()), 0, "{kind}");
++        drop(drive);
++        close(pool.wake);
++        close(pool.stop);
++    }
++}
++
++/// A composition waiting for credit must not be polled by an already-due refinement timer.
++#[test]
++fn a_waiting_composition_suppresses_the_refinement_timer() {
++    use std::time::Duration;
++    let mem = Mem::new();
++    let session = session(&mem, 0);
++    let pool = ScriptedPool {
++        session: &session,
++        mem: mem.clone(),
++        wake: event(false),
++        stop: event(true),
++        frees: true,
++        state: Mutex::new(PoolState {
++            script: frames(1).into(),
++            ..PoolState::default()
++        }),
++    };
++    let live = AtomicBool::new(true);
++    let mut drive = Drive::new(
++        Box::new(FakeEncoder::new(WAVE)),
++        &pool,
++        &session,
++        raw(pool.stop),
++        &live,
++        Rates::off_panel(120, 240_000),
++        0,
++        None,
++    );
++    drive.credit = pf_frame::pace::FrameCredit::new(drive.qpc_hz * 60);
++    drive.credit.frames(super::qpc_now());
++    drive.credit.spend();
++    drive.credit.spend();
++    drive.topoff_left = 1;
++    drive.frame_interval = Duration::ZERO;
++    drive.last_frame = Some(std::time::Instant::now());
++    assert!(drive.timer_due().is_some_and(|due| due > Duration::ZERO));
++    drop(drive);
++    close(pool.wake);
++    close(pool.stop);
++}
++
+ /// A loss with no anchor starts a wave, and one reported while it runs spoils it: the first
+ /// close reaches the section unmarked, and the wave queued behind it carries both marks.
+ #[test]
+@@ -492,3 +592,67 @@ fn a_stream_takes_its_fraction_from_the_panel() {
          );
      }
  }
 +
-+/// 120 fps, one frame in 60 past its slot (12/2026 on an RTX 3070): no quarter-second run, yet
-+/// the preset eases after two seconds; a clean span does not.
++/// A few late frames do not prove sustained encode pressure at any stream rate.
 +#[test]
-+fn scattered_late_frames_ease_the_preset() {
++fn scattered_late_frames_keep_the_preset() {
 +    let hz = 10_000_000;
 +    let period = 8_333;
 +    let tick = hz / 120;
@@ -1150,7 +1597,7 @@ index badf615..8aa51cc 100644
 +        r.note_encoded(now - took * hz / 1_000_000, now);
 +        eased |= r.persistently_late();
 +    }
-+    assert!(eased);
++    assert!(!eased);
 +
 +    let mut r = Report::new(hz, period);
 +    let mut eased = false;
@@ -1161,8 +1608,45 @@ index badf615..8aa51cc 100644
 +    }
 +    assert!(!eased);
 +}
++
++/// Sustained overload still lowers cost for 30, 60 and 120 fps streams, regardless of GPU.
++#[test]
++fn sustained_late_frames_ease_the_preset_at_each_stream_rate() {
++    let hz = 10_000_000;
++    for fps in [30, 60, 120] {
++        let period = 1_000_000 / fps;
++        let mut r = Report::new(hz, period);
++        let mut now = hz;
++        let mut eased = false;
++        for _ in 0..fps {
++            now += hz / fps;
++            r.note_encoded(now - (period + 1_000) * hz / 1_000_000, now);
++            eased |= r.persistently_late();
++        }
++        assert!(eased, "{fps} fps");
++    }
++}
++
++/// Fragmentation must never inflate the apparent frame rate or the rate-control denominator.
++#[test]
++fn report_separates_frames_chunks_and_encoded_payload() {
++    let mut r = Report::new(1_000_000, 8_333);
++    r.note_chunk(1_000, 100_000);
++    r.note_publish(99_000, 100_000, 1_000, false);
++    assert_eq!((r.n, r.chunks, r.aged), (0, 1, 0));
++    r.note_chunk(500, 101_000);
++    r.note_publish(99_000, 101_000, 500, true);
++    r.note_encoded(99_500, 101_000);
++    assert_eq!((r.n, r.chunks, r.aged, r.enc_n), (1, 2, 1, 1));
++    assert_eq!((r.encoded_bytes, r.published_bytes), (1_500, 1_500));
++    // A subsequent encode can complete while its output has nowhere to be published.
++    r.note_chunk(750, 109_000);
++    r.note_encoded(108_000, 109_000);
++    assert_eq!((r.n, r.enc_n), (1, 2));
++    assert_eq!((r.encoded_bytes, r.published_bytes), (2_250, 1_500));
++}
 diff --git a/crates/host/pf-encode-win/src/windows/nvenc.rs b/crates/host/pf-encode-win/src/windows/nvenc.rs
-index 1c8461a..d3ad593 100644
+index 1c8461a35..d3ad593d4 100644
 --- a/crates/host/pf-encode-win/src/windows/nvenc.rs
 +++ b/crates/host/pf-encode-win/src/windows/nvenc.rs
 @@ -791,6 +791,19 @@ impl Encoder for NvencD3d11Encoder {
@@ -1186,7 +1670,7 @@ index 1c8461a..d3ad593 100644
          self.s.send_spread_us = us;
      }
 diff --git a/crates/host/pf-encode-win/src/windows/nvenc_tests.rs b/crates/host/pf-encode-win/src/windows/nvenc_tests.rs
-index 9582a2f..2b0af61 100644
+index 9582a2f18..2b0af615d 100644
 --- a/crates/host/pf-encode-win/src/windows/nvenc_tests.rs
 +++ b/crates/host/pf-encode-win/src/windows/nvenc_tests.rs
 @@ -1001,3 +1001,156 @@ fn nvenc_bgra_writes_the_range_it_signals() {
@@ -1347,7 +1831,7 @@ index 9582a2f..2b0af61 100644
 +    }
 +}
 diff --git a/crates/host/pf-encode/src/open.rs b/crates/host/pf-encode/src/open.rs
-index adfd0f1..eb011c1 100644
+index adfd0f17d..eb011c180 100644
 --- a/crates/host/pf-encode/src/open.rs
 +++ b/crates/host/pf-encode/src/open.rs
 @@ -150,6 +150,9 @@ impl Encoder for TrackedEncoder {
@@ -1361,7 +1845,7 @@ index adfd0f1..eb011c1 100644
          self.inner.bitrate_retarget_is_synchronous()
      }
 diff --git a/crates/host/pf-paths-win/src/lib.rs b/crates/host/pf-paths-win/src/lib.rs
-index 6010e5d..052e069 100644
+index 6010e5de2..052e069ff 100644
 --- a/crates/host/pf-paths-win/src/lib.rs
 +++ b/crates/host/pf-paths-win/src/lib.rs
 @@ -10,6 +10,7 @@
@@ -1394,7 +1878,7 @@ index 6010e5d..052e069 100644
      // SAFETY: `parsed` owns a valid descriptor for this whole frame; both calls only write
 diff --git a/crates/host/pf-paths-win/src/user_profile.rs b/crates/host/pf-paths-win/src/user_profile.rs
 new file mode 100644
-index 0000000..161e3e9
+index 000000000..161e3e91f
 --- /dev/null
 +++ b/crates/host/pf-paths-win/src/user_profile.rs
 @@ -0,0 +1,116 @@
@@ -1515,7 +1999,7 @@ index 0000000..161e3e9
 +    }
 +}
 diff --git a/crates/host/pf-paths/src/lib.rs b/crates/host/pf-paths/src/lib.rs
-index e3e3fc9..447f842 100644
+index e3e3fc926..447f842cd 100644
 --- a/crates/host/pf-paths/src/lib.rs
 +++ b/crates/host/pf-paths/src/lib.rs
 @@ -20,6 +20,8 @@ pub mod restart_deletes;
@@ -1549,7 +2033,7 @@ index e3e3fc9..447f842 100644
          std::process::Command::new(icacls)
 diff --git a/crates/host/pf-paths/src/user_profile.rs b/crates/host/pf-paths/src/user_profile.rs
 new file mode 100644
-index 0000000..c7a85ac
+index 000000000..c7a85acb4
 --- /dev/null
 +++ b/crates/host/pf-paths/src/user_profile.rs
 @@ -0,0 +1,92 @@
@@ -1646,7 +2130,7 @@ index 0000000..c7a85ac
 +    }
 +}
 diff --git a/crates/host/pf-vdisplay/src/lib.rs b/crates/host/pf-vdisplay/src/lib.rs
-index 388f6df..6484402 100644
+index 388f6dfb4..6484402e7 100644
 --- a/crates/host/pf-vdisplay/src/lib.rs
 +++ b/crates/host/pf-vdisplay/src/lib.rs
 @@ -677,7 +677,7 @@ pub(crate) fn backend_by_id(id: &str) -> Option<Box<dyn VirtualDisplay>> {
@@ -1659,7 +2143,7 @@ index 388f6df..6484402 100644
      Ok(Box::new(mirror::MirrorDisplay::new(
          compositor,
 diff --git a/crates/host/pf-vdisplay/src/vdisplay/mirror.rs b/crates/host/pf-vdisplay/src/vdisplay/mirror.rs
-index 065a3a4..2d5712f 100644
+index 065a3a4d7..2d5712fd6 100644
 --- a/crates/host/pf-vdisplay/src/vdisplay/mirror.rs
 +++ b/crates/host/pf-vdisplay/src/vdisplay/mirror.rs
 @@ -144,14 +144,14 @@ impl VirtualDisplay for MirrorDisplay {
@@ -1684,7 +2168,7 @@ index 065a3a4..2d5712f 100644
          let target = monitors::resolve(&monitors, &self.connector)?;
          check_mirrorable(target, self.compositor)?;
 diff --git a/crates/host/punktfunk-host/src/capture.rs b/crates/host/punktfunk-host/src/capture.rs
-index bf8259a..3769be0 100644
+index bf8259acd..3769be09b 100644
 --- a/crates/host/punktfunk-host/src/capture.rs
 +++ b/crates/host/punktfunk-host/src/capture.rs
 @@ -8,9 +8,8 @@
@@ -1726,7 +2210,7 @@ index bf8259a..3769be0 100644
      } = request;
      anyhow::bail!("virtual-output capture requires Linux or Windows")
 diff --git a/crates/host/punktfunk-host/src/devtest.rs b/crates/host/punktfunk-host/src/devtest.rs
-index c59b640..fc06340 100644
+index c59b640df..fc0634022 100644
 --- a/crates/host/punktfunk-host/src/devtest.rs
 +++ b/crates/host/punktfunk-host/src/devtest.rs
 @@ -681,6 +681,7 @@ pub fn mirror_test(args: &[String]) -> Result<()> {
@@ -1739,7 +2223,7 @@ index c59b640..fc06340 100644
      )
 diff --git a/crates/host/punktfunk-host/src/embedded.rs b/crates/host/punktfunk-host/src/embedded.rs
 new file mode 100644
-index 0000000..1d9d070
+index 000000000..1d9d070e3
 --- /dev/null
 +++ b/crates/host/punktfunk-host/src/embedded.rs
 @@ -0,0 +1,168 @@
@@ -1913,7 +2397,7 @@ index 0000000..1d9d070
 +}
 diff --git a/crates/host/punktfunk-host/src/embedded/display.rs b/crates/host/punktfunk-host/src/embedded/display.rs
 new file mode 100644
-index 0000000..fafa127
+index 000000000..fafa1273f
 --- /dev/null
 +++ b/crates/host/punktfunk-host/src/embedded/display.rs
 @@ -0,0 +1,233 @@
@@ -2151,7 +2635,7 @@ index 0000000..fafa127
 +    }
 +}
 diff --git a/crates/host/punktfunk-host/src/gamestream/stream.rs b/crates/host/punktfunk-host/src/gamestream/stream.rs
-index a92749e..5655657 100644
+index a92749e57..5655657ce 100644
 --- a/crates/host/punktfunk-host/src/gamestream/stream.rs
 +++ b/crates/host/punktfunk-host/src/gamestream/stream.rs
 @@ -752,6 +752,7 @@ fn open_gs_mirror_source(
@@ -2171,7 +2655,7 @@ index a92749e..5655657 100644
              #[cfg(target_os = "macos")]
              framing: None,
 diff --git a/crates/host/punktfunk-host/src/host.rs b/crates/host/punktfunk-host/src/host.rs
-index 281edb0..f237628 100644
+index 281edb0dd..f23762880 100644
 --- a/crates/host/punktfunk-host/src/host.rs
 +++ b/crates/host/punktfunk-host/src/host.rs
 @@ -265,7 +265,9 @@ pub fn serve(
@@ -2210,7 +2694,7 @@ index 281edb0..f237628 100644
              if pf_paths::seat::role().is_seat_host() {
                  crate::seats::restart_when_replaced();
 diff --git a/crates/host/punktfunk-host/src/hostsys/identity.rs b/crates/host/punktfunk-host/src/hostsys/identity.rs
-index fb144ac..c4ca30e 100644
+index fb144aca8..c4ca30ecb 100644
 --- a/crates/host/punktfunk-host/src/hostsys/identity.rs
 +++ b/crates/host/punktfunk-host/src/hostsys/identity.rs
 @@ -19,7 +19,8 @@ use std::fs;
@@ -2268,7 +2752,7 @@ index fb144ac..c4ca30e 100644
      let mut sans = vec![
          "localhost".to_string(),
 diff --git a/crates/host/punktfunk-host/src/main.rs b/crates/host/punktfunk-host/src/main.rs
-index 9ca7d00..5d8f5a7 100644
+index 9ca7d0026..5d8f5a7c7 100644
 --- a/crates/host/punktfunk-host/src/main.rs
 +++ b/crates/host/punktfunk-host/src/main.rs
 @@ -177,6 +177,7 @@ mod session_plan;
@@ -2288,7 +2772,7 @@ index 9ca7d00..5d8f5a7 100644
      // `play`'s environment is the game's: no encoder opt-in of the host's in it.
      #[cfg(target_os = "linux")]
 diff --git a/crates/host/punktfunk-host/src/mgmt.rs b/crates/host/punktfunk-host/src/mgmt.rs
-index 07d49bc..3f395fd 100644
+index 07d49bc62..3f395fd63 100644
 --- a/crates/host/punktfunk-host/src/mgmt.rs
 +++ b/crates/host/punktfunk-host/src/mgmt.rs
 @@ -254,15 +254,16 @@ pub async fn run(
@@ -2456,7 +2940,7 @@ index 07d49bc..3f395fd 100644
          .nest("/api/v1", api_v1)
          .split_for_parts();
 diff --git a/crates/host/punktfunk-host/src/mgmt/native.rs b/crates/host/punktfunk-host/src/mgmt/native.rs
-index 9c709df..08d1660 100644
+index 9c709df26..08d166092 100644
 --- a/crates/host/punktfunk-host/src/mgmt/native.rs
 +++ b/crates/host/punktfunk-host/src/mgmt/native.rs
 @@ -132,6 +132,10 @@ pub(crate) struct NativeClient {
@@ -2530,7 +3014,7 @@ index 9c709df..08d1660 100644
              tracing::info!(name = %client.name, fingerprint = %client.fingerprint,
                  with_access = access.is_some(),
 diff --git a/crates/host/punktfunk-host/src/mgmt/tests/native_pairing.rs b/crates/host/punktfunk-host/src/mgmt/tests/native_pairing.rs
-index 13dcb80..3dbb1be 100644
+index 13dcb80eb..3dbb1be37 100644
 --- a/crates/host/punktfunk-host/src/mgmt/tests/native_pairing.rs
 +++ b/crates/host/punktfunk-host/src/mgmt/tests/native_pairing.rs
 @@ -2,6 +2,98 @@
@@ -2633,7 +3117,7 @@ index 13dcb80..3dbb1be 100644
  async fn native_pairing_arm_show_and_unpair() {
      let np = Arc::new(
 diff --git a/crates/host/punktfunk-host/src/mgmt/tests/routes.rs b/crates/host/punktfunk-host/src/mgmt/tests/routes.rs
-index 395e150..528bb09 100644
+index 395e150fb..528bb09b3 100644
 --- a/crates/host/punktfunk-host/src/mgmt/tests/routes.rs
 +++ b/crates/host/punktfunk-host/src/mgmt/tests/routes.rs
 @@ -1,5 +1,24 @@
@@ -2689,7 +3173,7 @@ index 395e150..528bb09 100644
  /// the default-features document; a native-only spec (no PIN routes) is intentionally not checked in.
  #[cfg(feature = "gamestream")]
 diff --git a/crates/host/punktfunk-host/src/native.rs b/crates/host/punktfunk-host/src/native.rs
-index 8dd99c3..7adb305 100644
+index 8dd99c39e..7adb30583 100644
 --- a/crates/host/punktfunk-host/src/native.rs
 +++ b/crates/host/punktfunk-host/src/native.rs
 @@ -347,12 +347,12 @@ pub(crate) async fn serve(
@@ -2732,8 +3216,44 @@ index 8dd99c3..7adb305 100644
          // Take back the desk changes a crashed previous instance journaled; its gamescope
          // takeover is adopted, then swept and handed back by the startup restore.
          crate::vdisplay::reclaim_topology_journal();
+diff --git a/crates/host/punktfunk-host/src/native/control/inbound.rs b/crates/host/punktfunk-host/src/native/control/inbound.rs
+index f867a416a..58e979e17 100644
+--- a/crates/host/punktfunk-host/src/native/control/inbound.rs
++++ b/crates/host/punktfunk-host/src/native/control/inbound.rs
+@@ -150,8 +150,8 @@ impl ControlTask {
+         Ok(())
+     }
+ 
+-    /// A rate ask, answered by [`rate::resolve`] and handed to the stream thread, which retargets
+-    /// the encoder in place where it can, else rebuilds it.
++    /// Resolve a rate request and log its reason before the stream applies it. A changed rate
++    /// retargets the encoder in place where possible, otherwise the stream rebuilds it.
+     async fn on_set_bitrate(&mut self, req: SetBitrate) -> Step {
+         let shared = &self.task.shared;
+         let live = shared.live_bitrate.load(Ordering::Relaxed);
+@@ -168,11 +168,15 @@ impl ControlTask {
+         let (want, why) = rate::resolve(req.bitrate_kbps, &facts, &mut self.pyrowave_pin, |w| {
+             ceiling.lock().unwrap_or_else(|e| e.into_inner()).resolve(w)
+         });
+-        tracing::debug!(
+-            requested_kbps = req.bitrate_kbps,
+-            resolved_kbps = want,
+-            "mid-stream bitrate change requested"
+-        );
++        if req.bitrate_kbps != live || want != live {
++            tracing::info!(
++                requested_kbps = req.bitrate_kbps,
++                resolved_kbps = want,
++                live_kbps = live,
++                reason = ?why,
++                "Demande de débit adaptatif"
++            );
++        }
+         let ack = bitrate_ack(want, why, self.task.ack_reason);
+         self.send(&ack).await?;
+         self.task.ends.bitrate_tx.send(want)?;
 diff --git a/crates/host/punktfunk-host/src/native/control/mod.rs b/crates/host/punktfunk-host/src/native/control/mod.rs
-index ce796ad..2b78719 100644
+index ce796adcd..2b78719ae 100644
 --- a/crates/host/punktfunk-host/src/native/control/mod.rs
 +++ b/crates/host/punktfunk-host/src/native/control/mod.rs
 @@ -1044,11 +1044,9 @@ fn clip_offer_permitted(grants: u32, clip_enabled: bool) -> bool {
@@ -2764,7 +3284,7 @@ index ce796ad..2b78719 100644
          ev.kind,
          InputKind::KeyUp | InputKind::MouseButtonUp | InputKind::TouchUp | InputKind::TextInput
 diff --git a/crates/host/punktfunk-host/src/native/handshake.rs b/crates/host/punktfunk-host/src/native/handshake.rs
-index 0a414ee..9dcdaf6 100644
+index 0a414eea1..9dcdaf640 100644
 --- a/crates/host/punktfunk-host/src/native/handshake.rs
 +++ b/crates/host/punktfunk-host/src/native/handshake.rs
 @@ -400,8 +400,10 @@ pub(super) fn cursor_forward(
@@ -2839,7 +3359,7 @@ index 0a414ee..9dcdaf6 100644
      fn the_10_bit_verdict_is_asked_once() {
          let asks = std::cell::Cell::new(0u32);
 diff --git a/crates/host/punktfunk-host/src/native/input.rs b/crates/host/punktfunk-host/src/native/input.rs
-index 3bf665e..85d0784 100644
+index 3bf665ed3..85d078414 100644
 --- a/crates/host/punktfunk-host/src/native/input.rs
 +++ b/crates/host/punktfunk-host/src/native/input.rs
 @@ -1260,11 +1260,9 @@ fn declare_pad(
@@ -2874,7 +3394,7 @@ index 3bf665e..85d0784 100644
                      break;
                  }
 diff --git a/crates/host/punktfunk-host/src/native/knobs.rs b/crates/host/punktfunk-host/src/native/knobs.rs
-index 479b345..44c2372 100644
+index 479b34502..44c23725d 100644
 --- a/crates/host/punktfunk-host/src/native/knobs.rs
 +++ b/crates/host/punktfunk-host/src/native/knobs.rs
 @@ -74,10 +74,14 @@ impl HostKnobs {
@@ -2894,8 +3414,144 @@ index 479b345..44c2372 100644
              },
              idd_adaptive: pf_host_config::env_on("PUNKTFUNK_IDD_ADAPTIVE").unwrap_or(true),
              #[cfg(target_os = "windows")]
+diff --git a/crates/host/punktfunk-host/src/native/stream/encode.rs b/crates/host/punktfunk-host/src/native/stream/encode.rs
+index a58ffeaf5..92365fc6e 100644
+--- a/crates/host/punktfunk-host/src/native/stream/encode.rs
++++ b/crates/host/punktfunk-host/src/native/stream/encode.rs
+@@ -113,6 +113,12 @@ fn encode_behind_cadence(escalated: bool, behind_score: u32, degrade_at: u32) ->
+     behind_score >= degrade_at || (escalated && behind_score > 0)
+ }
+ 
++/// Remote publication includes waits for host-owned output slots. Neither that span nor the
++/// host's send schedule isolates encoder pressure; only the local chain can gate ABR climbs.
++fn cadence_pressure(remote: bool, schedule_behind: bool, encode_pressure: bool) -> bool {
++    !remote && (schedule_behind || encode_pressure)
++}
++
+ /// Observed source period, clamped to [interval, 4×]. No estimate yet keeps the interval.
+ fn cadence_budget(
+     interval: std::time::Duration,
+@@ -538,20 +544,27 @@ impl StreamState {
+         Ok(Flow::Next)
+     }
+ 
+-    /// Fold the time this AU spent waiting on the encoder into the tick's longest submit+poll
+-    /// chain — the backend-neutral pressure input `adapt_to_cadence` reads. `waited` is the
+-    /// poll calls alone: on the chunked path the sends between them are the wire's cost, not
+-    /// the encoder's. Driver-owned AUs carry no host submit, so they never count.
+-    fn note_encode_chain(&mut self, st: &Stamps, waited: std::time::Duration) {
+-        if st.owed {
+-            return;
++    /// Record the tick's longest span. Remote output measures submission to publication, which
++    /// includes waiting for a shared output slot: diagnostic only. An empty poll cannot replay
++    /// an older sample. Local encoding keeps the submit-plus-poll chain used by cadence control.
++    fn note_encode_chain(&mut self, st: &Stamps, waited: std::time::Duration, produced: bool) {
++        let span = if st.owed {
++            if !produced {
++                return;
++            }
++            self.live
++                .enc
++                .telemetry()
++                .and_then(|t| t.driver_split)
++                .map(|s| s.encode)
++        } else {
++            Some(st.submit_elapsed.saturating_add(waited))
++        };
++        if let Some(span) = span {
++            self.encode_chain_ns = self
++                .encode_chain_ns
++                .max(span.as_nanos().min(u128::from(u64::MAX)) as u64);
+         }
+-        self.encode_chain_ns = self.encode_chain_ns.max(
+-            st.submit_elapsed
+-                .saturating_add(waited)
+-                .as_nanos()
+-                .min(u128::from(u64::MAX)) as u64,
+-        );
+     }
+ 
+     /// The AU-level fields for the AU just taken, from its `inflight` stamps
+@@ -604,7 +617,7 @@ impl StreamState {
+             let t_poll = std::time::Instant::now();
+             let polled = self.live.enc.poll_chunk();
+             waited += t_poll.elapsed();
+-            self.note_encode_chain(st, waited);
++            self.note_encode_chain(st, waited, matches!(&polled, Ok(Some(_))));
+             let c = match polled {
+                 Ok(Some(c)) => c,
+                 Ok(None) => return Polled::Nothing,
+@@ -681,7 +694,7 @@ impl StreamState {
+         let t_wait = std::time::Instant::now();
+         let polled = self.live.enc.poll();
+         let wait_elapsed = t_wait.elapsed();
+-        self.note_encode_chain(st, wait_elapsed);
++        self.note_encode_chain(st, wait_elapsed, matches!(&polled, Ok(Some(_))));
+         let wait_us = if st.measure {
+             wait_elapsed.as_micros() as u32
+         } else {
+@@ -784,11 +797,9 @@ impl StreamState {
+         Ok(())
+     }
+ 
+-    /// Pipelined-retrieve escalation on a sustained behind-cadence score, wound back after a
+-    /// clean run with a growing backoff; pipelined retrieve is judged on a full-budget chain
+-    /// (see [`encode_chain_pressure`]). Also publishes the cadence verdict the ABR climb gate
+-    /// reads, and logs its flips ([`Self::log_cadence_flip`]). With `PUNKTFUNK_IDD_ADAPTIVE`
+-    /// off it does none of this.
++    /// Adapt local retrieval to sustained encode pressure and publish that evidence to ABR.
++    /// Remote publication spans remain diagnostic: shared-slot waits can be network pressure.
++    /// A clean run reverses retrieval escalation; `PUNKTFUNK_IDD_ADAPTIVE=0` disables it.
+     pub(super) fn adapt_to_cadence(&mut self) {
+         let p = &mut self.pipelining;
+         if !p.adaptive {
+@@ -804,9 +815,10 @@ impl StreamState {
+         let budget = cadence_budget(self.live.geometry.interval(), self.src_period_ns);
+         let schedule_behind =
+             std::time::Instant::now() >= self.next + (budget - self.live.geometry.interval());
++        let remote = self.tick_stamps.is_some_and(|st| st.owed);
+         let encode_pressure =
+-            encode_chain_pressure(budget, self.encode_chain_ns, p.pipelined_active);
+-        let behind = schedule_behind || encode_pressure;
++            !remote && encode_chain_pressure(budget, self.encode_chain_ns, p.pipelined_active);
++        let behind = cadence_pressure(remote, schedule_behind, encode_pressure);
+         p.behind_score = if behind {
+             (p.behind_score + 1).min(BEHIND_SCORE_CAP)
+         } else {
+@@ -895,6 +907,7 @@ impl StreamState {
+         let capture_format = self.live.frame.format;
+         let pool = self.live.capturer.feed().and_then(|f| f.pool_use());
+         let chain = &self.diag.chain;
++        let remote_publication_span = self.tick_stamps.is_some_and(|st| st.owed);
+         macro_rules! cadence_line {
+             ($msg:literal) => {
+                 tracing::info!(
+@@ -902,6 +915,7 @@ impl StreamState {
+                     escalated,
+                     pipelined,
+                     encode_pressure,
++                    remote_publication_span,
+                     chain_us = self.encode_chain_ns / 1_000,
+                     chain_us_p50 = chain.percentile(0.50),
+                     chain_us_p90 = chain.percentile(0.90),
+@@ -1092,6 +1106,15 @@ enum Polled {
+ 
+ #[cfg(test)]
+ mod tests {
++    #[test]
++    fn a_late_send_does_not_limit_a_remote_encoder() {
++        assert!(!super::cadence_pressure(true, true, false));
++        assert!(!super::cadence_pressure(true, false, true));
++        assert!(!super::cadence_pressure(true, true, true));
++        assert!(super::cadence_pressure(false, true, false));
++        assert!(!super::cadence_pressure(false, false, false));
++    }
++
+     /// An in-place reset closes a frame the wire had open and stamps the keyframe cooldown,
+     /// as a swap does.
+     #[test]
 diff --git a/crates/host/punktfunk-host/src/native/stream/pipeline.rs b/crates/host/punktfunk-host/src/native/stream/pipeline.rs
-index bfbc049..a882a90 100644
+index bfbc049ba..a882a909b 100644
 --- a/crates/host/punktfunk-host/src/native/stream/pipeline.rs
 +++ b/crates/host/punktfunk-host/src/native/stream/pipeline.rs
 @@ -24,10 +24,10 @@ pub(in crate::native) struct Pipeline {
@@ -2920,7 +3576,7 @@ index bfbc049..a882a90 100644
              framing: intent.framing(),
          },
 diff --git a/crates/host/punktfunk-host/src/native_pairing.rs b/crates/host/punktfunk-host/src/native_pairing.rs
-index 37945cf..3566694 100644
+index 37945cf80..3566694ca 100644
 --- a/crates/host/punktfunk-host/src/native_pairing.rs
 +++ b/crates/host/punktfunk-host/src/native_pairing.rs
 @@ -708,15 +708,25 @@ impl NativePairing {
@@ -2966,7 +3622,7 @@ index 37945cf..3566694 100644
          self.add_with_access(&name, &fp_hex, access)?;
          if let Some(origin) = &via.origin {
 diff --git a/crates/host/punktfunk-host/src/serve_cli.rs b/crates/host/punktfunk-host/src/serve_cli.rs
-index 88e0b4b..447463d 100644
+index 88e0b4bc9..447463d9e 100644
 --- a/crates/host/punktfunk-host/src/serve_cli.rs
 +++ b/crates/host/punktfunk-host/src/serve_cli.rs
 @@ -186,14 +186,23 @@ pub(crate) fn parse_serve_args(args: &[String]) -> Result<ServeArgs> {
@@ -3012,7 +3668,7 @@ index 88e0b4b..447463d 100644
      #[cfg(windows)]
      crate::plugins::converge_config_dir_acls();
 diff --git a/crates/host/punktfunk-host/src/spike.rs b/crates/host/punktfunk-host/src/spike.rs
-index 03ab453..35d9550 100644
+index 03ab45397..35d955058 100644
 --- a/crates/host/punktfunk-host/src/spike.rs
 +++ b/crates/host/punktfunk-host/src/spike.rs
 @@ -254,6 +254,7 @@ pub fn run(opts: Options) -> Result<()> {
@@ -3023,8 +3679,38 @@ index 03ab453..35d9550 100644
                      #[cfg(target_os = "macos")]
                      framing: None,
                  },
+diff --git a/crates/host/punktfunk-host/src/telemetry/encoder_sessions.rs b/crates/host/punktfunk-host/src/telemetry/encoder_sessions.rs
+index b524532f7..d131ba0c1 100644
+--- a/crates/host/punktfunk-host/src/telemetry/encoder_sessions.rs
++++ b/crates/host/punktfunk-host/src/telemetry/encoder_sessions.rs
+@@ -184,13 +184,14 @@ fn process_name(_pid: u32) -> Option<String> {
+     None
+ }
+ 
+-/// Ours: this process, the box's other hosts (each seat's and the owner's), and on Windows the
+-/// virtual display driver's host, which encodes for us. Linux names a process by its `comm`.
++/// This process, the other hosts, the capture worker and the virtual display driver's host
++/// encode for us. Linux names a process by its `comm`.
+ fn is_ours(pid: u32, name: Option<&str>) -> bool {
+     pid == std::process::id()
+         || name.is_some_and(|n| {
+             n.eq_ignore_ascii_case("WUDFHost.exe")
+                 || n.eq_ignore_ascii_case("punktfunk-host.exe")
++                || n.eq_ignore_ascii_case("punktfunk-capture-worker.exe")
+                 || n == "punktfunk-host"
+         })
+ }
+@@ -270,6 +271,8 @@ mod tests {
+     fn ours_is_our_pid_or_the_driver_host() {
+         assert!(is_ours(std::process::id(), None));
+         assert!(is_ours(1, Some("wudfhost.exe")));
++        assert!(is_ours(1, Some("punktfunk-capture-worker.exe")));
++        assert!(is_ours(1, Some("PUNKTFUNK-CAPTURE-WORKER.EXE")));
+         assert!(is_ours(1, Some("punktfunk-host")), "a seat's host on Linux");
+         assert!(!is_ours(1, Some("NVIDIA Overlay.exe")));
+         assert!(!is_ours(1, None));
 diff --git a/crates/host/punktfunk-host/src/vdisplay.rs b/crates/host/punktfunk-host/src/vdisplay.rs
-index b9efaad..06dea7c 100644
+index b9efaad55..06dea7c79 100644
 --- a/crates/host/punktfunk-host/src/vdisplay.rs
 +++ b/crates/host/punktfunk-host/src/vdisplay.rs
 @@ -20,13 +20,26 @@ pub(crate) fn resolve_screen(
@@ -3058,7 +3744,7 @@ index b9efaad..06dea7c 100644
      #[cfg(target_os = "linux")]
 diff --git a/crates/host/punktfunk-host/src/windows/accio_identity.rs b/crates/host/punktfunk-host/src/windows/accio_identity.rs
 new file mode 100644
-index 0000000..9fd4b68
+index 000000000..9fd4b68c6
 --- /dev/null
 +++ b/crates/host/punktfunk-host/src/windows/accio_identity.rs
 @@ -0,0 +1,289 @@
@@ -3352,7 +4038,7 @@ index 0000000..9fd4b68
 +    }
 +}
 diff --git a/crates/host/punktfunk-host/src/windows/capture_worker.rs b/crates/host/punktfunk-host/src/windows/capture_worker.rs
-index 031080f..4b6df7e 100644
+index 031080f01..4b6df7ec5 100644
 --- a/crates/host/punktfunk-host/src/windows/capture_worker.rs
 +++ b/crates/host/punktfunk-host/src/windows/capture_worker.rs
 @@ -13,17 +13,67 @@ use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
@@ -3646,7 +4332,7 @@ index 031080f..4b6df7e 100644
 +    }
 +}
 diff --git a/crates/host/punktfunk-host/src/windows/entry.rs b/crates/host/punktfunk-host/src/windows/entry.rs
-index f52dd49..5518ebe 100644
+index f52dd49f5..5518ebea8 100644
 --- a/crates/host/punktfunk-host/src/windows/entry.rs
 +++ b/crates/host/punktfunk-host/src/windows/entry.rs
 @@ -32,8 +32,12 @@ pub(crate) fn preflight(management_cli: bool) {
@@ -3664,7 +4350,7 @@ index f52dd49..5518ebe 100644
      crate::vdisplay::manager::claim_instance_eagerly();
      // Re-enable PnP monitors a prior Exclusive session disabled and never restored.
 diff --git a/crates/host/punktfunk-host/src/windows/idd.rs b/crates/host/punktfunk-host/src/windows/idd.rs
-index fde6013..6c50561 100644
+index fde6013a0..6c50561e1 100644
 --- a/crates/host/punktfunk-host/src/windows/idd.rs
 +++ b/crates/host/punktfunk-host/src/windows/idd.rs
 @@ -64,10 +64,11 @@ pub(crate) fn capture_virtual_output(
@@ -3713,7 +4399,7 @@ index fde6013..6c50561 100644
              },
          )
 diff --git a/crates/host/punktfunk-host/src/windows/mod.rs b/crates/host/punktfunk-host/src/windows/mod.rs
-index 6ec78ec..31a926a 100644
+index 6ec78ecfb..31a926a75 100644
 --- a/crates/host/punktfunk-host/src/windows/mod.rs
 +++ b/crates/host/punktfunk-host/src/windows/mod.rs
 @@ -4,6 +4,7 @@
@@ -3725,7 +4411,7 @@ index 6ec78ec..31a926a 100644
  pub(crate) mod entry;
  // The IDD-push manager's session touch points; every other OS gets the no-op twin in `main.rs`.
 diff --git a/include/punktfunk_core.h b/include/punktfunk_core.h
-index 28f3777..32f3ba1 100644
+index 28f3777a3..32f3ba181 100644
 --- a/include/punktfunk_core.h
 +++ b/include/punktfunk_core.h
 @@ -492,7 +492,7 @@
@@ -3781,7 +4467,7 @@ index 28f3777..32f3ba1 100644
  // Compositor the host resolved (`PUNKTFUNK_COMPOSITOR_*`; Welcome echo of
  // [`punktfunk_connect_ex`]). `AUTO` = a host that didn't say. Stock gamescope's
 diff --git a/packaging/windows/drivers/pf-vdisplay/src/encode/mod.rs b/packaging/windows/drivers/pf-vdisplay/src/encode/mod.rs
-index 3504f2a..5f13266 100644
+index 3504f2a5c..5f132665f 100644
 --- a/packaging/windows/drivers/pf-vdisplay/src/encode/mod.rs
 +++ b/packaging/windows/drivers/pf-vdisplay/src/encode/mod.rs
 @@ -250,19 +250,3 @@ fn reset(monitor: &Arc<Monitor>, session: &Arc<EncodeSession>, wire_seq_base: u3
