@@ -57,6 +57,8 @@ jobs:
           $PSNativeCommandUseErrorActionPreference = $true
           $source = "$env:RUNNER_TEMP/accio-punktfunk/Cargo.toml"
           cargo +1.96.0 test --manifest-path $source --locked --target x86_64-pc-windows-msvc -p pf-encode-session --lib drive::tests
+          cargo +1.96.0 test --manifest-path $source --locked --target x86_64-pc-windows-msvc -p pf-encode-core --features nvenc --lib picture_stats
+          cargo +1.96.0 test --manifest-path $source --locked --target x86_64-pc-windows-msvc -p punktfunk-host --no-default-features --features nvenc,qsv --bin punktfunk-host native::wire_mtu::tests
           cargo +1.96.0 test --manifest-path $source --locked --target x86_64-pc-windows-msvc -p pf-capture --lib au_assembly::tests
           cargo +1.96.0 test --manifest-path $source --locked --target x86_64-pc-windows-msvc -p punktfunk-host --no-default-features --features nvenc,qsv --bin punktfunk-host native::stream::encode::tests
           cargo +1.96.0 test --manifest-path $source --locked --target x86_64-pc-windows-msvc -p punktfunk-host --no-default-features --features nvenc,qsv --bin punktfunk-host telemetry::encoder_sessions::tests

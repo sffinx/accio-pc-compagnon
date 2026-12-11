@@ -415,6 +415,12 @@ fn session_ecran_natif(args: &[String]) -> Result<(), String> {
         let moniteur = ecran_virtuel::cible_capture(session.mode.ok_or("mode absent")?)?;
         return ecran_session::ecrire_json(&sortie, &serde_json::json!({"moniteur": moniteur}));
     }
+    // Le moteur tient déjà le verrou de session et a libéré la capture précédente.
+    // Ne jamais appliquer le nouveau mode sur le nom de la sortie en cours de retrait.
+    if session.doit_recreer_sortie(&definition) {
+        ecran_virtuel::preparer_fin_native()?;
+        session_ecran_pour(&["fin".into()], None)?;
+    }
     session_ecran_pour(
         &["debut".into(), largeur.clone(), hauteur.clone(), hz.clone()],
         Some(&nom),

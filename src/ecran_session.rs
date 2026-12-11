@@ -102,6 +102,16 @@ pub struct Session {
     pub connexions: BTreeMap<String, i64>,
 }
 
+impl Session {
+    /// Le pilote annonce un seul mode à son activation. Une sortie gardée pour la
+    /// reconnexion ne peut pas servir un autre mode sans repasser par la fin normale.
+    pub fn doit_recreer_sortie(&self, definition: &str) -> bool {
+        self.active
+            && matches!(self.mode, Some(Mode::Eteint | Mode::Cote | Mode::Meme))
+            && self.definition.as_deref() != Some(definition)
+    }
+}
+
 const FICHIER_CHOIX: &str = "choix-ecran.json";
 const FICHIER_ETAT: &str = "etat-ecran.json";
 const FICHIER_SESSION: &str = "session.json";
@@ -268,6 +278,28 @@ mod tests {
             hauteur: 1440,
             ..Default::default()
         }
+    }
+
+    #[test]
+    fn reconnexion_change_de_cadence_ou_de_definition() {
+        let ancien = "1920 × 1080 à 120 Hz";
+        let nouveau = "1920 × 1080 à 240 Hz";
+        let mut session = super::Session {
+            active: true,
+            definition: Some(ancien.into()),
+            ..Default::default()
+        };
+        for mode in [Mode::Eteint, Mode::Cote, Mode::Meme] {
+            session.mode = Some(mode);
+            assert!(!session.doit_recreer_sortie(ancien));
+            assert!(session.doit_recreer_sortie(nouveau));
+            assert!(session.doit_recreer_sortie("2560 × 1440 à 120 Hz"));
+        }
+        session.mode = Some(Mode::Telquel);
+        assert!(!session.doit_recreer_sortie(nouveau));
+        session.mode = Some(Mode::Eteint);
+        session.active = false;
+        assert!(!session.doit_recreer_sortie(nouveau));
     }
 
     #[test]

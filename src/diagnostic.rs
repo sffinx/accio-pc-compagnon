@@ -58,6 +58,8 @@ pub fn session_moteur(ligne: &str) -> bool {
         "wire egress",
         "speed-test probe",
         "drive: win_ms=",
+        "Qualité NVENC synchrone",
+        "Géométrie des paquets vidéo",
         "Cadence vidéo et budget d’encodage",
         "Demande de débit adaptatif",
         "Débit de l’encodeur confirmé",
@@ -708,6 +710,8 @@ mod tests {
             "INFO encode behind cadence chain_us=3000 budget_us=8333",
             "INFO speed-test probe burst complete bytes_sent=8000000",
             "INFO wire egress bytes_sent=8000000",
+            "INFO Qualité NVENC synchrone frames=600 qp_mean=24.2 qp_max=37",
+            "INFO Géométrie des paquets vidéo shard_payload=1206 udp_bytes=1252",
             "INFO encode: eased to the fastest preset",
         ] {
             assert!(super::session_moteur(ligne), "{ligne}");

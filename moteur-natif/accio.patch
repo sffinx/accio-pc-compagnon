@@ -1033,19 +1033,83 @@ index 000000000..cb86a3f67
 +    1 // NV_ENC_ERR_NO_ENCODE_DEVICE
 +}
 diff --git a/crates/host/pf-encode-core/src/nvenc_session.rs b/crates/host/pf-encode-core/src/nvenc_session.rs
-index fb26b88e9..6dec3a7fd 100644
+index fb26b88e9..733939a09 100644
 --- a/crates/host/pf-encode-core/src/nvenc_session.rs
 +++ b/crates/host/pf-encode-core/src/nvenc_session.rs
-@@ -1597,6 +1597,8 @@ impl NvSession {
+@@ -475,9 +475,49 @@ impl Default for Live {
+     }
+ }
+ 
++// Une fenêtre par session et seulement les images dont NVENC a fourni le résultat.
++// Le chemin asynchrone ou par tranches ne lit jamais un QP global périmé.
++#[derive(Default)]
++struct PictureStats {
++    since: Option<Instant>,
++    frames: u64,
++    keys: u64,
++    qp_sum: u64,
++    qp_max: u32,
++    bytes: u64,
++    max_bytes: usize,
++}
++
++impl PictureStats {
++    fn record(&mut self, now: Instant, bytes: usize, qp: u32, key: bool) {
++        let start = *self.since.get_or_insert(now);
++        self.frames += 1;
++        self.keys += u64::from(key);
++        self.qp_sum += u64::from(qp);
++        self.qp_max = self.qp_max.max(qp);
++        self.bytes += bytes as u64;
++        self.max_bytes = self.max_bytes.max(bytes);
++        let elapsed = now.saturating_duration_since(start);
++        if elapsed >= Duration::from_secs(10) {
++            tracing::info!(
++                win_ms = elapsed.as_millis() as u64,
++                frames = self.frames,
++                keys = self.keys,
++                qp_mean = self.qp_sum as f64 / self.frames as f64,
++                qp_max = self.qp_max,
++                bytes_mean = self.bytes / self.frames,
++                bytes_max = self.max_bytes,
++                "Qualité NVENC synchrone"
++            );
++            *self = Self::default();
++        }
++    }
++}
++
+ /// The settings and the logic both direct-NVENC backends run, around the [`Live`] session.
+ /// See the module docs for the invariant its private fields carry.
+ pub struct NvSession {
++    picture_stats: PictureStats,
+     api: &'static EncodeApi,
+     live: Live,
+     pub codec: Codec,
+@@ -584,6 +624,7 @@ impl NvSession {
+         Self {
+             api,
+             live: Live::default(),
++            picture_stats: PictureStats::default(),
+             codec,
+             codec_guid: super::nvenc_core::codec_guid(codec),
+             preset: crate::knobs::get().nvenc_preset.max(1),
+@@ -1597,10 +1638,14 @@ impl NvSession {
          };
          let data = crate::au_pool::copied(lock.bytes());
          let keyframe = lock.keyframe();
-+        crate::nvenc_core::LAST_AVG_QP
-+            .store(lock.info().frameAvgQP, std::sync::atomic::Ordering::Relaxed);
++        let qp = lock.info().frameAvgQP;
++        crate::nvenc_core::LAST_AVG_QP.store(qp, std::sync::atomic::Ordering::Relaxed);
          let unlocked = lock.unlock();
          // SAFETY: the mapping for this retired encode, unmapped once.
          unsafe { self.unmap(p.map) };
-@@ -1854,6 +1856,16 @@ impl NvSession {
+         unlocked.map_err(|e| nvenc_status::call_err("unlock_bitstream", e))?;
++        self.picture_stats
++            .record(Instant::now(), data.len(), qp, keyframe);
+         // Sync depth-1: the lock blocked until the ASIC finished.
+         self.feed_split_arbiter();
+         let data = self.av1_hdr_obus(data, keyframe);
+@@ -1854,6 +1899,19 @@ impl NvSession {
      /// Retarget the live session in place: no reset, no IDR, same init params but the rate.
      /// Clamps to the cached codec-level ceiling first, so an overshoot does not bounce into a
      /// rebuild. `false` = the caller rebuilds, which owns the clamp search.
@@ -1054,7 +1118,10 @@ index fb26b88e9..6dec3a7fd 100644
 +        if self.preset <= 1 {
 +            return false;
 +        }
-+        tracing::info!(from = self.preset, "NVENC: frames late at this preset — P1 from now on");
++        tracing::info!(
++            from = self.preset,
++            "NVENC: frames late at this preset — P1 from now on"
++        );
 +        self.preset = 1;
 +        true
 +    }
@@ -1062,6 +1129,28 @@ index fb26b88e9..6dec3a7fd 100644
      pub fn reconfigure_bitrate(&mut self, bps: u64) -> bool {
          if !self.inited {
              // No live session yet: the lazy open runs at the new rate.
+@@ -2126,6 +2184,21 @@ mod recovery_tests {
+     use crate::rfi::plan_tests::{check, nvenc, sweep, Au, Model, NVENC, NVENC_NO_WAVE};
+     use crate::Acked;
+ 
++    #[test]
++    fn picture_stats_are_per_session_and_expire() {
++        let mut stats = PictureStats::default();
++        let now = Instant::now();
++        stats.record(now, 123, 30, true);
++        stats.record(now, 77, 20, false);
++        assert_eq!(
++            (stats.frames, stats.keys, stats.bytes, stats.max_bytes),
++            (2, 1, 200, 123)
++        );
++        assert_eq!((stats.qp_sum, stats.qp_max), (50, 30));
++        stats.record(now + Duration::from_secs(10), 80, 21, false);
++        assert_eq!((stats.frames, stats.qp_max, stats.max_bytes), (0, 0, 0));
++    }
++
+     macro_rules! accept {
+         ($($name:ident($($arg:ty),*);)*) => {$(
+             unsafe extern "C" fn $name($(_: $arg),*) -> nv::NVENCSTATUS {
 diff --git a/crates/host/pf-encode-session/src/drive.rs b/crates/host/pf-encode-session/src/drive.rs
 index 80d168377..b3aee75b1 100644
 --- a/crates/host/pf-encode-session/src/drive.rs
@@ -3575,6 +3664,78 @@ index bfbc049ba..a882a909b 100644
              #[cfg(target_os = "macos")]
              framing: intent.framing(),
          },
+diff --git a/crates/host/punktfunk-host/src/native/wire_mtu.rs b/crates/host/punktfunk-host/src/native/wire_mtu.rs
+index 52e0399cd..e7eedb714 100644
+--- a/crates/host/punktfunk-host/src/native/wire_mtu.rs
++++ b/crates/host/punktfunk-host/src/native/wire_mtu.rs
+@@ -212,7 +212,26 @@ pub(super) async fn negotiated_shard_payload(
+             );
+         }
+     }
+-    resolve(env, learned_budget, jumbo, peer)
++    let resolved = resolve(env, learned_budget, jumbo, peer);
++    let payload = relay_payload(peer, crate::embedded::enabled(), resolved);
++    tracing::info!(
++        shard_payload = payload,
++        udp_bytes = sealed_datagram_bytes(payload),
++        resolved_udp_bytes = sealed_datagram_bytes(resolved),
++        "Géométrie des paquets vidéo"
++    );
++    payload
++}
++
++// Le pont intégré termine sur la boucle locale. Derrière lui, tsnet utilise une MTU
++// IP de 1280 octets. Un datagramme plus grand fragmente avant même la FEC du lien.
++// Garder toute limite plus stricte négociée par le transport.
++fn relay_payload(peer: IpAddr, embedded: bool, payload: usize) -> usize {
++    if embedded && peer.to_canonical().is_loopback() {
++        payload.min(shard_payload_for_wire_mtu(1280, peer))
++    } else {
++        payload
++    }
+ }
+ 
+ /// Redeemable jumbo verdict: same operator target, inside the TTL. A miss
+@@ -551,6 +570,10 @@ impl Watch {
+         let Some(to) = grow_to(settled, self.start, self.current, jumbo, peer) else {
+             return;
+         };
++        let to = relay_payload(peer, crate::embedded::enabled(), to);
++        if to <= self.current {
++            return;
++        }
+         let Some(r) = self.reneg.as_mut() else {
+             return;
+         };
+@@ -647,6 +670,28 @@ mod tests {
+         proven_udp_budget: None,
+         clamped_udp_budget: None,
+     };
++    #[test]
++    fn embedded_relay_avoids_ip_fragments_without_limiting_a_direct_session() {
++        for (addr, udp) in [
++            ("127.0.0.1", 1252),
++            ("::ffff:127.0.0.1", 1252),
++            ("::1", 1232),
++        ] {
++            let peer: IpAddr = addr.parse().expect("adresse de test");
++            let payload = mtu1500_shard_payload_for(peer);
++            assert_eq!(
++                sealed_datagram_bytes(relay_payload(peer, true, payload)),
++                udp
++            );
++            assert_eq!(relay_payload(peer, true, 1100), 1100);
++            assert_eq!(relay_payload(peer, false, payload), payload);
++        }
++        for peer in [V4, V6] {
++            let payload = mtu1500_shard_payload_for(peer);
++            assert_eq!(relay_payload(peer, true, payload), payload);
++        }
++    }
++
+     fn proven_jumbo() -> JumboStart {
+         JumboStart {
+             target_wire_mtu: Some(9000),
 diff --git a/crates/host/punktfunk-host/src/native_pairing.rs b/crates/host/punktfunk-host/src/native_pairing.rs
 index 37945cf80..3566694ca 100644
 --- a/crates/host/punktfunk-host/src/native_pairing.rs
