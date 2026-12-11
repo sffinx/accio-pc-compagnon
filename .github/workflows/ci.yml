@@ -50,6 +50,16 @@ jobs:
           cargo +1.96.0 test --manifest-path $source --locked --target x86_64-pc-windows-msvc -p punktfunk-host --no-default-features --features nvenc,qsv --bin punktfunk-host windows::accio_identity::tests
           cargo +1.96.0 test --manifest-path $source --locked --target x86_64-pc-windows-msvc -p punktfunk-host --no-default-features --features nvenc,qsv --bin punktfunk-host windows::accio_identity::tests::persisted_identity_survives_reload_without_plaintext_or_rotation -- --ignored --exact
           cargo +1.96.0 test --manifest-path $source --locked --target x86_64-pc-windows-msvc -p punktfunk-host --no-default-features --features nvenc,qsv --bin punktfunk-host native_clients_expose_current_and_pending_credentials
+      - name: Cadence vidéo, horodatage et diagnostic encodeur
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          $source = "$env:RUNNER_TEMP/accio-punktfunk/Cargo.toml"
+          cargo +1.96.0 test --manifest-path $source --locked --target x86_64-pc-windows-msvc -p pf-encode-session --lib drive::tests
+          cargo +1.96.0 test --manifest-path $source --locked --target x86_64-pc-windows-msvc -p pf-capture --lib au_assembly::tests
+          cargo +1.96.0 test --manifest-path $source --locked --target x86_64-pc-windows-msvc -p punktfunk-host --no-default-features --features nvenc,qsv --bin punktfunk-host native::stream::encode::tests
+          cargo +1.96.0 test --manifest-path $source --locked --target x86_64-pc-windows-msvc -p punktfunk-host --no-default-features --features nvenc,qsv --bin punktfunk-host telemetry::encoder_sessions::tests
       - name: Construire le moteur et la capture
         shell: pwsh
         run: |

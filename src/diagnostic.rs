@@ -26,6 +26,8 @@ pub struct Journal {
     pub chemin: PathBuf,
     /// Dernières lignes gardées
     pub lignes: usize,
+    /// Fenêtre relative à la dernière date du journal, quand il est horodaté.
+    pub secondes: Option<u64>,
     /// Lignes retenues (avant nettoyage)
     pub filtre: fn(&str) -> bool,
 }
@@ -44,7 +46,7 @@ pub fn toutes_les_lignes(_: &str) -> bool {
 }
 
 /// Lignes du moteur qui décrivent une session : poignée de main, mode d'écran, encodeur,
-/// rythme d'envoi, santé du lien, avertissements et erreurs
+/// rythme d'envoi, débit demandé et appliqué, santé du lien, avertissements et erreurs
 pub fn session_moteur(ligne: &str) -> bool {
     [
         "handshake complete",
@@ -53,6 +55,25 @@ pub fn session_moteur(ligne: &str) -> bool {
         "encoder open backend",
         "pacing at the link rate",
         "link health",
+        "wire egress",
+        "speed-test probe",
+        "drive: win_ms=",
+        "Cadence vidéo et budget d’encodage",
+        "Demande de débit adaptatif",
+        "Débit de l’encodeur confirmé",
+        "encoder bitrate",
+        "encoder rebuilt at new bitrate",
+        "mid-stream bitrate change requested",
+        "bitrate climb refused",
+        "encoder ceiling",
+        "encode behind cadence",
+        "encode cadence recovered",
+        "adaptive FEC moved",
+        "encode: eased to the fastest preset",
+        "NVENC: frames late at this preset",
+        "forcing keyframe (client decode recovery)",
+        "forcing the keyframe a cooldown held back",
+        "4:4:4 left out",
         " WARN ",
         " ERROR ",
     ]
@@ -61,8 +82,9 @@ pub fn session_moteur(ligne: &str) -> bool {
 }
 
 /// Encodage de la dernière minute de session, d'après les relevés « drive: » du moteur (un toutes
-/// les 10 s) : temps moyen par image et part des images encodées après leur échéance. Vaut pour
-/// toute carte (NVIDIA, AMD, Intel) : une carte qui ne suit pas le rythme se voit ici.
+/// les 10 s) : temps moyen par image et part des images encodées après leur échéance. Le nombre
+/// d'encodages terminés prime sur les soumissions des anciens journaux ; jamais les fragments
+/// d'une même image. Un retard ne suffit pas à attribuer sa cause à la carte graphique.
 pub fn resume_encodage(journal: &str) -> Option<String> {
     let champ = |ligne: &str, cle: &str| -> Option<u64> {
         let debut = ligne.find(cle)? + cle.len();
@@ -77,7 +99,7 @@ pub fn resume_encodage(journal: &str) -> Option<String> {
         .filter(|l| l.contains("drive: win_ms="))
         .filter_map(|l| {
             Some((
-                champ(l, " published=")?,
+                champ(l, " encoded=").or_else(|| champ(l, " submits="))?,
                 champ(l, " over=")?,
                 champ(l, "enc_us mean=")?,
             ))
@@ -96,7 +118,7 @@ pub fn resume_encodage(journal: &str) -> Option<String> {
         "Encodage, dernière minute de session : {:.1} ms par image, {part} % des images en retard{}",
         moyenne_us as f64 / 1000.0,
         if part >= 25 {
-            " (la carte graphique ne suit pas le rythme demandé)"
+            " (rythme d’encodage insuffisant, cause à confirmer)"
         } else {
             ""
         }
@@ -358,9 +380,7 @@ pub fn rediger(contenu: &Contenu) -> String {
         match std::fs::read(&j.chemin) {
             Ok(octets) => {
                 let texte = String::from_utf8_lossy(&octets);
-                let retenues: Vec<&str> = texte.lines().filter(|l| (j.filtre)(l)).collect();
-                let debut = retenues.len().saturating_sub(j.lignes);
-                for l in &retenues[debut..] {
+                for l in dernieres_lignes(&texte, j) {
                     if let Some(propre) = nettoyer(l, &contenu.masques) {
                         let _ = writeln!(r, "{propre}");
                     }
@@ -373,6 +393,81 @@ pub fn rediger(contenu: &Contenu) -> String {
         }
     }
     r
+}
+
+/// Les dernières lignes retenues, dans la fenêtre du journal plutôt que celle de l'export.
+/// Les lignes sans date restent soumises au plafond de lignes ; aucune erreur n'est cachée.
+fn dernieres_lignes<'a>(texte: &'a str, journal: &Journal) -> Vec<&'a str> {
+    let debut = journal.secondes.and_then(|secondes| {
+        texte
+            .lines()
+            .rev()
+            .find_map(date_journal)
+            .map(|fin| fin.saturating_sub(secondes))
+    });
+    let mut retenues: Vec<_> = texte
+        .lines()
+        .filter(|l| (journal.filtre)(l))
+        .filter(|l| match (debut, date_journal(l)) {
+            (Some(debut), Some(date)) => date >= debut,
+            _ => true,
+        })
+        .rev()
+        .take(journal.lignes)
+        .collect();
+    retenues.reverse();
+    retenues
+}
+
+/// Date UTC du préfixe RFC 3339 du moteur, à la seconde. Un préfixe inconnu conserve la
+/// borne en nombre de lignes ; aucune zone locale n'est supposée.
+fn date_journal(ligne: &str) -> Option<u64> {
+    let date = ligne.split_whitespace().next()?;
+    let fin = date.get(19..)?;
+    let fraction = fin.strip_prefix('.').and_then(|s| s.strip_suffix('Z'));
+    if fin != "Z"
+        && !fraction.is_some_and(|s| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit()))
+    {
+        return None;
+    }
+    let p = date.as_bytes().get(..19)?;
+    if p[4] != b'-' || p[7] != b'-' || p[10] != b'T' || p[13] != b':' || p[16] != b':' {
+        return None;
+    }
+    let entier = |debut: usize, fin: usize| -> Option<u64> {
+        let s = std::str::from_utf8(&p[debut..fin]).ok()?;
+        s.parse().ok()
+    };
+    let (an, mois, jour) = (entier(0, 4)?, entier(5, 7)?, entier(8, 10)?);
+    let (heure, minute, seconde) = (entier(11, 13)?, entier(14, 16)?, entier(17, 19)?);
+    if an == 0 || !(1..=12).contains(&mois) || heure >= 24 || minute >= 60 || seconde >= 60 {
+        return None;
+    }
+    let bissextile = an.is_multiple_of(4) && (!an.is_multiple_of(100) || an.is_multiple_of(400));
+    let longueurs = [
+        31,
+        28 + u64::from(bissextile),
+        31,
+        30,
+        31,
+        30,
+        31,
+        31,
+        30,
+        31,
+        30,
+        31,
+    ];
+    if jour == 0 || jour > longueurs[(mois - 1) as usize] {
+        return None;
+    }
+    let avant = an - 1;
+    let jours = 365 * avant + avant / 4 - avant / 100
+        + avant / 400
+        + longueurs[..(mois - 1) as usize].iter().sum::<u64>()
+        + jour
+        - 1;
+    Some(((jours * 24 + heure) * 60 + minute) * 60 + seconde)
 }
 
 /// Ligne sans donnée personnelle, ou `None` si elle parle d'un code ou d'un mot de passe
@@ -535,8 +630,20 @@ mod tests {
         let r = super::resume_encodage(journal).unwrap_or_default();
         assert!(r.contains("9.5 ms"), "{r}");
         assert!(r.contains("71 %"), "{r}");
-        assert!(r.contains("ne suit pas"), "{r}");
+        assert!(r.contains("cause à confirmer"), "{r}");
         assert!(super::resume_encodage("rien").is_none());
+    }
+
+    #[test]
+    fn fragments_et_encodages_non_publies_ne_faussent_pas_la_part_de_retards() {
+        let journal = "drive: win_ms=10000 published=60 chunks=120 encoded=100 submits=101 enc_us mean=5000 over=20";
+        let r = super::resume_encodage(journal).unwrap_or_default();
+        assert!(r.contains("20 %"), "{r}");
+        assert!(!r.contains("cause à confirmer"), "{r}");
+        // Un ancien relevé publiait le nombre de fragments : ses soumissions sont le seul
+        // dénominateur disponible pour les encodages. Elles ne valent pas 120 images.
+        let ancien = "drive: win_ms=10000 published=120 submits=100 enc_us mean=5000 over=20";
+        assert_eq!(super::resume_encodage(ancien), Some(r));
     }
 
     use super::*;
@@ -592,6 +699,20 @@ mod tests {
 
     #[test]
     fn lignes_de_session_du_moteur_retenues() {
+        for ligne in [
+            "INFO drive: win_ms=10000 encoder_kbps=22000 published=1200 composed=800 topoff=400",
+            "INFO Cadence vidéo et budget d’encodage stream_mhz=120000 panel_mhz=240000",
+            "INFO Demande de débit adaptatif requested_kbps=20000 resolved_kbps=20000 reason=Granted",
+            "INFO encoder bitrate reconfigured in place from_kbps=30000 to_kbps=20000",
+            "INFO Débit de l’encodeur confirmé requested_kbps=2000 applied_kbps=1800 accepted=true",
+            "INFO encode behind cadence chain_us=3000 budget_us=8333",
+            "INFO speed-test probe burst complete bytes_sent=8000000",
+            "INFO wire egress bytes_sent=8000000",
+            "INFO encode: eased to the fastest preset",
+        ] {
+            assert!(super::session_moteur(ligne), "{ligne}");
+            assert_eq!(super::nettoyer(ligne, &[]).as_deref(), Some(ligne));
+        }
         assert!(super::session_moteur(
             "2026-12-10T11:13:53Z  INFO pf_encode_win::nvenc: NVENC D3D11 session: 2442x1230@60"
         ));
@@ -600,8 +721,46 @@ mod tests {
         ));
         assert!(super::session_moteur("2026-12-10T11:14:50Z  WARN x: y"));
         assert!(!super::session_moteur(
-            "2026-12-10T11:13:51Z  INFO punktfunk_host::native::stream: speed-test probe"
+            "2026-12-10T11:13:51Z  INFO punktfunk_host::native::stream: unrelated message"
         ));
+    }
+
+    #[test]
+    fn fenetre_du_moteur_bornee_meme_a_minuit() {
+        let texte = "2026-12-10T23:55:58Z INFO ancien\n2026-12-10T23:55:59.123Z INFO borne\n2026-12-11T00:01:00Z INFO recent\n2026-12-11T00:01:59Z INFO fin\n";
+        let mut journal = Journal {
+            titre: "Moteur",
+            chemin: PathBuf::new(),
+            lignes: 720,
+            secondes: Some(360),
+            filtre: toutes_les_lignes,
+        };
+        let retenues = dernieres_lignes(texte, &journal);
+        assert_eq!(retenues.len(), 3);
+        assert!(retenues[0].ends_with("borne"));
+        journal.lignes = 2;
+        assert_eq!(dernieres_lignes(texte, &journal), &retenues[1..]);
+        assert_eq!(
+            dernieres_lignes("avant\npendant\napres\n", &journal),
+            ["pendant", "apres"]
+        );
+    }
+
+    #[test]
+    fn dates_du_journal_valides_sans_supposer_de_zone() {
+        let avant = date_journal("2028-02-29T23:59:59Z INFO");
+        let apres = date_journal("2028-03-01T00:00:00Z INFO");
+        assert_eq!(apres.zip(avant).map(|(a, b)| a - b), Some(1));
+        for invalide in [
+            "2027-02-29T12:00:00Z",
+            "2026-06-31T12:00:00Z",
+            "2026-12-11T24:00:00Z",
+            "2026-12-11T00:00:00+01:00",
+            "é",
+            "2026-12-11",
+        ] {
+            assert_eq!(date_journal(invalide), None, "{invalide}");
+        }
     }
 
     #[test]
@@ -642,12 +801,14 @@ mod tests {
                     titre: "Service",
                     chemin: journal,
                     lignes: 3,
+                    secondes: None,
                     filtre: toutes_les_lignes,
                 },
                 Journal {
                     titre: "Absent",
                     chemin: d.join("absent.log"),
                     lignes: 3,
+                    secondes: None,
                     filtre: toutes_les_lignes,
                 },
             ],
