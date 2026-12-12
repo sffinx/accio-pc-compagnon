@@ -3372,8 +3372,37 @@ index ce796adcd..2b78719ae 100644
      let must_arrive = matches!(
          ev.kind,
          InputKind::KeyUp | InputKind::MouseButtonUp | InputKind::TouchUp | InputKind::TextInput
+diff --git a/crates/host/punktfunk-host/src/native/geometry.rs b/crates/host/punktfunk-host/src/native/geometry.rs
+index 722f71ddc..569678222 100644
+--- a/crates/host/punktfunk-host/src/native/geometry.rs
++++ b/crates/host/punktfunk-host/src/native/geometry.rs
+@@ -587,6 +587,7 @@ pub(crate) mod tests {
+         verdict: crate::native::tests::Verdict,
+     }
+ 
++    // The Windows capture worker forwards the cursor separately on mirrors and joins.
+     #[rustfmt::skip]
+     fn tenures() -> Vec<TenureRow> {
+         use crate::native::tests::Verdict::Wanted;
+@@ -608,13 +609,13 @@ pub(crate) mod tests {
+                 os(true, true, None, (true, true), true, IddPush), Wanted),
+             row(JoinerHeld, (false, false, true, false, false),
+                 os(false, false, None, (false, true), true, Portal),
+-                os(false, false, None, (false, true), false, Wgc), Wanted),
++                os(false, false, None, (false, true), true, Wgc), Wanted),
+             row(JoinerAlone, (false, false, true, false, false),
+                 os(true, true, Some((Build::Once, true)), (false, true), true, Portal),
+-                os(false, false, None, (false, true), false, Wgc), Wanted),
++                os(false, false, None, (false, true), true, Wgc), Wanted),
+             row(Mirror, (true, false, false, false, true),
+                 os(false, false, once(), (false, false), true, Portal),
+-                os(false, false, once(), (false, false), false, Wgc), Wanted),
++                os(false, false, once(), (false, false), true, Wgc), Wanted),
+         ]
+     }
+ 
 diff --git a/crates/host/punktfunk-host/src/native/handshake.rs b/crates/host/punktfunk-host/src/native/handshake.rs
-index 0a414eea1..9dcdaf640 100644
+index 0a414eea1..23eb13f4c 100644
 --- a/crates/host/punktfunk-host/src/native/handshake.rs
 +++ b/crates/host/punktfunk-host/src/native/handshake.rs
 @@ -400,8 +400,10 @@ pub(super) fn cursor_forward(
@@ -3388,7 +3417,33 @@ index 0a414eea1..9dcdaf640 100644
      }
      #[cfg(target_os = "macos")]
      {
-@@ -717,6 +719,28 @@ pub(super) async fn negotiate(
+@@ -633,6 +635,16 @@ impl SessionTerms {
+     }
+ }
+ 
++/// Accio opens an external monitor after the companion prepares it. The screen
++/// advertised before preparation can still be Own when the previous monitor is off.
++fn captures_monitor(screen: Option<&ScreenEcho>, accio: bool) -> bool {
++    match screen {
++        Some(ScreenEcho::Monitor(_)) => true,
++        Some(ScreenEcho::Own) => accio,
++        Some(ScreenEcho::Shared) | None => false,
++    }
++}
++
+ /// `ClientHello` → `ServerHello` → `Ready`. Borrows the control streams; the caller keeps them
+ /// for mid-stream renegotiation. A joiner that can't stream the owner's HDR display, or the
+ /// format of a capture it shares, is refused before `ServerHello`.
+@@ -673,7 +685,7 @@ pub(super) async fn negotiate(
+     let fit = punktfunk_core::video_fit::VideoFit::from_wire(hello.video_fit);
+     let tenure = Tenure::of(
+         joined.as_ref().map(|(_, view)| (fit, *view)),
+-        matches!(screen, Some(ScreenEcho::Monitor(_))),
++        captures_monitor(screen.as_ref(), cfg!(windows) && crate::embedded::enabled()),
+     );
+     let joined = joined.map(|(display, _)| display);
+     hello.mode = deliverable_rate(
+@@ -717,6 +729,28 @@ pub(super) async fn negotiate(
          chroma,
          ..
      } = verdict;
@@ -3417,7 +3472,7 @@ index 0a414eea1..9dcdaf640 100644
      if owner_stream
          .is_some_and(|o| crate::vdisplay::admission::joined_hdr(o, session_hdr).is_none())
      {
-@@ -2209,6 +2233,13 @@ fn pcm_parts(n: &Negotiation<'_>) -> bool {
+@@ -2209,11 +2243,48 @@ fn pcm_parts(n: &Negotiation<'_>) -> bool {
              .has(punktfunk_core::quic::v2::registry::FEATURE_PCM_PARTS)
  }
  
@@ -3431,7 +3486,42 @@ index 0a414eea1..9dcdaf640 100644
  #[cfg(test)]
  pub(crate) mod tests {
      use super::*;
-@@ -2788,6 +2819,15 @@ pub(crate) mod tests {
+     use punktfunk_core::audio::pcm;
+ 
++    #[cfg(windows)]
++    #[test]
++    fn accio_monitor_keeps_the_worker_cursor_when_the_previous_screen_is_off() {
++        let own = Some(ScreenEcho::Own);
++        let monitor = Some(ScreenEcho::Monitor("display".into()));
++        let encoder = crate::encode::resolve();
++        let caps = punktfunk_core::quic::CLIENT_CAP_CURSOR;
++        for screen in [own.as_ref(), monitor.as_ref()] {
++            let tenure = Tenure::of(None, captures_monitor(screen, true));
++            assert!(tenure.mirrors());
++            let offer = |client| {
++                cursor_forward(
++                    client,
++                    None,
++                    crate::encode::Codec::H265,
++                    8,
++                    false,
++                    tenure.shares_capture(),
++                    &encoder,
++                )
++            };
++            assert!(offer(caps));
++            assert!(!offer(0));
++        }
++        assert!(!captures_monitor(Some(&ScreenEcho::Shared), true));
++        assert!(!captures_monitor(None, true));
++        assert!(!captures_monitor(own.as_ref(), false));
++        assert!(captures_monitor(monitor.as_ref(), false));
++    }
++
+     /// A stopped session's wait ends when its row leaves the live set, and at the cap when it
+     /// never does. The test sets the cap: a minute where the release has to win, 50 ms where
+     /// nothing leaves.
+@@ -2788,6 +2859,15 @@ pub(crate) mod tests {
  
      /// The 10-bit verdict is asked once for both gates, and only when a gate that needs it is
      /// open.
