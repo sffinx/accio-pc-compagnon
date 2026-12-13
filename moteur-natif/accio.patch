@@ -541,6 +541,97 @@ index 2bbf33024..722dc6e32 100644
          /// The RFC has no test vectors, so an independent implementation checks the layout:
          /// `PF_OPENSSL=<openssl 3.5+> cargo test -p punktfunk-core --features quic openssl -- --ignored`
          #[test]
+diff --git a/crates/host/pf-audio/src/windows/audio_control.rs b/crates/host/pf-audio/src/windows/audio_control.rs
+index 80d57980d..3927ed504 100644
+--- a/crates/host/pf-audio/src/windows/audio_control.rs
++++ b/crates/host/pf-audio/src/windows/audio_control.rs
+@@ -349,6 +349,14 @@ impl PlanInputs {
+     }
+ 
+     fn plan(&self, probe: &dyn Fn(&Endpoint) -> Option<MixFormat>) -> Wiring {
++        // Accio runs without MicPump and never parks devices. Probe and capture
++        // the same render endpoint, even if its name looks like a virtual mic.
++        if std::env::var("ACCIO_EMBEDDED").as_deref() == Ok("1")
++            && keep_default_devices()
++            && !pf_paths::seat::role().is_seat_host()
++        {
++            return desktop_only(&self.renders, default_render_id().as_deref(), probe);
++        }
+         plan_with_formats(
+             &self.renders,
+             &self.captures,
+@@ -365,6 +373,24 @@ impl PlanInputs {
+     }
+ }
+ 
++fn desktop_only(
++    renders: &[Endpoint],
++    default_id: Option<&str>,
++    probe: &dyn Fn(&Endpoint) -> Option<MixFormat>,
++) -> Wiring {
++    let output = renders
++        .iter()
++        .find(|(_, id)| Some(id.as_str()) == default_id);
++    Wiring {
++        mic_render: None,
++        mic_capture: None,
++        mic_withheld: false,
++        loopback_render: output.cloned(),
++        loopback_narrowing: output.and_then(probe).and_then(|fmt| fmt.narrowing(2)),
++        loopback_last_resort: false,
++    }
++}
++
+ /// Enumerate, plan, apply default-device writes (unless [`keep_default_devices`]), return the
+ /// assignment. `park_defaults` is true only from desktop-audio capture open: that parks
+ /// playback on the loopback sink and recording on the virtual mic. The idle mic pump
+@@ -1102,6 +1128,46 @@ pub fn set_endpoint_format(
+ mod tests {
+     use super::*;
+ 
++    #[test]
++    fn accio_keeps_the_actual_default_without_a_virtual_mic() {
++        let speakers = ("Speakers".to_owned(), "analog".to_owned());
++        let cable = ("Virtual Audio".to_owned(), "usb".to_owned());
++        let hdmi = ("Monitor".to_owned(), "hdmi".to_owned());
++        let renders = [hdmi, cable.clone(), speakers.clone()];
++        let legacy = wiring_plan::plan(&renders, &[], None, false, &[], &Default::default());
++        assert_eq!(legacy.mic_render.as_ref(), Some(&cable));
++        assert_ne!(legacy.loopback_render.as_ref(), Some(&cable));
++
++        for devices in [&renders[..], &renders[1..], &renders[1..2]] {
++            let plan = desktop_only(devices, Some("usb"), &wiring_plan::no_formats);
++            assert_eq!(plan.loopback_render.as_ref(), Some(&cable));
++            assert!(plan.mic_render.is_none() && plan.mic_capture.is_none());
++        }
++        let changed = desktop_only(&renders, Some("analog"), &wiring_plan::no_formats);
++        assert_eq!(changed.loopback_render, Some(speakers));
++    }
++
++    #[test]
++    fn accio_does_not_guess_a_missing_default_or_probe_a_namesake() {
++        let devices = [
++            ("Speakers".to_owned(), "one".to_owned()),
++            ("Speakers".to_owned(), "two".to_owned()),
++        ];
++        for id in [None, Some("gone")] {
++            assert!(desktop_only(&devices, id, &|_| unreachable!()).loopback_unsatisfiable());
++        }
++        let plan = desktop_only(&devices, Some("two"), &|ep| {
++            assert_eq!(ep, &devices[1]);
++            Some(MixFormat {
++                rate_hz: 48_000,
++                channels: 2,
++                bits: 32,
++            })
++        });
++        assert_eq!(plan.loopback_render.as_ref(), Some(&devices[1]));
++        assert!(plan.loopback_narrowing.is_none());
++    }
++
+     /// The stored device format stands in for the hidden sink: WAVEFORMATEX fields, not the blob.
+     #[test]
+     fn a_stored_device_format_reads_as_a_mix_format() {
 diff --git a/crates/host/pf-capture/src/windows/idd/cursor_poll.rs b/crates/host/pf-capture/src/windows/idd/cursor_poll.rs
 index 72f3c5114..d3b6dabb6 100644
 --- a/crates/host/pf-capture/src/windows/idd/cursor_poll.rs
