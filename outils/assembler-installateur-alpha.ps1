@@ -22,6 +22,14 @@ $compagnon = @($m.fichiers | Where-Object chemin -CEQ 'accio-pc.exe')
 if ($certificat.Count -ne 1 -or $compagnon.Count -ne 1 -or $m.editeurs.ecran -notcontains $certificat[0].sha256) {
     throw 'Certificat alpha et compagnon authentifiés requis.'
 }
+# Une signature sans date vérifiable empêcherait les réinstallations après expiration.
+foreach ($nom in 'AccioVDD.dll','AccioVDD.cat') {
+    $chemin = "pilotes/ecran/$nom"
+    if (@($m.fichiers | Where-Object chemin -CEQ $chemin).Count -ne 1) {
+        throw "Composant du pilote absent du manifeste signé. $nom"
+    }
+    $null = & (Join-Path $PSScriptRoot 'alpha/verifier-horodatage.ps1') -Fichier (Join-Path $racine $chemin) -Editeur $certificat[0].sha256
+}
 $temp = [IO.Directory]::CreateTempSubdirectory('accio-assemblage-')
 $zip = Join-Path $temp.FullName 'paquet.zip'
 $parametres = Join-Path $temp.FullName 'Parametres.cs'
@@ -72,6 +80,10 @@ try {
     $outil = Get-ChildItem $sdk -Directory | Where-Object Name -Match '^10\.' | Sort-Object { [version]$_.Name } -Descending |
         ForEach-Object { Join-Path $_.FullName 'x64/signtool.exe' } | Where-Object { Test-Path -LiteralPath $_ } | Select-Object -First 1
     if (!$outil) { throw 'SignTool du SDK Windows est requis pour assembler la politique.' }
+    $sdkSigne = Get-AuthenticodeSignature -LiteralPath $outil
+    if ($sdkSigne.Status -ne 'Valid' -or $sdkSigne.SignerCertificate.Subject -notmatch '(^|, )O=Microsoft Corporation(,|$)') {
+        throw 'Signature de SignTool non reconnue.'
+    }
     $signature = [Diagnostics.ProcessStartInfo]::new($outil)
     $signature.UseShellExecute = $false
     $signature.CreateNoWindow = $true
