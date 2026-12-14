@@ -13,12 +13,45 @@ internal static class Politique
     private static readonly string Outil = Path.Combine(Environment.SystemDirectory, "CiTool.exe");
     private static readonly string Fichier = Path.Combine(Environment.SystemDirectory, @"CodeIntegrity\CiPolicies\Active", Id + ".cip");
 
+    // Vérification administrative sous réservation du service. Aucun accès en écriture ici.
+    // 10 disponible, 11 appliquée par Accio, 12 indisponible ou gérée ailleurs.
+    internal static int Etat()
+    {
+        if (!File.Exists(Outil)) return 12;
+        string recu = LireRecu();
+        bool presente, appliquee;
+        Interroger(out presente, out appliquee);
+        if (!presente && !File.Exists(Fichier) && recu == null) {
+            object mode = Registry.GetValue(@"HKEY_LOCAL_MACHINE\SYSTEM\CurrentControlSet\Control\CI\Policy",
+                "VerifiedAndReputablePolicyState", null);
+            return Object.Equals(mode, 2) ? 10 : 12;
+        }
+        if (!appliquee || !File.Exists(Fichier) || recu == null || recu != Empreinte(Fichier)) return 12;
+        return 11;
+    }
+
+    private static void Interroger(out bool presente, out bool appliquee)
+    {
+        presente = false;
+        appliquee = false;
+        var json = new JavaScriptSerializer().Deserialize<Dictionary<string, object>>(Installateur.Lancer(Outil, "-lp -json"));
+        foreach (Dictionary<string, object> p in (System.Collections.ArrayList)json["Policies"]) {
+            if (new Guid((string)p["PolicyID"]) != new Guid(Id)) continue;
+            if (presente) throw new InvalidDataException("Plusieurs politiques occupent cet identifiant.");
+            presente = true;
+            object valeur;
+            appliquee = p.TryGetValue("IsEnforced", out valeur) && Object.Equals(valeur, true)
+                && p.TryGetValue("IsAuthorized", out valeur) && Object.Equals(valeur, true)
+                && p.TryGetValue("IsOnDisk", out valeur) && Object.Equals(valeur, true)
+                && p.TryGetValue("IsSystemPolicy", out valeur) && Object.Equals(valeur, false);
+        }
+    }
+
     private static bool Listee()
     {
-        var json = new JavaScriptSerializer().Deserialize<Dictionary<string, object>>(Installateur.Lancer(Outil, "-lp -json"));
-        foreach (Dictionary<string, object> p in (System.Collections.ArrayList)json["Policies"])
-            if (new Guid((string)p["PolicyID"]) == new Guid(Id)) return true;
-        return false;
+        bool presente, appliquee;
+        Interroger(out presente, out appliquee);
+        return presente;
     }
 
     private static string Empreinte(string chemin)
@@ -42,7 +75,7 @@ internal static class Politique
         string attendu = Empreinte(chemin);
         string recu = LireRecu();
         if (Listee() || File.Exists(Fichier)) {
-            if (recu != attendu || !File.Exists(Fichier) || Empreinte(Fichier) != attendu || !Listee())
+            if (recu != attendu || !File.Exists(Fichier) || Empreinte(Fichier) != attendu || Etat() != 11)
                 throw new InvalidOperationException("Une autre politique occupe cet identifiant. Installation interrompue.");
             return false;
         }
@@ -50,7 +83,7 @@ internal static class Politique
         using (var cle = Registry.LocalMachine.CreateSubKey(Recu)) { cle.SetValue("SHA256", attendu); cle.Flush(); }
         try {
             Installateur.Lancer(Outil, "-up \"" + chemin + "\" -json");
-            if (!Listee() || !File.Exists(Fichier) || Empreinte(Fichier) != attendu)
+            if (Etat() != 11)
                 throw new InvalidOperationException("Windows n’a pas confirmé la politique Accio.");
         } catch { Retirer(); throw; }
         return true;

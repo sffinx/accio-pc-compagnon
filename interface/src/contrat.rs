@@ -144,7 +144,7 @@ pub struct Reglages {
     pub qualite: Choix,
     pub maj_auto: bool,
     /// Politique App Control d'Accio PC
-    pub protection: bool,
+    pub protection: Option<bool>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
@@ -237,6 +237,17 @@ pub enum Bref {
 impl EtatApp {
     /// Même règle pour les commandes de la fenêtre et de l'icône.
     pub fn autorise(&self, commande: &Commande) -> bool {
+        if let Commande::Reglage(ReglageModifie::Protection(nouveau)) = commande
+            && (!matches!(self.pc, EtatPc::Pret | EtatPc::Pause)
+                || self.session.is_some()
+                || self.reglages.protection != Some(!nouveau)
+                || matches!(
+                    self.maj.etat,
+                    EtatMaj::Telechargement | EtatMaj::Installation
+                ))
+        {
+            return false;
+        }
         if matches!(commande, Commande::Reinitialiser { .. }) && self.pc != EtatPc::Pret {
             return false;
         }
@@ -414,6 +425,23 @@ pub trait MoteurInstallation: 'static {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn modification_de_politique_exige_un_etat_connu_et_aucune_session() {
+        let mut etat = crate::simulation::etat_base();
+        let activer = Commande::Reglage(ReglageModifie::Protection(true));
+        etat.pc = EtatPc::Pret;
+        etat.reglages.protection = Some(false);
+        assert!(etat.autorise(&activer));
+        etat.pc = EtatPc::Session;
+        assert!(!etat.autorise(&activer));
+        etat.pc = EtatPc::Pret;
+        etat.reglages.protection = None;
+        assert!(!etat.autorise(&activer));
+        etat.reglages.protection = Some(true);
+        assert!(!etat.autorise(&activer));
+        assert!(etat.autorise(&Commande::Reglage(ReglageModifie::Protection(false))));
+    }
+
     #[test]
     fn mise_a_jour_imposee_bloque_la_fenetre_et_les_commandes_de_licone() {
         let mut etat = crate::simulation::etat_base();

@@ -474,6 +474,41 @@ fn finir(
     Ok(())
 }
 
+/// Garder les verrous de la version et de la session native pendant la commande
+/// d’administration. Seule la copie complète du paquet actif peut demander ce bail.
+pub fn reserver_politique(source: &Path) -> Result<(), String> {
+    use std::io::Read;
+    let lieux = dossiers::Emplacements::systeme(false)?;
+    let _installation = verrou(&lieux)?;
+    let versions = lieux.programmes.join("Versions");
+    let etat = Etat::lire(&versions.join("installation.json"))?;
+    etat.verifier_installation_complete()?;
+    if etat.retrait_pilote {
+        return Err("Terminez d’abord la mise à jour du pilote.".into());
+    }
+    let windows = crate::materiel::version_windows()?.build;
+    let actif =
+        actualisation::version(&versions, etat.sequence, windows, crate::mises_a_jour::CLES)?;
+    let paquet = PaquetVerifie::ouvrir(source, 0, Version::default(), windows)?;
+    paquet.verifier_version(source)?;
+    if paquet.ancien_format() || !paquet.manifeste().moteur_natif || actif.recu() != paquet.recu() {
+        return Err("L’installateur ne correspond pas au service en cours.".into());
+    }
+    let moteur = espace_donnees(&lieux, &etat, false)?.join("Moteur");
+    let _reservation = super::maintenance::reserver_natif(&moteur)?
+        .ok_or("Diffusion en cours. Modification différée.")?;
+    let mut sortie = std::io::stdout().lock();
+    writeln!(sortie, "OK")
+        .and_then(|_| sortie.flush())
+        .map_err(|e| e.to_string())?;
+    // La fin du tube hérité libère aussi la réservation en cas d’arrêt de l’assistant.
+    let mut fin = [0u8; 1];
+    std::io::stdin()
+        .read(&mut fin)
+        .map(|_| ())
+        .map_err(|e| e.to_string())
+}
+
 pub fn installer(source: &Path, suivre: &mut dyn FnMut(Progression)) -> Result<(), String> {
     installer_avec_consentement(source, None, suivre)
 }

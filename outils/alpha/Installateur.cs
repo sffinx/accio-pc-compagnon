@@ -34,8 +34,12 @@ internal static class Installateur
         try {
             if (admin) {
                 if (args.Length != 3 || args[0] != "--administrer" || args[2] != Parametres.Certificat ||
-                    (!Pose(args[1]) && !Retrait(args[1]))) return 1;
+                    (!Pose(args[1]) && !Retrait(args[1]) && args[1] != "ajouter-politique" && args[1] != "retirer-politique")) return 1;
                 return Administrer(args[1]);
+            }
+            if (args.Length == 1 && (args[0] == "--ajouter-politique" || args[0] == "--retirer-politique")) {
+                try { return GererPolitique(args[0]); }
+                catch (Exception) { return 1; }
             }
             if (args.Length == 1 && args[0] == "--desinstaller") {
                 string copie = Path.Combine(Path.GetTempPath(), "AccioPC-" + Guid.NewGuid().ToString("N") + ".exe");
@@ -144,9 +148,10 @@ internal static class Installateur
             Directory.CreateDirectory(Maintenance);
             if ((File.GetAttributes(Maintenance) & FileAttributes.ReparsePoint) != 0)
                 throw new InvalidDataException("Dossier de maintenance indirect.");
-            string hash = Empreinte(Application.ExecutablePath);
+            string source = typeof(Installateur).Assembly.Location;
+            string hash = Empreinte(source);
             nouveau = Path.Combine(Maintenance, hash + ".exe");
-            if (!File.Exists(nouveau)) File.Copy(Application.ExecutablePath, nouveau, false);
+            if (!File.Exists(nouveau)) File.Copy(source, nouveau, false);
             if (Empreinte(nouveau) != hash) throw new InvalidDataException("Programme de maintenance invalide.");
             if (ancien == null) ReglerDemarrage(Registry.CurrentUser, true);
             using (var cle = Registry.CurrentUser.CreateSubKey(Cle)) {
@@ -276,6 +281,54 @@ internal static class Installateur
         } finally { Directory.Delete(dossier, true); }
     }
 
+    // Le bureau n’effectue aucune opération système. La copie de maintenance
+    // relit le reçu machine et Windows avant de proposer une élévation.
+    private static int GererPolitique(string option)
+    {
+        bool ajouter = option == "--ajouter-politique";
+        string ordre = ajouter ? "ajouter-politique" : "retirer-politique";
+        try {
+            var elevation = new ProcessStartInfo(Application.ExecutablePath, "--administrer " + ordre + " " + Parametres.Certificat) {
+                UseShellExecute = true, Verb = "runas", WorkingDirectory = Environment.SystemDirectory,
+                WindowStyle = ProcessWindowStyle.Hidden
+            };
+            using (var aide = Process.Start(elevation)) {
+                aide.WaitForExit();
+                if (aide.ExitCode != 0) return aide.ExitCode;
+            }
+        } catch (Win32Exception ex) {
+            if (ex.NativeErrorCode == 1223) return 2;
+            throw;
+        }
+        return 0;
+    }
+
+    private static void ModifierPolitique(string dossier, bool ajouter)
+    {
+        string cli = Path.Combine(dossier, "accio-pc.exe");
+        VerifierCompagnon(cli);
+        var info = new ProcessStartInfo(cli, "socle reserver-politique \"" + dossier + "\"") {
+            WorkingDirectory = dossier, UseShellExecute = false, CreateNoWindow = true,
+            RedirectStandardInput = true, RedirectStandardOutput = true, RedirectStandardError = true,
+            StandardErrorEncoding = System.Text.Encoding.UTF8
+        };
+        using (var garde = Process.Start(info)) {
+            var erreur = garde.StandardError.ReadToEndAsync();
+            try {
+                if (garde.StandardOutput.ReadLine() != "OK" || garde.HasExited)
+                    throw new InvalidOperationException(erreur.GetAwaiter().GetResult());
+                if (Politique.Etat() != (ajouter ? 10 : 11))
+                    throw new InvalidOperationException("La politique de ce PC a changé.");
+                if (ajouter) Politique.Installer(dossier);
+                else Politique.Retirer();
+            } finally {
+                garde.StandardInput.Close();
+                garde.WaitForExit();
+            }
+            if (garde.ExitCode != 0) throw new InvalidOperationException("La réservation a été interrompue.");
+        }
+    }
+
     private static int Administrer(string ordre)
     {
         string dossier = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), "AccioPC-" + Guid.NewGuid().ToString("N"));
@@ -284,6 +337,10 @@ internal static class Installateur
         try {
             ExtrairePaquet(dossier, "socle");
             if (Process.GetProcessesByName("punktfunk-capture-worker").Length != 0) return 2;
+            if (ordre == "ajouter-politique" || ordre == "retirer-politique") {
+                ModifierPolitique(dossier, ordre == "ajouter-politique");
+                return 0;
+            }
             TraiterSocle(dossier, Pose(ordre), ordre == "installer-politique", ordre == "effacer");
             return 0;
         } catch (InvalidDataException) { return 3; }

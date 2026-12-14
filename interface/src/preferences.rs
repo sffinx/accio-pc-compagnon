@@ -64,12 +64,23 @@ fn valeur(cle: &str, nom: &str) -> Result<Option<String>, String> {
         .map_err(|_| "Valeur de registre illisible.".into())
 }
 
-pub fn maintenance(retrait: bool) -> Result<(), String> {
+fn recu_maintenance() -> Result<String, String> {
     if valeur(RETRAIT, "Proprietaire")?.as_deref() != Some("Sffinx.AccioPC.1") {
         return Err("Installation introuvable.".into());
     }
-    let recu = valeur(RETRAIT, "Empreinte")?.ok_or("Reçu absent.")?;
-    accio_pc::installation_windows::appli::maintenance_depuis_bureau(&recu, retrait)
+    valeur(RETRAIT, "Empreinte")?.ok_or_else(|| "Reçu absent.".into())
+}
+
+pub fn maintenance(retrait: bool) -> Result<(), String> {
+    accio_pc::installation_windows::appli::maintenance_depuis_bureau(&recu_maintenance()?, retrait)
+}
+
+pub fn maintenance_disponible() -> bool {
+    recu_maintenance().is_ok()
+}
+
+pub fn politique(choix: bool) -> Result<(), String> {
+    accio_pc::installation_windows::appli::politique_depuis_bureau(&recu_maintenance()?, choix)
 }
 
 // Aucune inscription si on lance une copie de développement ou un aperçu.

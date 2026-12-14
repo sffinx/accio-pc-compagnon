@@ -8,6 +8,7 @@ pub mod maintenance;
 pub mod pare_feu;
 pub mod pilote_ecran;
 pub mod pilote_manette;
+pub(crate) mod politique;
 pub mod profil;
 pub mod service;
 pub mod signature;

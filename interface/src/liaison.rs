@@ -421,7 +421,8 @@ fn appliquer(f: &crate::FenetrePrincipale, cache: &Rc<RefCell<Cache>>, e: &c::Et
         },
         qualite: r.qualite.index as i32,
         maj_auto: r.maj_auto,
-        protection: r.protection,
+        protection: r.protection == Some(true),
+        politique_disponible: r.protection.is_some(),
     });
     systeme::appliquer_apparence(&f.global::<crate::Palette>(), r.apparence);
 }

@@ -95,7 +95,7 @@ pub fn etat_base() -> EtatApp {
                 index: 0,
             },
             maj_auto: true,
-            protection: false,
+            protection: Some(false),
         },
     }
 }
@@ -1148,7 +1148,7 @@ impl Moteur for MoteurSimule {
                         ReglageModifie::Ecran(i) => e.reglages.ecran.index = i,
                         ReglageModifie::Qualite(i) => e.reglages.qualite.index = i,
                         ReglageModifie::MajAuto(v) => e.reglages.maj_auto = v,
-                        ReglageModifie::Protection(v) => e.reglages.protection = v,
+                        ReglageModifie::Protection(v) => e.reglages.protection = Some(v),
                     }
                 }
                 s.publier();

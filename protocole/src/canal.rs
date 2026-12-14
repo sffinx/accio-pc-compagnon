@@ -31,6 +31,8 @@ pub enum Commande {
     Reinitialiser,
     #[serde(rename = "reglages.ecrire")]
     Reglage,
+    #[serde(rename = "reglages.politique")]
+    EtatPolitique,
     #[serde(rename = "diagnostic.creer")]
     Diagnostic,
     #[serde(rename = "session.terminer")]
@@ -58,7 +60,7 @@ impl Commande {
             | Self::RappelVu => "pont_reseau",
             Self::Associer | Self::AnnulerAssociation => "association",
             Self::RetirerAppareil => "appareils",
-            Self::Reglage | Self::Reinitialiser => "reglages",
+            Self::Reglage | Self::Reinitialiser | Self::EtatPolitique => "reglages",
             Self::Diagnostic => "diagnostic",
             Self::Terminer => "fin_session",
             Self::RechercherMaj | Self::InstallerMaj => "maj_signee",

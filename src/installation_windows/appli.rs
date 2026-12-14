@@ -283,7 +283,7 @@ fn retirer_composants(dossier: &Path) -> Result<(), String> {
 
 /// N’exécuter que la copie de maintenance du compte. Ni ligne de commande
 /// provenant du registre, ni chemin arbitraire, ni élévation dans le bureau.
-pub fn maintenance_depuis_bureau(recu: &str, retrait: bool) -> Result<(), String> {
+fn ouvrir_maintenance(recu: &str, option: Option<&str>) -> Result<std::process::Child, String> {
     use std::os::windows::process::CommandExt;
     // SÛRETÉ : examine le jeton du processus appelant.
     if unsafe { IsUserAnAdmin() }.as_bool()
@@ -306,12 +306,31 @@ pub fn maintenance_depuis_bureau(recu: &str, retrait: bool) -> Result<(), String
     }
     let mut lancer = std::process::Command::new(&exe);
     lancer.current_dir(dossier).creation_flags(0x0800_0000);
-    if retrait {
-        lancer.arg("--desinstaller");
+    if let Some(option) = option {
+        lancer.arg(option);
     }
-    let mut enfant = lancer
+    lancer
         .spawn()
-        .map_err(|e| format!("Ouverture de la maintenance : {e}"))?;
+        .map_err(|e| format!("Ouverture de la maintenance : {e}"))
+}
+
+pub fn politique_depuis_bureau(recu: &str, choix: bool) -> Result<(), String> {
+    let option = if choix {
+        "--ajouter-politique"
+    } else {
+        "--retirer-politique"
+    };
+    let statut = ouvrir_maintenance(recu, Some(option))?
+        .wait()
+        .map_err(|e| e.to_string())?;
+    if !statut.success() {
+        return Err("Modification de la politique interrompue.".into());
+    }
+    Ok(())
+}
+
+pub fn maintenance_depuis_bureau(recu: &str, retrait: bool) -> Result<(), String> {
+    let mut enfant = ouvrir_maintenance(recu, retrait.then_some("--desinstaller"))?;
     // En réparation, laisser l’assistant continuer après la fermeture du bureau.
     if retrait && !enfant.wait().is_ok_and(|s| s.success()) {
         return Err("Désinstallation indisponible.".into());

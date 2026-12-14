@@ -74,6 +74,7 @@ export struct VueReglages {
     qualite: int,
     maj-auto: bool,
     protection: bool,
+    politique-disponible: bool,
 }
 
 export global TextesPrincipale {
@@ -730,7 +731,11 @@ component PageReglages inherits Defilement {
     }
     Section {
         titre: @tr("Avancé");
-        LigneInterrupteur {
+        if !reglages.politique-disponible: Ligne {
+            titre: @tr("App Control");
+            valeur: @tr("Indisponible");
+        }
+        if reglages.politique-disponible: LigneInterrupteur {
             titre: @tr("App Control");
             actif: reglages.protection;
             change(v) => {

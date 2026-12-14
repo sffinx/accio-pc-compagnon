@@ -35,7 +35,7 @@ fn initial() -> EtatApp {
             ecran: Choix::default(),
             qualite: Choix::default(),
             maj_auto: false,
-            protection: false,
+            protection: None,
         },
     }
 }
@@ -298,10 +298,23 @@ fn montrer_rapport(reponse: &Value) -> Result<(), String> {
     ouvrir_destination(dossier.to_str().ok_or("Dossier inaccessible.")?)
 }
 
+fn etat_politique(client: &Client, e: &mut EtatApp) -> Option<bool> {
+    if !preferences::maintenance_disponible() {
+        return None;
+    }
+    demander(client, e, "reglages.politique", json!({}))
+        .ok()?
+        .as_bool()
+}
+
 fn commande(client: &Client, e: &mut EtatApp, c: Commande) -> Result<Option<Bref>, String> {
     use Commande::*;
     if !e.autorise(&c) {
         return Err("Mise à jour nécessaire.".into());
+    }
+    if matches!(c, PageOuverte(Page::Reglages)) {
+        // Aucun bouton actif tant que la copie de maintenance et Windows n’ont pas répondu.
+        e.reglages.protection = etat_politique(client, e);
     }
     let mut retour = None;
     let (nom, params) = match c {
@@ -373,6 +386,16 @@ fn commande(client: &Client, e: &mut EtatApp, c: Commande) -> Result<Option<Bref
                 return Err(erreur);
             }
             e.reglages.demarrer_avec_windows = v;
+            return Ok(None);
+        }
+        Reglage(ReglageModifie::Protection(v)) => {
+            e.reglages.protection = None;
+            let resultat = preferences::politique(v);
+            e.reglages.protection = etat_politique(client, e);
+            resultat?;
+            if e.reglages.protection != Some(v) {
+                return Err("Modification de la politique non confirmée.".into());
+            }
             return Ok(None);
         }
         Reglage(ReglageModifie::MajAuto(v)) => (

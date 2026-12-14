@@ -875,6 +875,10 @@ impl Coeur {
                 self.retirer_appareil(demande.get("parametres").and_then(|p| p.get("id")))
             }
             Demande::Reglage => self.ecrire_reglage(demande),
+            Demande::EtatPolitique if self.autonome() => Ok(Value::Null),
+            Demande::EtatPolitique => {
+                crate::installation_windows::politique::consulter().map(|etat| json!(etat))
+            }
             Demande::Reinitialiser => self.reinitialiser(&demande["parametres"]),
             Demande::Diagnostic => self.creer_diagnostic(),
             Demande::Reparer => self.reparer(),

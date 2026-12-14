@@ -63,6 +63,9 @@ fn main() -> ExitCode {
         Some("materiel") => afficher_materiel(args.iter().any(|a| a == "--json")),
         #[cfg(windows)]
         Some("socle") => resultat(match &args[1..] {
+            [action, dossier] if action == "reserver-politique" => {
+                accio_pc::installation_windows::socle::reserver_politique(Path::new(dossier))
+            }
             [action, dossier] if action == "preparer" => {
                 accio_pc::mises_a_jour::PaquetVerifie::preparer_socle(Path::new(dossier)).map(
                     |dossier| {

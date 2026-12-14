@@ -73,6 +73,7 @@ illisible."}`. Les événements du service n'ont pas d'`id`.
 | `association.annuler` | — | rien |
 | `appareils.retirer` | `{"id":"<identifiant>"}` | rien |
 | `reglages.ecrire` | `{"cle":"…","valeur":…}` avec `id` pour le nom d’un appareil | rien |
+| `reglages.politique` | aucun, lecture seule | `true` si la politique Accio est vérifiée et appliquée, `false` si elle est disponible, `null` si indisponible |
 | `diagnostic.creer` | — | `{"chemin":"…"}` |
 | `reparer` | — | rien ; remet pare-feu et dossier en état, relance moteur et pont |
 
@@ -197,6 +198,7 @@ Les paramètres et données métier sont décrits dans les sections précédente
 | `association.demarrer`, `association.annuler` | Appli vers socle | `association` |
 | `appareils.retirer` | Appli vers socle | `appareils` |
 | `reglages.ecrire` | Appli vers socle | `reglages` |
+| `reglages.politique` | Appli vers socle | `reglages` |
 | `diagnostic.creer` | Appli vers socle | `diagnostic` |
 | `reparer` | Appli vers socle | `reparation` |
 
