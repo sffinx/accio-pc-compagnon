@@ -31,7 +31,15 @@ pub fn offre_installee() -> Result<Option<Offre>, String> {
         return Ok(None);
     }
     let windows = crate::materiel::version_windows()?.build;
-    let cles = crate::mises_a_jour::CLES;
+    offre_dans(version, &versions, windows, crate::mises_a_jour::CLES).map(Some)
+}
+
+fn offre_dans(
+    version: &Path,
+    versions: &Path,
+    windows: u32,
+    cles: ClesPublication<'_>,
+) -> Result<Offre, String> {
     let actif = crate::mises_a_jour::lire_manifeste_depuis(
         version,
         cles,
@@ -66,7 +74,7 @@ pub fn offre_installee() -> Result<Option<Offre>, String> {
             }
         }
     }
-    Ok(Some(offre))
+    Ok(offre)
 }
 
 fn pilotes_compatibles(actif: &Manifeste, futur: &Manifeste) -> bool {
@@ -428,6 +436,86 @@ mod essai;
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn offre_du_socle_exige_un_recu_hybride_et_un_seuil_authentique() -> Result<(), String> {
+        use crate::mises_a_jour::{
+            lire_manifeste_depuis,
+            tests::{cle, paquet_test},
+        };
+        use std::fs;
+        let versions = std::env::temp_dir().join(format!("accio-offre-{}", std::process::id()));
+        fs::create_dir(&versions).map_err(|e| e.to_string())?;
+        let cache = versions.join("Telechargements");
+        let service = versions.join("2");
+        let cle = cle();
+        let windows = 26100;
+        let lire = || offre_dans(&service, &versions, windows, cle.cles());
+        let signer = |dossier: &Path, m: &Manifeste| -> Result<(), String> {
+            let json = serde_json::to_vec(m).map_err(|e| e.to_string())?;
+            fs::write(dossier.join("manifeste.sig"), cle.sign(&json)).map_err(|e| e.to_string())?;
+            fs::write(dossier.join("manifeste.json"), json).map_err(|e| e.to_string())
+        };
+        let mut m = paquet_test(&service, b"socle");
+        m.moteur_natif = true;
+        let hote = m
+            .fichiers
+            .iter_mut()
+            .find(|f| f.chemin.starts_with("engine/"))
+            .ok_or("Hôte absent.")?;
+        hote.chemin = "engine/punktfunk-host.exe".into();
+        let mut worker = hote.clone();
+        worker.chemin = "engine/punktfunk-capture-worker.exe".into();
+        m.fichiers.push(worker);
+        signer(&service, &m)?;
+        assert_eq!(lire()?.nouvelle, None);
+        fs::create_dir(&cache).map_err(|e| e.to_string())?;
+        let fichier = cache.join("dernier-manifeste");
+        let installer_recu = |m: &Manifeste| -> Result<Vec<u8>, String> {
+            signer(&cache, m)?;
+            let paquet = lire_manifeste_depuis(
+                &cache,
+                cle.cles(),
+                Origine::Paquet,
+                0,
+                Version::default(),
+                windows,
+            )?;
+            let recu = paquet.recu();
+            fs::write(&fichier, &recu).map_err(|e| e.to_string())?;
+            Ok(recu)
+        };
+        installer_recu(&m)?;
+        assert_eq!(lire()?.nouvelle, None);
+        m.sequence += 1;
+        m.version = Version(0, 3, 0);
+        for (minimum, obligatoire) in [
+            (None, false),
+            (Some(Version(0, 2, 0)), false),
+            (Some(Version(0, 2, 1)), true),
+        ] {
+            m.version_minimale = minimum;
+            installer_recu(&m)?;
+            let offre = lire()?;
+            assert_eq!(offre.version, "0.2.0");
+            assert_eq!(offre.nouvelle.as_deref(), Some("0.3.0"));
+            assert_eq!(offre.obligatoire, obligatoire);
+        }
+        let authentique = serde_json::to_vec(&m).map_err(|e| e.to_string())?;
+        let mut recu = installer_recu(&m)?;
+        recu.truncate(recu.len() - authentique.len());
+        m.version_minimale = None;
+        recu.extend(serde_json::to_vec(&m).map_err(|e| e.to_string())?);
+        fs::write(&fichier, recu).map_err(|e| e.to_string())?;
+        assert!(lire().is_err());
+        let ancien = [cle.signer_ancien(&authentique), authentique].concat();
+        fs::write(&fichier, ancien).map_err(|e| e.to_string())?;
+        assert_eq!(lire()?.nouvelle, None);
+        m.version = Version(0, 1, 0);
+        installer_recu(&m)?;
+        assert!(lire().is_err());
+        fs::remove_dir_all(versions).map_err(|e| e.to_string())
+    }
+
     #[test]
     fn bascule_a_chaud_requiert_les_memes_pilotes_et_la_coordination() {
         let racine =

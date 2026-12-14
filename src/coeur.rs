@@ -1789,6 +1789,36 @@ mod tests {
     }
 
     #[test]
+    fn mise_obligatoire_verrouille_les_mutations_du_service() {
+        let c = coeur_mode(Path::new("."), true);
+        let s = sortie();
+        c.publier_mise_a_jour(Some(
+            crate::installation_windows::socle::actualisation::Offre {
+                version: "0.2.0".into(),
+                nouvelle: Some("0.3.0".into()),
+                obligatoire: true,
+                erreur: false,
+                installation: false,
+            },
+        ));
+        for op in [
+            "association.demarrer",
+            "appareils.retirer",
+            "acces.connexion",
+            "reglages.ecrire",
+            "reparer",
+        ] {
+            let r = c.traiter_demande(&json!({"demande":op}), &s);
+            assert_eq!(r["erreur"], "Mise à jour nécessaire.", "{op}");
+        }
+        let etat = c.traiter_demande(&json!({"demande":"etat"}), &s);
+        assert_eq!(etat["donnees"]["mise_a_jour"]["obligatoire"], true);
+        c.publier_mise_a_jour(None);
+        let r = c.traiter_demande(&json!({"demande":"reglages.ecrire"}), &s);
+        assert_eq!(r["erreur"], "Réglage inconnu.");
+    }
+
+    #[test]
     fn demandes_et_reglages() {
         let d = std::env::temp_dir().join(format!("accio-coeur-{}", std::process::id()));
         std::fs::create_dir_all(&d).expect("dossier");
