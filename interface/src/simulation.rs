@@ -120,7 +120,7 @@ pub fn installation(mode: ModeInstallation, ecran: EcranInstallation) -> EtatIns
         progression: 0.62,
         annulable: false,
         session: None,
-        appareils_associes: false,
+        proposer_association: true,
         rapport_envoye: false,
         redemarrage_requis: false,
     }
@@ -212,7 +212,7 @@ pub fn scenarios() -> Vec<Scenario> {
         "i11-termine-reinstallation",
         false,
         EtatInstallation {
-            appareils_associes: true,
+            proposer_association: false,
             ..i(M::Installation, E::Termine)
         },
     );

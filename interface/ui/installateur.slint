@@ -65,7 +65,7 @@ export struct VueInstallation {
     // Appareil en session. Toute opération doit attendre sa déconnexion.
     session: string,
     // Réinstallation : des appareils sont déjà associés, pas besoin de l'association
-    appareils-associes: bool,
+    proposer-association: bool,
     rapport-envoye: bool,
     redemarrage-requis: bool,
 }
@@ -250,9 +250,9 @@ export component FenetreInstallateur inherits Window {
         if !licences-ouvertes && vue.ecran == EcranInstallation.termine: Scene {
             foyer: EtatFoyer.allume;
             titre: vue.mode == ModeInstallation.mise-a-jour ? @tr("Accio PC est à jour") : vue.mode == ModeInstallation.reparation ? @tr("Accio PC est réparé") : @tr("Accio PC est prêt");
-            action1: vue.mode == ModeInstallation.installation && !vue.appareils-associes ? @tr("Associer mon iPhone") : @tr("Ouvrir");
+            action1: vue.mode == ModeInstallation.installation && vue.proposer-association ? @tr("Associer mon iPhone") : @tr("Ouvrir");
             clic1 => {
-                action(vue.mode == ModeInstallation.installation && !vue.appareils-associes ? ActionInstallation.associer : ActionInstallation.ouvrir);
+                action(vue.mode == ModeInstallation.installation && vue.proposer-association ? ActionInstallation.associer : ActionInstallation.ouvrir);
             }
         }
         if !licences-ouvertes && vue.ecran == EcranInstallation.redemarrage: Scene {

@@ -541,7 +541,7 @@ pub fn vue_installation(e: &c::EtatInstallation) -> crate::VueInstallation {
         progression: e.progression,
         annulable: e.annulable,
         session: s(e.session.as_deref().unwrap_or_default()),
-        appareils_associes: e.appareils_associes,
+        proposer_association: e.proposer_association,
         rapport_envoye: e.rapport_envoye,
         redemarrage_requis: e.redemarrage_requis,
         ..Default::default()

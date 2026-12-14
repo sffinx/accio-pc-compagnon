@@ -59,6 +59,10 @@ impl Assistant {
                 };
                 Ecran::Progression
             }
+            "premier-appareil" if e.mode == Mode::Installation => {
+                e.proposer_association = true;
+                Ecran::Termine
+            }
             "termine" => {
                 if retrait {
                     Ecran::Desinstalle
@@ -90,7 +94,7 @@ fn choisir(etat: &mut Etat, action: Action, politique: bool) -> Option<&'static 
         (_, Action::Fermer | Action::Annuler | Action::PlusTard) => return Some("fermer"),
         (Ecran::Redemarrage, Action::Redemarrer) => return Some("redemarrer"),
         (Ecran::Termine | Ecran::DejaInstalle, Action::Ouvrir) => return Some("ouvrir"),
-        (Ecran::Termine, Action::Associer) => return Some("associer"),
+        (Ecran::Termine, Action::Associer) if etat.proposer_association => return Some("associer"),
         (Ecran::Probleme(Probleme::ProfilIncomplet), Action::Reessayer) => {
             etat.ecran = Ecran::Progression;
             return Some("reprendre-profil");
@@ -163,7 +167,7 @@ fn initial(mode: Mode, taille: u64) -> Etat {
         progression: 0.0,
         annulable: false,
         session: None,
-        appareils_associes: false,
+        proposer_association: false,
         rapport_envoye: false,
         redemarrage_requis: false,
     }
@@ -190,6 +194,16 @@ pub fn ouvrir(mode: Mode, taille: u64, politique: bool, windows_11: bool) -> Res
     let (envoi, reception) = mpsc::sync_channel(8);
     std::thread::spawn(move || {
         for ligne in std::io::stdin().lock().lines().map_while(Result::ok) {
+            // Le canal du service n’est jamais consulté depuis le fil graphique.
+            #[cfg(windows)]
+            let ligne = if ligne == "termine"
+                && mode == Mode::Installation
+                && crate::bureau::premiere_association()
+            {
+                String::from("premier-appareil")
+            } else {
+                ligne
+            };
             if ligne.len() > 64 || envoi.send(ligne).is_err() {
                 break;
             }
@@ -228,6 +242,16 @@ mod tests {
             choisir(&mut e, Action::Redemarrer, false),
             Some("redemarrer")
         );
+    }
+
+    #[test]
+    fn reinstallation_ne_propose_pas_de_remplacer_une_association() {
+        let mut e = initial(Mode::Installation, 1);
+        e.ecran = Ecran::Termine;
+        assert_eq!(choisir(&mut e, Action::Associer, false), None);
+        assert_eq!(choisir(&mut e, Action::Ouvrir, false), Some("ouvrir"));
+        e.proposer_association = true;
+        assert_eq!(choisir(&mut e, Action::Associer, false), Some("associer"));
     }
 
     #[test]

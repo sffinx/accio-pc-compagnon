@@ -300,8 +300,8 @@ pub struct EtatInstallation {
     pub annulable: bool,
     /// Aucun changement de fichiers ou de pilote tant que cette session est ouverte.
     pub session: Option<String>,
-    /// Réinstallation : des appareils sont déjà associés
-    pub appareils_associes: bool,
+    /// Le service est prêt et confirme qu’il s’agit du premier appareil.
+    pub proposer_association: bool,
     pub rapport_envoye: bool,
     /// Désinstallation : un redémarrage finira le nettoyage
     pub redemarrage_requis: bool,

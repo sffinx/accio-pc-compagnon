@@ -145,6 +145,29 @@ pub fn connecter() -> Result<(Client, String), String> {
     Ok((client, texte(&bonjour["version"])))
 }
 
+// Une liste absente ou reçue pendant le démarrage ne prouve pas que le compte est vide.
+// Dans ce cas, l’assistant ouvre simplement le bureau et ne crée pas de code.
+fn proposer_association(v: &Value) -> bool {
+    v["id"] == 1
+        && v["ok"] == true
+        && v["donnees"]["moteur"]["etat"] == "pret"
+        && v["donnees"]["session"]["active"] == false
+        && v["donnees"]["mise_a_jour"]["obligatoire"] != true
+        && v["donnees"]["appareils"]
+            .as_array()
+            .is_some_and(Vec::is_empty)
+}
+
+pub(crate) fn premiere_association() -> bool {
+    let Ok((client, _)) = connecter() else {
+        return false;
+    };
+    client
+        .envoyer(&json!({"id":1,"demande":"etat","parametres":{}}))
+        .is_ok()
+        && matches!(client.recevoir(Duration::from_secs(2)), Ok(Some(v)) if proposer_association(&v))
+}
+
 fn demander(
     client: &Client,
     etat: &mut EtatApp,
@@ -625,6 +648,22 @@ pub fn ouvrir(association: bool, arriere_plan: bool) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn association_initiale_requiert_un_service_pret_et_une_liste_vide() {
+        let mut v = json!({"ok":true,"id":1,"donnees":{"session":{"active":false},"moteur":{"etat":"pret"},"appareils":[],"mise_a_jour":{"obligatoire":false}}});
+        assert!(proposer_association(&v));
+        for liste in [json!([{"id":"a"},{"id":"b"}]), Value::Null] {
+            v["donnees"]["appareils"] = liste;
+            assert!(!proposer_association(&v));
+        }
+        v["donnees"]["appareils"] = json!([]);
+        v["donnees"]["moteur"]["etat"] = json!("demarrage");
+        assert!(!proposer_association(&v));
+        v["donnees"]["moteur"]["etat"] = json!("pret");
+        v["donnees"]["mise_a_jour"]["obligatoire"] = json!(true);
+        assert!(!proposer_association(&v));
+    }
     #[test]
     fn activation_interrompue_reste_bloquante_et_reessayable() -> Result<(), String> {
         let mut e = initial();
