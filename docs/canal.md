@@ -72,7 +72,7 @@ illisible."}`. Les événements du service n'ont pas d'`id`.
 | `association.demarrer` | — | `{"qr_svg":"…","code":"ABCD-EFGH-JKLM","expire_a":<secondes Unix>}` |
 | `association.annuler` | — | rien |
 | `appareils.retirer` | `{"id":"<identifiant>"}` | rien |
-| `reglages.ecrire` | `{"cle":"…","valeur":<booléen>}` | rien |
+| `reglages.ecrire` | `{"cle":"…","valeur":…}` avec `id` pour le nom d’un appareil | rien |
 | `diagnostic.creer` | — | `{"chemin":"…"}` |
 | `reparer` | — | rien ; remet pare-feu et dossier en état, relance moteur et pont |
 
@@ -88,8 +88,8 @@ illisible."}`. Les événements du service n'ont pas d'`id`.
 - `diagnostic.creer` : rapport texte dans `<dossier du service>\Diagnostics`, lisible par
   l'utilisateur de la console, les 5 plus récents gardés. Sans adresse, ni lien, ni compte, ni nom
   du PC ou de l'utilisateur, ni code, ni texte collé (`src/diagnostic.rs`).
-- Réglages connus : `demarrage_avec_windows`, `mises_a_jour_auto`. Le service les garde ; leur effet
-  appartient à l'interface (icône à l'ouverture de session) et aux mises à jour.
+- Les réglages `demarrage_avec_windows` et `mises_a_jour_auto` reçoivent un booléen.
+- Les réglages `nom_pc` et `nom_appareil` reçoivent un texte de 1 à 64 caractères. Pour un appareil, le champ `id` contient son identifiant stable. Le nom affiché est publié après enregistrement sur disque, dans la fenêtre et dans les réponses au téléphone. Le nom Windows, le nom réseau et les clés d’écran du moteur restent inchangés. Le nom d’origine rétablit l’affichage par défaut.
 
 Textes d'erreur possibles : « Demande inconnue. », « Demande illisible. », « Le PC se prépare.
 Réessayez dans un instant. », « Accès partout indisponible pour le moment. », « Aucun réseau. »,

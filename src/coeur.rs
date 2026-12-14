@@ -131,19 +131,45 @@ impl Default for Reglages {
 #[derive(Serialize, Deserialize, Clone, Default, PartialEq)]
 #[serde(default)]
 struct Persistant {
+    noms: Noms,
     reglages: Reglages,
     appareil_reste_liste: bool,
 }
 
-pub(crate) fn mises_automatiques(racine: &std::path::Path) -> Result<bool, String> {
+/// Les noms affichés ne changent ni l’identité du PC ni les clés d’écran du moteur.
+#[derive(Serialize, Deserialize, Clone, Default, PartialEq)]
+#[serde(default)]
+struct Noms {
+    pc: Option<String>,
+    appareils: BTreeMap<String, String>,
+}
+
+fn nom_affiche(v: &Value) -> Result<String, String> {
+    let nom = v.as_str().ok_or("Nom invalide.")?;
+    if nom
+        .chars()
+        .any(|c| c.is_control() || matches!(c, '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}'))
+    {
+        return Err("Nom invalide.".into());
+    }
+    let nom = nom.trim();
+    if nom.is_empty() || nom.chars().count() > 64 {
+        return Err("Choisissez un nom de 1 à 64 caractères.".into());
+    }
+    Ok(nom.to_owned())
+}
+
+fn lire_preferences(racine: &std::path::Path) -> Result<Persistant, String> {
     let chemin = racine.join("compagnon.json");
     if !chemin.try_exists().map_err(|e| e.to_string())? {
-        return Ok(Reglages::default().mises_a_jour_auto);
+        return Ok(Persistant::default());
     }
     let octets = crate::mises_a_jour::lire_borne(&chemin, 65536)?;
-    let p: Persistant = serde_json::from_slice(&octets)
-        .map_err(|e| format!("Réglages de mise à jour illisibles : {e}"))?;
-    Ok(p.reglages.mises_a_jour_auto)
+    serde_json::from_slice(&octets).map_err(|e| format!("Réglages illisibles : {e}"))
+}
+
+pub(crate) fn mises_automatiques(racine: &std::path::Path) -> Result<bool, String> {
+    Ok(lire_preferences(racine)?.reglages.mises_a_jour_auto)
 }
 
 /// L'état complet. Pas de `Debug` : il contient le lien de connexion.
@@ -152,6 +178,8 @@ struct Etat {
     mode: &'static str,
     pare_feu: &'static str,
     pc: Pc,
+    #[serde(skip)]
+    noms: Noms,
     moteur: EtatMoteur,
     session: EtatSession,
     acces: Acces,
@@ -163,6 +191,31 @@ struct Etat {
     reglages: Reglages,
 }
 
+impl Etat {
+    fn nom_appareil<'a>(&'a self, a: &'a Appareil) -> &'a str {
+        self.noms.appareils.get(&a.id).unwrap_or(&a.nom)
+    }
+
+    fn nom_session(&self) -> Option<&str> {
+        let nom = self.session.appareil.as_deref()?;
+        Some(
+            self.appareils
+                .iter()
+                .find(|a| a.nom == nom)
+                .map(|a| self.nom_appareil(a))
+                .unwrap_or(nom),
+        )
+    }
+
+    fn noms_reserves(&self) -> Vec<String> {
+        self.appareils
+            .iter()
+            .map(|a| a.nom.clone())
+            .chain(self.noms.appareils.values().cloned())
+            .collect()
+    }
+}
+
 // --- Cœur ---
 
 pub struct Coeur {
@@ -170,6 +223,7 @@ pub struct Coeur {
     config: Config,
     service: Box<dyn Service>,
     etat: Mutex<Etat>,
+    enregistrement: Mutex<()>,
     abonnes: Mutex<Vec<Arc<Sortie>>>,
     /// Pont réseau en marche (le fil du service l'y met et l'en retire)
     pub pont: Mutex<Option<Pont>>,
@@ -229,10 +283,10 @@ impl ControleMoteur {
 
 impl Coeur {
     pub fn nouveau(config: Config, service: Box<dyn Service>) -> Arc<Coeur> {
-        let persistant: Persistant = std::fs::read_to_string(config.racine.join("compagnon.json"))
-            .ok()
-            .and_then(|t| serde_json::from_str(&t).ok())
-            .unwrap_or_default();
+        let persistant = lire_preferences(&config.racine).unwrap_or_else(|_| {
+            service.journal("Réglages illisibles. Les modifications restent bloquées tant que le fichier est invalide.");
+            Persistant::default()
+        });
         let etat = Etat {
             mode: if config.autonome {
                 "autonome"
@@ -245,8 +299,13 @@ impl Coeur {
                 "socle"
             },
             pc: Pc {
-                nom: std::env::var("COMPUTERNAME").unwrap_or_default(),
+                nom: persistant
+                    .noms
+                    .pc
+                    .clone()
+                    .unwrap_or_else(|| std::env::var("COMPUTERNAME").unwrap_or_default()),
             },
+            noms: persistant.noms,
             moteur: EtatMoteur { etat: "demarrage" },
             session: EtatSession::default(),
             acces: Acces {
@@ -281,6 +340,7 @@ impl Coeur {
             config,
             service,
             etat: Mutex::new(etat),
+            enregistrement: Mutex::new(()),
             abonnes: Mutex::new(Vec::new()),
             pont: Mutex::new(None),
             moteur: Mutex::new(None),
@@ -324,7 +384,15 @@ impl Coeur {
     }
 
     fn json_etat(etat: &Etat) -> Value {
-        serde_json::to_value(etat).unwrap_or(Value::Null)
+        let mut vue = serde_json::to_value(etat).unwrap_or(Value::Null);
+        if let Some(appareils) = vue["appareils"].as_array_mut() {
+            for (p, a) in appareils.iter_mut().zip(&etat.appareils) {
+                p["nom"] = json!(etat.nom_appareil(a));
+                p["tablette"] = json!(a.nom.starts_with("iPad"));
+            }
+            vue["session"]["appareil"] = json!(etat.nom_session());
+        }
+        vue
     }
 
     /// Modifie l'état ; s'il a changé, l'envoie aux abonnés
@@ -349,19 +417,39 @@ impl Coeur {
         }
     }
 
-    fn persister(&self) {
-        let persistant = match self.etat.lock() {
-            Ok(e) => Persistant {
-                reglages: e.reglages.clone(),
-                appareil_reste_liste: e.acces.appareil_reste_liste,
-            },
-            Err(_) => return,
-        };
-        if let Err(e) =
-            ecran_session::ecrire_json(&self.config.racine.join("compagnon.json"), &persistant)
+    /// Sérialiser les écritures, jamais les événements de la session sur une écriture disque.
+    /// Les abonnés et le téléphone ne voient que les réglages réellement enregistrés.
+    fn enregistrer(
+        &self,
+        changer: impl FnOnce(&Etat, &mut Persistant) -> Result<(), String>,
+    ) -> Result<(), String> {
+        let _garde = self
+            .enregistrement
+            .lock()
+            .map_err(|_| "Réglages indisponibles.")?;
+        let mut p = lire_preferences(&self.config.racine).map_err(|_| "Réglages illisibles.")?;
         {
-            self.journal(&format!("Réglages non enregistrés : {e}"));
+            let e = self.etat.lock().map_err(|_| "État indisponible.")?;
+            changer(&e, &mut p)?;
         }
+        if serde_json::to_vec_pretty(&p)
+            .map_err(|_| "Réglages invalides.")?
+            .len()
+            > 65536
+        {
+            return Err("Trop de réglages pour ce profil.".into());
+        }
+        ecran_session::ecrire_json(&self.config.racine.join("compagnon.json"), &p)
+            .map_err(|_| "Enregistrement des réglages impossible.")?;
+        self.modifier(|e| {
+            e.reglages = p.reglages;
+            e.acces.appareil_reste_liste = p.appareil_reste_liste;
+            if let Some(nom) = &p.noms.pc {
+                e.pc.nom.clone_from(nom);
+            }
+            e.noms = p.noms;
+        });
+        Ok(())
     }
 
     // --- Événements venus du service ---
@@ -666,14 +754,19 @@ impl Coeur {
             Demande::Pause => self.acces(Commande::Pause),
             Demande::Reprise => self.acces(Commande::Reprise),
             Demande::Deconnexion => self.acces(Commande::Deconnexion).inspect(|_| {
-                self.modifier(|e| e.acces.appareil_reste_liste = true);
-                self.persister();
+                if let Err(erreur) = self.enregistrer(|_, p| {
+                    p.appareil_reste_liste = true;
+                    Ok(())
+                }) {
+                    self.journal(&erreur);
+                }
             }),
-            Demande::RappelVu => {
-                self.modifier(|e| e.acces.appareil_reste_liste = false);
-                self.persister();
-                Ok(json!({}))
-            }
+            Demande::RappelVu => self
+                .enregistrer(|_, p| {
+                    p.appareil_reste_liste = false;
+                    Ok(())
+                })
+                .map(|()| json!({})),
             Demande::Associer => self.demarrer_association(),
             Demande::AnnulerAssociation => {
                 self.annuler_association();
@@ -834,13 +927,13 @@ impl Coeur {
             "pare_feu": e.pare_feu,
             "session": {
                 "active": e.session.active,
-                "appareil": e.session.appareil,
+                "appareil": e.nom_session(),
                 "definition": e.session.definition,
             },
             "acces": {"etat": e.acces.etat, "expiration": e.acces.expiration,
                 "adresse": e.acces.adresse},
             "appareils": e.appareils.iter().map(|a| json!({
-                "nom": a.nom,
+                "nom": e.nom_appareil(a),
                 "derniere_connexion": a.derniere_connexion,
             })).collect::<Vec<_>>(),
         })
@@ -999,10 +1092,7 @@ impl Coeur {
             .etat
             .lock()
             .map_err(|_| "état du compagnon indisponible")?
-            .appareils
-            .iter()
-            .map(|a| a.nom.clone())
-            .collect::<Vec<_>>();
+            .noms_reserves();
         let nom = nom_unique(&noms);
         let issue = match moteur.approuver_demande(en_cours.nom_demande(), empreinte, &nom) {
             Ok(None) => return Ok(None),
@@ -1073,10 +1163,7 @@ impl Coeur {
             .etat
             .lock()
             .map_err(|_| "état du compagnon indisponible")?
-            .appareils
-            .iter()
-            .map(|a| a.nom.clone())
-            .collect::<Vec<_>>();
+            .noms_reserves();
         let nom = nom_unique(&noms);
         if moteur
             .approuver_demande(nom_demande, empreinte, &nom)?
@@ -1102,7 +1189,13 @@ impl Coeur {
             .map(|e| {
                 e.appareils
                     .iter()
-                    .map(|a| (a.id.clone(), a.nom.clone(), a.derniere_connexion))
+                    .map(|a| {
+                        (
+                            a.id.clone(),
+                            e.nom_appareil(a).to_owned(),
+                            a.derniere_connexion,
+                        )
+                    })
                     .collect()
             })
             .unwrap_or_default()
@@ -1171,6 +1264,12 @@ impl Coeur {
                 }
                 self.journal("Appareil retiré");
                 self.rafraichir_appareils();
+                if let Err(erreur) = self.enregistrer(|_, p| {
+                    p.noms.appareils.remove(id);
+                    Ok(())
+                }) {
+                    self.journal(&format!("Nom local non effacé. {erreur}"));
+                }
                 Ok(json!({}))
             }
             Ok(false) => Err("Retrait impossible. Réessayez.".into()),
@@ -1187,18 +1286,44 @@ impl Coeur {
             .get("cle")
             .and_then(Value::as_str)
             .ok_or("Réglage inconnu.")?;
-        let valeur = p
-            .get("valeur")
-            .and_then(Value::as_bool)
-            .ok_or("Valeur invalide.")?;
-        match cle {
-            "demarrage_avec_windows" => {
-                self.modifier(|e| e.reglages.demarrage_avec_windows = valeur)
+        let valeur = &p["valeur"];
+        self.enregistrer(|etat, sauvegarde| {
+            match cle {
+                "demarrage_avec_windows" => {
+                    sauvegarde.reglages.demarrage_avec_windows =
+                        valeur.as_bool().ok_or("Valeur invalide.")?
+                }
+                "mises_a_jour_auto" => {
+                    sauvegarde.reglages.mises_a_jour_auto =
+                        valeur.as_bool().ok_or("Valeur invalide.")?
+                }
+                "nom_pc" => sauvegarde.noms.pc = Some(nom_affiche(valeur)?),
+                "nom_appareil" => {
+                    let id = p["id"].as_str().ok_or("Appareil introuvable.")?;
+                    let cible = etat
+                        .appareils
+                        .iter()
+                        .find(|a| a.id == id)
+                        .ok_or("Appareil introuvable.")?;
+                    let nom = nom_affiche(valeur)?;
+                    let minuscule = nom.to_lowercase();
+                    if etat.appareils.iter().any(|a| {
+                        a.id != id
+                            && (a.nom.to_lowercase() == minuscule
+                                || etat.nom_appareil(a).to_lowercase() == minuscule)
+                    }) {
+                        return Err("Ce nom est déjà utilisé.".into());
+                    }
+                    if nom == cible.nom {
+                        sauvegarde.noms.appareils.remove(id);
+                    } else {
+                        sauvegarde.noms.appareils.insert(id.to_owned(), nom);
+                    }
+                }
+                _ => return Err("Réglage inconnu.".into()),
             }
-            "mises_a_jour_auto" => self.modifier(|e| e.reglages.mises_a_jour_auto = valeur),
-            _ => return Err("Réglage inconnu.".into()),
-        }
-        self.persister();
+            Ok(())
+        })?;
         Ok(json!({}))
     }
 
@@ -1291,6 +1416,8 @@ impl Coeur {
         let (etat, masques) = match self.etat.lock() {
             Ok(e) => (Some(e.clone()), {
                 let mut m = vec![e.pc.nom.clone()];
+                m.extend(std::env::var("COMPUTERNAME").ok());
+                m.extend(e.noms.appareils.values().cloned());
                 m.extend(e.acces.nom.clone());
                 m.extend(e.acces.compte.clone());
                 m.extend(
@@ -1565,6 +1692,100 @@ mod tests {
             "iPhone 3"
         );
         assert_eq!(nom_unique(&["iPhone 2".into()]), "iPhone");
+    }
+
+    #[test]
+    fn renommer_preserve_les_identites_et_les_choix_ecran() -> Result<(), String> {
+        let d = std::env::temp_dir().join(format!("accio-alias-{}", std::process::id()));
+        std::fs::create_dir(&d).map_err(|e| e.to_string())?;
+        let meme_liste = || {
+            [("a", "iPhone"), ("b", "iPhone 2")]
+                .into_iter()
+                .map(|(id, nom)| crate::moteur::Appareil {
+                    uuid: id.into(),
+                    name: nom.into(),
+                })
+                .collect::<Vec<_>>()
+        };
+        let c = coeur_mode(&d, true);
+        let s = sortie();
+        c.publier_appareils(meme_liste());
+        c.modifier(|e| {
+            e.session.active = true;
+            e.session.appareil = Some("iPhone".into());
+            e.appareils[0].derniere_connexion = 15;
+        });
+        let changer = |cle: &str, id: &str, valeur: &str| {
+            c.traiter_demande(
+            &json!({"demande":"reglages.ecrire", "parametres":{"cle":cle,"id":id,"valeur":valeur}}), &s)
+        };
+        assert_eq!(changer("nom_pc", "", "  Bureau d’été  ")["ok"], true);
+        for nom in ["", "  ", "avec\nretour", "test\u{202e}", &"a".repeat(65)] {
+            assert_eq!(changer("nom_pc", "", nom)["ok"], false);
+        }
+        assert_eq!(changer("nom_appareil", "inconnu", "Test")["ok"], false);
+        assert_eq!(changer("nom_appareil", "a", "iphone 2")["ok"], false);
+        assert_eq!(changer("nom_appareil", "a", "Téléphone")["ok"], true);
+        assert_eq!(changer("nom_appareil", "b", "TÉLÉPHONE")["ok"], false);
+        assert_eq!(changer("nom_appareil", "b", "iPhone 3")["ok"], true);
+        let v = c.vue_pc();
+        assert_eq!(v["nom"], "Bureau d’été");
+        assert_eq!(v["session"]["appareil"], "Téléphone");
+        assert_eq!(v["appareils"][0]["nom"], "Téléphone");
+        assert_eq!(v["appareils"][0]["derniere_connexion"], 15);
+        assert!(v["appareils"][0].get("id").is_none());
+        let local = c.traiter_demande(&json!({"demande":"etat"}), &s);
+        assert_eq!(local["donnees"]["session"]["appareil"], "Téléphone");
+        assert_eq!(local["donnees"]["appareils"][0]["id"], "a");
+        assert!(local["donnees"].get("noms").is_none());
+        {
+            let e = c.etat.lock().map_err(|_| "État")?;
+            assert_eq!(e.appareils[0].nom, "iPhone");
+            assert_eq!(e.session.appareil.as_deref(), Some("iPhone"));
+            assert_eq!(nom_unique(&e.noms_reserves()), "iPhone 4");
+        }
+        let relu = coeur_mode(&d, true);
+        let mut liste = meme_liste();
+        liste.reverse();
+        relu.publier_appareils(liste);
+        assert_eq!(relu.vue_pc()["nom"], "Bureau d’été");
+        assert_eq!(
+            relu.liste_appareils()[1],
+            ("a".into(), "Téléphone".into(), 0)
+        );
+        assert_eq!(changer("nom_appareil", "a", "iPhone")["ok"], true);
+        assert!(!lire_preferences(&d)?.noms.appareils.contains_key("a"));
+        std::fs::remove_dir_all(&d).map_err(|e| e.to_string())
+    }
+
+    #[test]
+    fn echec_ecriture_ne_publie_pas_le_reglage_et_conserve_le_profil() -> Result<(), String> {
+        let d = std::env::temp_dir().join(format!("accio-ecriture-{}", std::process::id()));
+        std::fs::create_dir(&d).map_err(|e| e.to_string())?;
+        let fichier = d.join("compagnon.json");
+        let bloque = fichier.with_extension("json.tmp");
+        let initial = br#"{"reglages":{"mises_a_jour_auto":false}}"#;
+        std::fs::write(&fichier, initial).map_err(|e| e.to_string())?;
+        let c = coeur_mode(&d, true);
+        let s = sortie();
+        let avant = c.vue_pc();
+        c.traiter_demande(&json!({"demande":"abonner"}), &s);
+        let renommer = || {
+            c.traiter_demande(
+            &json!({"demande":"reglages.ecrire","parametres":{"cle":"nom_pc","valeur":"Bureau test"}}), &s)
+        };
+        std::fs::create_dir(&bloque).map_err(|e| e.to_string())?;
+        assert_eq!(renommer()["ok"], false);
+        assert_eq!(c.vue_pc(), avant);
+        assert!(crate::canal::tests_messages(&s).is_empty());
+        assert_eq!(std::fs::read(&fichier).map_err(|e| e.to_string())?, initial);
+        std::fs::remove_dir(&bloque).map_err(|e| e.to_string())?;
+        assert_eq!(renommer()["ok"], true);
+        assert!(!mises_automatiques(&d)?);
+        std::fs::write(&fichier, "{").map_err(|e| e.to_string())?;
+        assert_eq!(renommer()["ok"], false);
+        assert_eq!(std::fs::read(&fichier).map_err(|e| e.to_string())?, b"{");
+        std::fs::remove_dir_all(&d).map_err(|e| e.to_string())
     }
 
     #[test]

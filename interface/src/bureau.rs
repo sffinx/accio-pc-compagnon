@@ -84,7 +84,9 @@ fn actualiser(e: &mut EtatApp, v: &Value) -> Result<(), String> {
             };
             Appareil {
                 id: texte(&p["id"]),
-                tablette: nom.starts_with("iPad"),
+                tablette: p["tablette"]
+                    .as_bool()
+                    .unwrap_or_else(|| nom.starts_with("iPad")),
                 nom,
                 connexion,
                 appli_trop_ancienne: false,
@@ -290,6 +292,11 @@ fn commande(client: &Client, e: &mut EtatApp, c: Commande) -> Result<Option<Bref
         PageOuverte(Page::Association) | NouveauCode => ("association.demarrer", json!({})),
         PageOuverte(_) if e.association.take().is_some() => ("association.annuler", json!({})),
         PageOuverte(_) => return Ok(None),
+        RenommerPc(nom) => ("reglages.ecrire", json!({"cle":"nom_pc","valeur":nom})),
+        RenommerAppareil { id, nom } => (
+            "reglages.ecrire",
+            json!({"cle":"nom_appareil","id":id,"valeur":nom}),
+        ),
         RetirerAppareil { id } => {
             let appareil = e
                 .appareils

@@ -8,7 +8,6 @@ $chemins = @(
     Get-ChildItem (Join-Path $ui 'ui') -Filter '*.slint' -Recurse -File
     Get-ChildItem (Join-Path $ui 'src') -Filter '*.rs' -Recurse -File
     Get-ChildItem (Join-Path $depot 'outils/alpha') -Filter '*.cs' -File
-    Get-Item (Join-Path $depot 'LICENSE')
 )
 foreach ($f in $chemins) {
     $ligne = 0
@@ -16,8 +15,7 @@ foreach ($f in $chemins) {
         $ligne++
         if ($texte.TrimStart().StartsWith('//')) { continue }
         if ($f.Extension -eq '.slint' -and $texte -match '^\s*(import|export)\s+.*\s+from\s+"[^"]+\.slint";\s*$') { continue }
-        if (($f.Name -eq 'LICENSE' -and $texte -match 'slint') -or
-            ($texte -match '"[^"]*slint[^"]*"' -and $texte -notmatch 'slint::|use slint')) {
+        if ($texte -match '"[^"]*slint[^"]*"') {
             throw "Crédit ou ressource inattendu dans $($f.Name), ligne $ligne."
         }
     }
