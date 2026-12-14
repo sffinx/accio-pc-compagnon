@@ -221,6 +221,8 @@ pub enum Bref {
     RapportImpossible,
     AccesImpossible,
     ServiceOccupe,
+    ServiceIndisponible,
+    MaintenanceIndisponible,
     IconeIndisponible,
     Repare,
     AppareilRetire(String),

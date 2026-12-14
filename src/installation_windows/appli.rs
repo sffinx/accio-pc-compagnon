@@ -283,7 +283,7 @@ fn retirer_composants(dossier: &Path) -> Result<(), String> {
 
 /// N’exécuter que la copie de maintenance du compte. Ni ligne de commande
 /// provenant du registre, ni chemin arbitraire, ni élévation dans le bureau.
-pub fn desinstaller_depuis_bureau(recu: &str) -> Result<(), String> {
+pub fn maintenance_depuis_bureau(recu: &str, retrait: bool) -> Result<(), String> {
     use std::os::windows::process::CommandExt;
     // SÛRETÉ : examine le jeton du processus appelant.
     if unsafe { IsUserAnAdmin() }.as_bool()
@@ -304,13 +304,16 @@ pub fn desinstaller_depuis_bureau(recu: &str) -> Result<(), String> {
     if !empreinte(&exe)?.eq_ignore_ascii_case(recu) {
         return Err("Programme de maintenance modifié.".into());
     }
-    let mut enfant = std::process::Command::new(&exe)
-        .current_dir(dossier)
-        .arg("--desinstaller")
-        .creation_flags(0x0800_0000)
+    let mut lancer = std::process::Command::new(&exe);
+    lancer.current_dir(dossier).creation_flags(0x0800_0000);
+    if retrait {
+        lancer.arg("--desinstaller");
+    }
+    let mut enfant = lancer
         .spawn()
-        .map_err(|e| format!("Ouverture de la désinstallation : {e}"))?;
-    if !enfant.wait().is_ok_and(|s| s.success()) {
+        .map_err(|e| format!("Ouverture de la maintenance : {e}"))?;
+    // En réparation, laisser l’assistant continuer après la fermeture du bureau.
+    if retrait && !enfant.wait().is_ok_and(|s| s.success()) {
         return Err("Désinstallation indisponible.".into());
     }
     Ok(())

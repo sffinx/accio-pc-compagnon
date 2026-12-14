@@ -9,6 +9,8 @@ pub mod assistant;
 pub mod bureau;
 pub mod contrat;
 pub mod horloge;
+#[cfg(windows)]
+mod instance;
 pub mod liaison;
 #[cfg(windows)]
 mod notification;

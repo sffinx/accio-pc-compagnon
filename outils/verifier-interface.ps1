@@ -8,14 +8,16 @@ $chemins = @(
     Get-ChildItem (Join-Path $ui 'ui') -Filter '*.slint' -Recurse -File
     Get-ChildItem (Join-Path $ui 'src') -Filter '*.rs' -Recurse -File
     Get-ChildItem (Join-Path $depot 'outils/alpha') -Filter '*.cs' -File
+    # Le bureau affiche ce texte. Les autres notices du paquet restent dans licences/.
+    Get-Item (Join-Path $depot 'LICENSE')
 )
 foreach ($f in $chemins) {
     $ligne = 0
-    foreach ($texte in [IO.File]::ReadLines($f.FullName)) {
+    foreach ($texte in [IO.File]::ReadAllLines($f.FullName)) {
         $ligne++
         if ($texte.TrimStart().StartsWith('//')) { continue }
         if ($f.Extension -eq '.slint' -and $texte -match '^\s*(import|export)\s+.*\s+from\s+"[^"]+\.slint";\s*$') { continue }
-        if ($texte -match '"[^"]*slint[^"]*"') {
+        if (($f.Name -eq 'LICENSE' -and $texte -match 'slint') -or $texte -match '"[^"]*slint[^"]*"') {
             throw "Crédit ou ressource inattendu dans $($f.Name), ligne $ligne."
         }
     }

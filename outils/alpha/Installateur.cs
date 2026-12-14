@@ -74,6 +74,57 @@ internal static class Installateur
         }
     }
 
+    private const string Preferences = @"Software\Sffinx\Accio PC\Bureau";
+    private const string Demarrage = @"Software\Microsoft\Windows\CurrentVersion\Run";
+
+    // L’inscription est propre au compte qui a ouvert l’assistant. Une réparation ou
+    // une mise à niveau ne doit jamais réactiver une entrée que le compte a retirée.
+    private static void ReglerDemarrage(RegistryKey compte, bool pose)
+    {
+        const string nom = "Sffinx.AccioPC";
+        string commande = "\"" + Bureau + "\" --notification";
+        using (var lancement = compte.CreateSubKey(Demarrage))
+        using (var choix = compte.CreateSubKey(Preferences)) {
+            object existant = lancement.GetValue(nom, null, RegistryValueOptions.DoNotExpandEnvironmentNames);
+            if (existant != null && !Object.Equals(existant, commande)) {
+                if (pose) throw new InvalidDataException("Une autre entrée de démarrage existe.");
+                return;
+            }
+            if (pose) {
+                if (existant == null && Object.Equals(choix.GetValue("Demarrage", 1), 1))
+                    lancement.SetValue(nom, commande, RegistryValueKind.String);
+            } else {
+                choix.SetValue("Demarrage", existant == null ? 0 : 1, RegistryValueKind.DWord);
+                if (existant != null) lancement.DeleteValue(nom, false);
+            }
+        }
+    }
+
+    // Une icône masquée peut garder le fichier ouvert. Ne jamais tuer de processus,
+    // arrêter le service ou fermer un autre profil pour remplacer le bureau.
+    private static void FermerBureau(string chemin)
+    {
+        int session;
+        using (var moi = Process.GetCurrentProcess()) session = moi.SessionId;
+        foreach (Process processus in Process.GetProcessesByName("accio-pc-bureau")) {
+            using (processus) {
+                try {
+                    if (processus.SessionId != session ||
+                        !String.Equals(processus.MainModule.FileName, chemin, StringComparison.OrdinalIgnoreCase)) continue;
+                    using (var signal = System.Threading.EventWaitHandle.OpenExisting(
+                        @"Local\Sffinx.AccioPC.Bureau.Fermer." + processus.Id)) {
+                        if (!signal.Set() || !processus.WaitForExit(5000))
+                            throw new IOException("Ferme Accio PC avant de réessayer.");
+                    }
+                } catch (System.Threading.WaitHandleCannotBeOpenedException) {
+                    if (!processus.HasExited) throw new IOException("Ferme Accio PC avant de réessayer.");
+                } catch (InvalidOperationException) {
+                    if (!processus.HasExited) throw;
+                }
+            }
+        }
+    }
+
     private static void Inscrire(bool pose)
     {
         string ancien = null;
@@ -97,6 +148,7 @@ internal static class Installateur
             nouveau = Path.Combine(Maintenance, hash + ".exe");
             if (!File.Exists(nouveau)) File.Copy(Application.ExecutablePath, nouveau, false);
             if (Empreinte(nouveau) != hash) throw new InvalidDataException("Programme de maintenance invalide.");
+            if (ancien == null) ReglerDemarrage(Registry.CurrentUser, true);
             using (var cle = Registry.CurrentUser.CreateSubKey(Cle)) {
                 cle.SetValue("Proprietaire", Marque);
                 cle.SetValue("Empreinte", hash);
@@ -111,10 +163,7 @@ internal static class Installateur
         }
         if (ancien != null && nouveau != ancien && File.Exists(ancien)) File.Delete(ancien);
         if (!pose) {
-            using (var lancement = Registry.CurrentUser.OpenSubKey(@"Software\Microsoft\Windows\CurrentVersion\Run", true)) {
-                if (lancement != null && (string)lancement.GetValue("Sffinx.AccioPC") == "\"" + Bureau + "\" --notification")
-                    lancement.DeleteValue("Sffinx.AccioPC", false);
-            }
+            ReglerDemarrage(Registry.CurrentUser, false);
             Registry.CurrentUser.DeleteSubKey(Cle, false);
             if (Directory.Exists(Maintenance) && Directory.GetFileSystemEntries(Maintenance).Length == 0)
                 Directory.Delete(Maintenance, false);
@@ -202,10 +251,11 @@ internal static class Installateur
                     }
                     p.StandardInput.WriteLine("profil");
                     try {
+                        FermerBureau(Bureau);
                         Lancer(cli, retrait ? "application retirer" : "application installer");
                         Inscrire(!retrait);
                         if (retrait && effacer)
-                            Registry.CurrentUser.DeleteSubKey(@"Software\Sffinx\Accio PC\Bureau", false);
+                            Registry.CurrentUser.DeleteSubKey(Preferences, false);
                         Registry.CurrentUser.DeleteSubKey(Reprise, false);
                         termine = true;
                         p.StandardInput.WriteLine("termine");

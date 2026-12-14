@@ -347,7 +347,7 @@ fn commande(client: &Client, e: &mut EtatApp, c: Commande) -> Result<Option<Bref
             return Ok(None);
         }
         Desinstaller if e.session.is_none() && e.pc != EtatPc::Session => {
-            preferences::desinstaller()?;
+            preferences::maintenance(true)?;
             slint::quit_event_loop().map_err(|e| e.to_string())?;
             return Ok(None);
         }
@@ -433,7 +433,26 @@ fn suivre(entree: Receiver<Commande>, sortie: SyncSender<NotificationUi>) {
         }
         match entree.recv_timeout(Duration::from_secs(3)) {
             Err(mpsc::RecvTimeoutError::Disconnected) => return,
-            Ok(_) | Err(mpsc::RecvTimeoutError::Timeout) => (),
+            Err(mpsc::RecvTimeoutError::Timeout) | Ok(Commande::PageOuverte(_)) => (),
+            Ok(c) => {
+                let message = if matches!(c, Commande::Reparer | Commande::Desinstaller)
+                    && etat.autorise(&c)
+                {
+                    if preferences::maintenance(matches!(c, Commande::Desinstaller)).is_ok() {
+                        let _ = slint::quit_event_loop();
+                        return;
+                    }
+                    Bref::MaintenanceIndisponible
+                } else {
+                    Bref::ServiceIndisponible
+                };
+                if sortie
+                    .send((Box::new(etat.clone()), Some(message)))
+                    .is_err()
+                {
+                    return;
+                }
+            }
         }
     }
 }
@@ -448,6 +467,9 @@ impl Moteur for Canal {
 }
 
 pub fn ouvrir(association: bool, arriere_plan: bool) -> Result<(), String> {
+    let Some(instance) = crate::instance::Instance::prendre(association, arriere_plan)? else {
+        return Ok(());
+    };
     let (tx, rx) = mpsc::sync_channel(8);
     let (etat, entre) = mpsc::sync_channel(8);
     let surcharge = Rc::new(std::cell::Cell::new(false));
@@ -477,6 +499,10 @@ pub fn ouvrir(association: bool, arriere_plan: bool) -> Result<(), String> {
         slint::TimerMode::Repeated,
         Duration::from_millis(50),
         move || {
+            if instance.fermeture_demandee() {
+                let _ = slint::quit_event_loop();
+                return;
+            }
             if surcharge.replace(false) {
                 ui.bref(&Bref::ServiceOccupe);
             }
@@ -518,6 +544,20 @@ pub fn ouvrir(association: bool, arriere_plan: bool) -> Result<(), String> {
             let Some(icone) = icone.as_mut() else {
                 return;
             };
+            let (rappel, demande_association) = instance.demandes();
+            if rappel || demande_association {
+                masquer = false;
+                icone.ouvrir();
+                if demande_association && !statut.1 {
+                    if statut.0 == EtatPc::Pret {
+                        ui.ouvrir_page(Page::Association);
+                    } else if statut.0 == EtatPc::Demarrage {
+                        associer = true;
+                    } else {
+                        ui.bref(&Bref::ServiceIndisponible);
+                    }
+                }
+            }
             if icone.demande_reglages() && !statut.1 {
                 ui.ouvrir_page(Page::Reglages);
             }

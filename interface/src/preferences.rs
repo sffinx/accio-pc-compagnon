@@ -64,12 +64,12 @@ fn valeur(cle: &str, nom: &str) -> Result<Option<String>, String> {
         .map_err(|_| "Valeur de registre illisible.".into())
 }
 
-pub fn desinstaller() -> Result<(), String> {
+pub fn maintenance(retrait: bool) -> Result<(), String> {
     if valeur(RETRAIT, "Proprietaire")?.as_deref() != Some("Sffinx.AccioPC.1") {
         return Err("Installation introuvable.".into());
     }
     let recu = valeur(RETRAIT, "Empreinte")?.ok_or("Reçu absent.")?;
-    accio_pc::installation_windows::appli::desinstaller_depuis_bureau(&recu)
+    accio_pc::installation_windows::appli::maintenance_depuis_bureau(&recu, retrait)
 }
 
 // Aucune inscription si on lance une copie de développement ou un aperçu.

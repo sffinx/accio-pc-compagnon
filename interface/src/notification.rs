@@ -92,6 +92,14 @@ impl Icone {
         }
     }
 
+    pub fn ouvrir(&self) {
+        // SÛRETÉ : le raccourci demande de réafficher la fenêtre de ce fil.
+        unsafe {
+            let _ = ShowWindow(self.hwnd, SW_RESTORE);
+            let _ = SetForegroundWindow(self.hwnd);
+        }
+    }
+
     pub fn retablir_si_masquee(&self) {
         // SÛRETÉ : même fil que la fenêtre, sans prendre le premier plan.
         unsafe {

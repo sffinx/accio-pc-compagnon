@@ -86,6 +86,10 @@ impl Interface {
             c::Bref::AccesImpossible => "Accès partout indisponible".to_string(),
             c::Bref::IconeIndisponible => "Icône de notification indisponible".to_string(),
             c::Bref::ServiceOccupe => "Service occupé. Réessaie.".to_string(),
+            c::Bref::ServiceIndisponible => "Service indisponible".to_string(),
+            c::Bref::MaintenanceIndisponible => {
+                "Relance l’installateur pour réparer Accio PC.".to_string()
+            }
             c::Bref::Repare => "Réparé".to_string(),
             c::Bref::AppareilRetire(nom) => format!("{nom} retiré"),
             c::Bref::MajImpossible => "Mise à jour impossible".to_string(),
