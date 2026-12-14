@@ -235,6 +235,86 @@ pub fn habiller(fenetre: &slint::Window, choix: Apparence, installateur: bool) {
 #[cfg(not(windows))]
 pub fn habiller(_fenetre: &slint::Window, _choix: Apparence, _installateur: bool) {}
 
+/// Placement initial sur la zone du moniteur, hors barre des tâches.
+/// Les coordonnées du bureau virtuel peuvent être négatives.
+#[cfg(any(windows, test))]
+fn ajuster_axe(debut: i32, fin: i32, min: i32, max: i32) -> Option<(i32, i32)> {
+    let taille = fin.checked_sub(debut)?.min(max.checked_sub(min)?);
+    if taille <= 0 {
+        return None;
+    }
+    Some((debut.clamp(min, max - taille), taille))
+}
+
+#[cfg(windows)]
+fn ajuster_ouverture(fenetre: &slint::Window) -> bool {
+    use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+    use windows::Win32::Foundation::{HWND, RECT};
+    use windows::Win32::Graphics::Gdi::{
+        GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromWindow,
+    };
+    use windows::Win32::UI::WindowsAndMessaging::{
+        GetWindowRect, IsIconic, IsZoomed, SWP_NOACTIVATE, SWP_NOZORDER, SetWindowPos,
+    };
+
+    let handle = fenetre.window_handle();
+    let Ok(f) = handle.window_handle() else {
+        return false;
+    };
+    let RawWindowHandle::Win32(w) = f.as_raw() else {
+        return true;
+    };
+    let hwnd = HWND(w.hwnd.get() as *mut _);
+    let mut info = MONITORINFO {
+        cbSize: size_of::<MONITORINFO>() as u32,
+        ..Default::default()
+    };
+    let mut r = RECT::default();
+    // Sûreté : le handle appartient à cette fenêtre, les deux tampons sont initialisés.
+    unsafe {
+        if IsZoomed(hwnd).as_bool() || IsIconic(hwnd).as_bool() {
+            return true;
+        }
+        let moniteur = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
+        if !GetMonitorInfoW(moniteur, &mut info).as_bool() || GetWindowRect(hwnd, &mut r).is_err() {
+            return false;
+        }
+        let bureau = info.rcWork;
+        let Some((x, largeur)) = ajuster_axe(r.left, r.right, bureau.left, bureau.right) else {
+            return false;
+        };
+        let Some((y, hauteur)) = ajuster_axe(r.top, r.bottom, bureau.top, bureau.bottom) else {
+            return false;
+        };
+        if (x, y, x + largeur, y + hauteur) == (r.left, r.top, r.right, r.bottom) {
+            return true;
+        }
+        SetWindowPos(
+            hwnd,
+            None,
+            x,
+            y,
+            largeur,
+            hauteur,
+            SWP_NOACTIVATE | SWP_NOZORDER,
+        )
+        .is_ok()
+    }
+}
+
+#[cfg(test)]
+mod tests_placement {
+    use super::ajuster_axe;
+    #[test]
+    fn ouverture_sur_un_ecran_etroit_ou_decale() {
+        assert_eq!(ajuster_axe(69, 820, 0, 800), Some((49, 751)));
+        assert_eq!(ajuster_axe(45, 645, 0, 560), Some((0, 560)));
+        assert_eq!(ajuster_axe(-2040, -1040, -1920, 0), Some((-1920, 1000)));
+        assert_eq!(ajuster_axe(80, 890, 48, 1200), Some((80, 810)));
+        assert_eq!(ajuster_axe(0, 0, 0, 800), None);
+    }
+}
+
 macro_rules! suivre {
     ($nom:ident, $type:ty, $installateur:expr) => {
         /// Applique tout de suite puis toutes les 2 s le thème, le contraste et les animations de Windows
@@ -242,12 +322,18 @@ macro_rules! suivre {
         pub fn $nom(f: &$type, choix: impl Fn() -> Apparence + 'static) -> slint::Timer {
             use slint::ComponentHandle;
             let faible = f.as_weak();
+            #[cfg(windows)]
+            let placer = std::cell::Cell::new(true);
             let appliquer = move || {
                 if let Some(f) = faible.upgrade() {
                     let a = choix();
                     appliquer_apparence(&f.global::<crate::Palette>(), a);
                     appliquer_mouvement(&f.global::<crate::Mouvement>());
                     habiller(f.window(), a, $installateur);
+                    #[cfg(windows)]
+                    if placer.get() && ajuster_ouverture(f.window()) {
+                        placer.set(false);
+                    }
                 }
             };
             appliquer();
