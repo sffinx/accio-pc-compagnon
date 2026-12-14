@@ -91,6 +91,8 @@ impl Interface {
                 "Relance l’installateur pour réparer Accio PC.".to_string()
             }
             c::Bref::Repare => "Réparé".to_string(),
+            c::Bref::Reinitialise => "Réglages réinitialisés".to_string(),
+            c::Bref::ReinitialisationIncomplete => "Réinitialisation incomplète".to_string(),
             c::Bref::AppareilRetire(nom) => format!("{nom} retiré"),
             c::Bref::MajImpossible => "Mise à jour impossible".to_string(),
             c::Bref::ReglageImpossible => "Réglage non appliqué".to_string(),
@@ -151,7 +153,10 @@ fn brancher(f: &crate::FenetrePrincipale, m: Rc<dyn Moteur>, cache: Rc<RefCell<C
     simple!(on_deconnecter_acces, Commande::DeconnecterAcces);
     simple!(on_rechercher_maj, Commande::RechercherMaj);
     simple!(on_installer_maj, Commande::InstallerMaj);
-    simple!(on_reinitialiser, Commande::Reinitialiser);
+    {
+        let e = e.clone();
+        f.on_reinitialiser(move |garder| e(Commande::Reinitialiser { garder }));
+    }
     simple!(on_desinstaller, Commande::Desinstaller);
     {
         let e = e.clone();

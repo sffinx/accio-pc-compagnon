@@ -467,8 +467,12 @@ impl Coeur {
             }
             e.reglages = p.reglages;
             e.acces.appareil_reste_liste = p.appareil_reste_liste;
-            if let Some(nom) = &p.noms.pc {
-                e.pc.nom.clone_from(nom);
+            if p.noms.pc != e.noms.pc {
+                e.pc.nom = p
+                    .noms
+                    .pc
+                    .clone()
+                    .unwrap_or_else(|| std::env::var("COMPUTERNAME").unwrap_or_default());
             }
             e.noms = p.noms;
         });
@@ -871,6 +875,7 @@ impl Coeur {
                 self.retirer_appareil(demande.get("parametres").and_then(|p| p.get("id")))
             }
             Demande::Reglage => self.ecrire_reglage(demande),
+            Demande::Reinitialiser => self.reinitialiser(&demande["parametres"]),
             Demande::Diagnostic => self.creer_diagnostic(),
             Demande::Reparer => self.reparer(),
             Demande::Terminer => self.terminer_diffusion(),
@@ -1444,6 +1449,73 @@ impl Coeur {
         })
     }
 
+    fn reinitialiser(&self, parametres: &Value) -> Result<Value, String> {
+        let garder = parametres["garder"].as_bool().ok_or("Choix manquant.")?;
+        let mut attendus: Vec<String> = serde_json::from_value(parametres["appareils"].clone())
+            .map_err(|_| "Liste des appareils absente.")?;
+        if self.autonome()
+            || !self.config.moteur_natif
+            || !self.config.racine.join("Punktfunk").is_dir()
+        {
+            return Err("Profil natif indisponible.".into());
+        }
+        let _reservation =
+            crate::installation_windows::maintenance::reserver_natif(&self.config.racine)?
+                .ok_or("Une session ou une mise à jour est en cours.")?;
+        // Garder les nouvelles preuves d’association en attente pendant la vérification
+        // de la liste confirmée et l’éventuel retrait.
+        let association = self
+            .association
+            .lock()
+            .map_err(|_| "Association indisponible.")?;
+        if association.is_some() {
+            return Err("Association en cours.".into());
+        }
+        let deconnecter = {
+            let e = self.etat.lock().map_err(|_| "État indisponible.")?;
+            if e.session.active
+                || e.moteur.etat != "pret"
+                || e.reglages.pause
+                || e.mise_a_jour
+                    .as_ref()
+                    .is_some_and(|m| m.installation || m.obligatoire)
+            {
+                return Err("Réinitialisation indisponible.".into());
+            }
+            e.acces.compte.is_some() || e.acces.lien.is_some() || e.acces.etat == "actif"
+        };
+        lire_preferences(&self.config.racine).map_err(|_| "Réglages illisibles.")?;
+        if !garder {
+            let moteur = self.controle_moteur().ok_or("Moteur indisponible.")?;
+            let appareils = moteur.appareils()?;
+            let mut ids: Vec<_> = appareils.iter().map(|a| a.uuid.clone()).collect();
+            ids.sort_unstable();
+            attendus.sort_unstable();
+            if ids != attendus {
+                self.publier_appareils(appareils);
+                return Err("La liste des appareils a changé.".into());
+            }
+            self.publier_appareils(appareils);
+            for id in ids {
+                self.retirer_appareil(Some(&Value::String(id)))?;
+            }
+            if !moteur.appareils()?.is_empty() {
+                return Err("Retrait des appareils incomplet.".into());
+            }
+        }
+        if deconnecter {
+            self.acces(Commande::Deconnexion)?;
+        }
+        self.enregistrer(|_, p| {
+            *p = Persistant {
+                appareil_reste_liste: deconnecter,
+                ..Persistant::default()
+            };
+            Ok(())
+        })?;
+        Ok(json!({}))
+    }
+
     fn reparer(&self) -> Result<Value, String> {
         if self.autonome() {
             return Err("Cette commande nécessite le service.".into());
@@ -1813,6 +1885,38 @@ mod tests {
         assert!(c.code_manuel().is_none());
         assert!(c.association_en_cours().is_none());
         assert_eq!(c.etat.lock().unwrap().association.etat, "bloquee");
+    }
+
+    #[test]
+    fn reinitialisation_exige_un_choix_et_refuse_une_session() -> Result<(), String> {
+        let d = std::env::temp_dir().join(format!("accio-reset-{}", std::process::id()));
+        std::fs::create_dir(&d).map_err(|e| e.to_string())?;
+        std::fs::create_dir(d.join("Punktfunk")).map_err(|e| e.to_string())?;
+        let c = coeur_configure(&d, false, true);
+        let s = sortie();
+        c.enregistrer(|_, p| {
+            p.noms.pc = Some("Essai".to_string());
+            p.reglages.mises_a_jour_auto = false;
+            Ok(())
+        })?;
+        c.modifier(|e| {
+            e.moteur.etat = "pret";
+            e.session.active = true;
+        });
+        let demande =
+            json!({"demande":"reglages.reinitialiser","parametres":{"garder":true,"appareils":[]}});
+        assert_eq!(c.traiter_demande(&demande, &s)["ok"], false);
+        c.modifier(|e| e.session.active = false);
+        assert!(c.reinitialiser(&json!({"appareils":[]})).is_err());
+        assert!(
+            c.reinitialiser(&json!({"garder":false,"appareils":["absent"]}))
+                .is_err()
+        );
+        assert!(!lire_preferences(&d)?.reglages.mises_a_jour_auto);
+        assert_eq!(c.traiter_demande(&demande, &s)["ok"], true);
+        assert!(lire_preferences(&d)? == Persistant::default());
+        assert_ne!(c.vue_pc()["nom"], "Essai");
+        std::fs::remove_dir_all(&d).map_err(|e| e.to_string())
     }
 
     #[test]

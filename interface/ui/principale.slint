@@ -760,7 +760,7 @@ component PageReglages inherits Defilement {
             titre: @tr("Réinitialiser…");
             premiere: false;
             ton-titre: Ton.rouge;
-            cliquable: true;
+            cliquable: pc.etat == EtatPc.pret;
             clic => {
                 confirmer(Confirmation.reinitialiser);
             }
@@ -827,7 +827,7 @@ export component FenetrePrincipale inherits Window {
     callback reglage-choix(Reglage, int);
     callback rechercher-maj();
     callback installer-maj();
-    callback reinitialiser();
+    callback reinitialiser(bool);
     callback desinstaller();
 
     title: "Accio PC";
@@ -1139,7 +1139,13 @@ export component FenetrePrincipale inherits Window {
         }
         if confirmation == Confirmation.reinitialiser: Dialogue {
             titre: @tr("Réinitialiser Accio PC ?");
-            texte: @tr("Tes appareils devront être associés à nouveau.");
+            property <bool> garder-appareils: true;
+            texte: garder-appareils ? @tr("L’accès partout sera déconnecté.") : @tr("L’accès partout sera déconnecté. Tu devras associer à nouveau tes appareils.");
+            LigneInterrupteur {
+                titre: @tr("Garder mes appareils");
+                actif: garder-appareils;
+                change(v) => { garder-appareils = v; }
+            }
             action: @tr("Réinitialiser");
             style-action: StyleBouton.danger;
             init => {
@@ -1148,7 +1154,7 @@ export component FenetrePrincipale inherits Window {
             valider => {
                 confirmation = Confirmation.aucune;
                 aller(Page.accueil);
-                reinitialiser();
+                reinitialiser(garder-appareils);
             }
             fermer => {
                 confirmation = Confirmation.aucune;

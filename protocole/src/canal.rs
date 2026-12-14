@@ -27,6 +27,8 @@ pub enum Commande {
     AnnulerAssociation,
     #[serde(rename = "appareils.retirer")]
     RetirerAppareil,
+    #[serde(rename = "reglages.reinitialiser")]
+    Reinitialiser,
     #[serde(rename = "reglages.ecrire")]
     Reglage,
     #[serde(rename = "diagnostic.creer")]
@@ -56,7 +58,7 @@ impl Commande {
             | Self::RappelVu => "pont_reseau",
             Self::Associer | Self::AnnulerAssociation => "association",
             Self::RetirerAppareil => "appareils",
-            Self::Reglage => "reglages",
+            Self::Reglage | Self::Reinitialiser => "reglages",
             Self::Diagnostic => "diagnostic",
             Self::Terminer => "fin_session",
             Self::RechercherMaj | Self::InstallerMaj => "maj_signee",

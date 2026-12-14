@@ -1188,13 +1188,20 @@ impl Moteur for MoteurSimule {
                     }
                 });
             }
-            Commande::Reinitialiser => {
+            Commande::Reinitialiser { garder } => {
                 {
                     let mut e = s.etat.borrow_mut();
-                    e.appareils.clear();
+                    if !garder {
+                        e.appareils.clear();
+                    }
                     e.acces = Acces::Desactive;
+                    e.reglages.maj_auto = true;
+                    e.reglages.demarrer_avec_windows = true;
+                    e.reglages.icone_notification = true;
+                    e.reglages.apparence = Apparence::Systeme;
                 }
                 s.publier();
+                s.bref(Bref::Reinitialise);
             }
             Commande::Desinstaller | Commande::MasquerIcone => {}
         }

@@ -196,7 +196,9 @@ pub enum Commande {
     RechercherMaj,
     InstallerMaj,
     /// Oublie les appareils et les réglages
-    Reinitialiser,
+    Reinitialiser {
+        garder: bool,
+    },
     /// Lancer l'installateur en mode désinstallation (il confirme lui-même)
     Desinstaller,
     /// L'icône de notification est masquée par l'utilisateur
@@ -225,6 +227,8 @@ pub enum Bref {
     MaintenanceIndisponible,
     IconeIndisponible,
     Repare,
+    Reinitialise,
+    ReinitialisationIncomplete,
     AppareilRetire(String),
     MajImpossible,
     ReglageImpossible,
@@ -233,13 +237,18 @@ pub enum Bref {
 impl EtatApp {
     /// Même règle pour les commandes de la fenêtre et de l'icône.
     pub fn autorise(&self, commande: &Commande) -> bool {
-        if matches!(commande, Commande::InstallerMaj)
-            && (self.pc == EtatPc::Session
-                || self.session.is_some()
-                || matches!(
-                    self.maj.etat,
-                    EtatMaj::Telechargement | EtatMaj::Installation
-                ))
+        if matches!(commande, Commande::Reinitialiser { .. }) && self.pc != EtatPc::Pret {
+            return false;
+        }
+        if matches!(
+            commande,
+            Commande::InstallerMaj | Commande::Reinitialiser { .. }
+        ) && (self.pc == EtatPc::Session
+            || self.session.is_some()
+            || matches!(
+                self.maj.etat,
+                EtatMaj::Telechargement | EtatMaj::Installation
+            ))
         {
             return false;
         }

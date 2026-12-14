@@ -315,6 +315,25 @@ fn commande(client: &Client, e: &mut EtatApp, c: Commande) -> Result<Option<Bref
         Reprendre if e.pc == EtatPc::Pause => {
             ("reglages.ecrire", json!({"cle":"pause","valeur":false}))
         }
+        Reinitialiser { garder } => {
+            let appareils: Vec<_> = e.appareils.iter().map(|a| a.id.clone()).collect();
+            let precedent = e.reglages.demarrer_avec_windows;
+            preferences::demarrage(true)?;
+            if let Err(erreur) = demander(
+                client,
+                e,
+                "reglages.reinitialiser",
+                json!({"garder":garder,"appareils":appareils}),
+            ) {
+                preferences::demarrage(precedent)?;
+                return Err(erreur);
+            }
+            preferences::enregistrer("Icone", 1)?;
+            e.reglages.icone_notification = true;
+            preferences::enregistrer("Apparence", 0)?;
+            e.reglages.apparence = Apparence::Systeme;
+            return Ok(Some(Bref::Reinitialise));
+        }
         RechercherMaj => ("mise_a_jour.rechercher", json!({})),
         InstallerMaj => ("mise_a_jour.installer", json!({})),
         DeconnecterAcces => ("acces.deconnexion", json!({})),
@@ -399,6 +418,9 @@ fn suivre(entree: Receiver<Commande>, sortie: SyncSender<NotificationUi>) {
                         match entree.try_recv() {
                             Ok(c) => {
                                 let refus = match &c {
+                                    Commande::Reinitialiser { .. } => {
+                                        Bref::ReinitialisationIncomplete
+                                    }
                                     Commande::EnvoyerRapport => Bref::RapportImpossible,
                                     Commande::ActiverAcces
                                     | Commande::ProlongerAcces
