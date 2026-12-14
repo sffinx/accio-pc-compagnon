@@ -58,7 +58,10 @@ pub fn copier(m: &Manifeste, source: &Path, destination: &Path) -> Result<(), St
 }
 
 pub fn ordinaire(chemin: &Path, dossier: bool) -> Result<(), String> {
-    let m = std::fs::symlink_metadata(chemin).map_err(|e| format!("État du fichier : {e}"))?;
+    let m = std::fs::symlink_metadata(chemin).map_err(|e| {
+        let nom = chemin.file_name().unwrap_or_default().to_string_lossy();
+        format!("État du fichier « {nom} » : {e}")
+    })?;
     if m.file_attributes() & 0x400 != 0 || (dossier && !m.is_dir()) || (!dossier && !m.is_file()) {
         return Err("Fichier ou dossier ordinaire attendu, lien refusé.".into());
     }
@@ -154,6 +157,7 @@ mod tests {
             profil_nvidia: false,
             coordination_diffusion: false,
             moteur_natif: false,
+            version_minimale: None,
             source_mise_a_jour: None,
             fichiers: vec![Fichier {
                 chemin: "accio-pc.exe".into(),

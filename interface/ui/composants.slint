@@ -1,0 +1,807 @@
+// Composants de l'interface : gélules, cartes et lignes, interrupteur, menus, champ, fenêtre de confirmation.
+// Mesures de la maquette (Compagnon PC - maquettes.html), en pixels logiques.
+
+import { Palette, Police, Mouvement } from "theme.slint";
+import { Icone, Icones } from "icones.slint";
+
+export enum StyleBouton { principal, secondaire, simple, danger }
+export enum Ton { normal, accent, rouge, discret }
+
+export global Tons {
+    public pure function titre(t: Ton) -> color {
+        return t == Ton.accent ? Palette.accent : t == Ton.rouge ? Palette.rouge : t == Ton.discret ? Palette.tertiaire : Palette.texte;
+    }
+    public pure function sous-titre(t: Ton) -> color {
+        return t == Ton.accent ? Palette.accent : t == Ton.rouge ? Palette.rouge : t == Ton.discret ? Palette.tertiaire : Palette.second;
+    }
+}
+
+// Anneau de focus du clavier (visible seulement au clavier : un clic ne donne pas le focus)
+component Anneau inherits Rectangle {
+    in property <length> rayon;
+    in property <length> largeur;
+    in property <length> hauteur;
+    x: -4px;
+    y: -4px;
+    width: largeur + 8px;
+    height: hauteur + 8px;
+    border-radius: rayon + 4px;
+    border-width: 2px;
+    border-color: Palette.texte;
+}
+
+export component Bouton inherits Rectangle {
+    in property <string> texte;
+    in property <StyleBouton> style: StyleBouton.principal;
+    in property <bool> petit: false;
+    in property <bool> actif: true;
+    // Sur la tuile claire du QR code : couleurs claires quel que soit le thème
+    in property <bool> sur-tuile: false;
+    in property <string> icone;
+    callback clic();
+
+    property <length> h: petit ? 32px : 40px;
+    property <color> acc: sur-tuile ? Palette.qr-accent : Palette.accent;
+    property <color> encre: sur-tuile ? #ffffff : Palette.encre;
+    property <bool> principal: style == StyleBouton.principal;
+    height: h;
+    min-width: h;
+    preferred-width: contenu.preferred-width;
+    horizontal-stretch: 0;
+    vertical-stretch: 0;
+    border-radius: h / 2;
+    background: principal ? acc : Palette.verre;
+    border-width: principal ? (Palette.contraste ? 2px : 0px) : 1px;
+    border-color: principal ? Palette.texte : Palette.lisere-verre;
+    opacity: actif ? 1 : 0.4;
+    accessible-role: button;
+    accessible-label: texte;
+    accessible-enabled: actif;
+    accessible-action-default => {
+        if actif {
+            clic();
+        }
+    }
+    forward-focus: fs;
+
+    // Liseré clair du haut, à la manière d'un bouton d'accent Fluent
+    if principal && !Palette.contraste: Rectangle {
+        border-radius: h / 2;
+        border-width: 1px;
+        border-color: #ffffff.with-alpha(0.22);
+    }
+    Rectangle {
+        border-radius: h / 2;
+        background: !actif ? transparent : zone.pressed ? (principal ? #000000.with-alpha(0.10) : Palette.appui) : zone.has-hover ? (principal ? #ffffff.with-alpha(0.12) : Palette.survol) : transparent;
+        animate background { duration: Mouvement.appui; }
+    }
+    contenu := HorizontalLayout {
+        padding-left: petit ? 14px : 22px;
+        padding-right: self.padding-left;
+        spacing: 8px;
+        alignment: center;
+        if icone != "": VerticalLayout {
+            alignment: center;
+            Icone {
+                chemin: icone;
+                taille: petit ? 14px : 16px;
+                epaisseur: 2.2;
+                couleur: etiquette.color;
+            }
+        }
+        etiquette := Text {
+            text: texte;
+            font-family: Police.texte;
+            font-size: petit ? 13px : 14px;
+            font-weight: 600;
+            vertical-alignment: center;
+            color: principal ? encre : style == StyleBouton.secondaire ? acc : style == StyleBouton.danger ? Palette.rouge : Palette.texte;
+        }
+    }
+    zone := TouchArea {
+        enabled: actif;
+        mouse-cursor: pointer;
+        clicked => {
+            clic();
+        }
+    }
+    fs := FocusScope {
+        enabled: actif;
+        key-pressed(e) => {
+            if e.text == Key.Return || e.text == " " {
+                clic();
+                return accept;
+            }
+            return reject;
+        }
+    }
+    if fs.has-focus: Anneau {
+        largeur: root.width;
+        hauteur: root.height;
+        rayon: h / 2;
+    }
+}
+
+export component BoutonIcone inherits Rectangle {
+    in property <string> chemin;
+    in property <string> nom;
+    in property <float> epaisseur: 1.8;
+    // Sans verre : le ⋯ d'une ligne
+    in property <bool> discret: false;
+    in property <bool> pleine: false;
+    callback clic();
+    width: discret ? 32px : 36px;
+    height: self.width;
+    border-radius: self.width / 2;
+    background: discret ? transparent : Palette.verre;
+    border-width: discret ? 0px : 1px;
+    border-color: Palette.lisere-verre;
+    accessible-role: button;
+    accessible-label: nom;
+    accessible-action-default => {
+        clic();
+    }
+    forward-focus: fs;
+    Rectangle {
+        border-radius: parent.border-radius;
+        background: zone.pressed ? Palette.appui : zone.has-hover ? Palette.survol : transparent;
+    }
+    Icone {
+        chemin: chemin;
+        epaisseur: epaisseur;
+        pleine: pleine;
+        taille: 18px;
+        couleur: discret ? Palette.second : Palette.texte;
+    }
+    zone := TouchArea {
+        mouse-cursor: pointer;
+        clicked => {
+            clic();
+        }
+    }
+    fs := FocusScope {
+        key-pressed(e) => {
+            if e.text == Key.Return || e.text == " " {
+                clic();
+                return accept;
+            }
+            return reject;
+        }
+    }
+    if fs.has-focus: Anneau {
+        largeur: root.width;
+        hauteur: root.height;
+        rayon: root.width / 2;
+    }
+}
+
+// Titre au-dessus d'une carte
+export component TitreSection inherits Text {
+    font-family: Police.texte;
+    font-size: 14px;
+    font-weight: 600;
+    color: Palette.texte;
+    accessible-role: text;
+}
+
+export component Carte inherits Rectangle {
+    border-radius: 14px;
+    background: Palette.carte;
+    border-width: 1px;
+    border-color: Palette.lisere-carte;
+    VerticalLayout {
+        @children
+    }
+}
+
+// Ligne de carte : icône, titre et sous-titre, valeur, chevron, et un contrôle à droite (enfants)
+export component Ligne inherits Rectangle {
+    in property <string> icone;
+    in property <string> titre;
+    in property <string> sous-titre;
+    in property <Ton> ton-titre: Ton.normal;
+    in property <Ton> ton-sous-titre: Ton.normal;
+    in property <bool> titre-gras: true;
+    in property <string> valeur;
+    in property <Ton> ton-valeur: Ton.normal;
+    in property <bool> chevron: false;
+    in property <bool> premiere: true;
+    in property <bool> cliquable: chevron;
+    callback clic();
+    min-height: 56px;
+    forward-focus: fs;
+    // Rôle de bouton seulement pour une ligne cliquable (le rôle doit être constant)
+    if cliquable: Rectangle {
+        accessible-role: button;
+        accessible-label: sous-titre == "" ? titre : titre + ", " + sous-titre;
+        accessible-action-default => {
+            clic();
+        }
+    }
+
+    if !premiere: Rectangle {
+        x: icone != "" ? 56px : 16px;
+        y: 0;
+        width: parent.width - self.x;
+        height: 1px;
+        background: Palette.separateur;
+    }
+    Rectangle {
+        x: 4px;
+        y: 4px;
+        width: parent.width - 8px;
+        height: parent.height - 8px;
+        border-radius: 10px;
+        background: !cliquable ? transparent : zone.pressed ? Palette.appui : zone.has-hover ? Palette.survol : transparent;
+        animate background { duration: Mouvement.appui; }
+    }
+    zone := TouchArea {
+        enabled: cliquable;
+        mouse-cursor: cliquable ? MouseCursor.pointer : MouseCursor.default;
+        clicked => {
+            clic();
+        }
+    }
+    HorizontalLayout {
+        padding-left: 16px;
+        padding-right: 10px;
+        padding-top: 8px;
+        padding-bottom: 8px;
+        spacing: 12px;
+        if icone != "": Rectangle {
+            width: 28px;
+            Icone {
+                chemin: icone;
+                taille: 20px;
+                couleur: Palette.accent;
+            }
+        }
+        VerticalLayout {
+            alignment: center;
+            horizontal-stretch: 1;
+            Text {
+                text: titre;
+                font-family: Police.texte;
+                font-size: 14px;
+                font-weight: titre-gras ? 600 : 400;
+                color: Tons.titre(ton-titre);
+                overflow: elide;
+                min-height: 20px;
+                vertical-alignment: center;
+            }
+            if sous-titre != "": Text {
+                text: sous-titre;
+                font-family: Police.texte;
+                font-size: 13px;
+                color: Tons.sous-titre(ton-sous-titre);
+                wrap: word-wrap;
+                min-height: 18px;
+            }
+        }
+        if valeur != "": Text {
+            text: valeur;
+            font-family: Police.texte;
+            font-size: 14px;
+            color: Tons.sous-titre(ton-valeur);
+            vertical-alignment: center;
+            horizontal-alignment: right;
+            overflow: elide;
+            max-width: 260px;
+        }
+        // Slint place un élément de taille fixe en haut de sa rangée : on le centre
+        VerticalLayout {
+            alignment: center;
+            horizontal-stretch: 0;
+            @children
+        }
+        if chevron: Rectangle {
+            width: 14px;
+            Icone {
+                chemin: Icones.chevron;
+                taille: 12px;
+                epaisseur: 2.6;
+                couleur: Palette.tertiaire;
+            }
+        }
+    }
+    fs := FocusScope {
+        enabled: cliquable;
+        key-pressed(e) => {
+            if e.text == Key.Return || e.text == " " {
+                clic();
+                return accept;
+            }
+            return reject;
+        }
+    }
+    if fs.has-focus: Rectangle {
+        x: 4px;
+        y: 4px;
+        width: parent.width - 8px;
+        height: parent.height - 8px;
+        border-radius: 10px;
+        border-width: 2px;
+        border-color: Palette.texte;
+    }
+}
+
+export component Interrupteur inherits Rectangle {
+    in-out property <bool> actif;
+    in property <string> nom;
+    callback change(bool);
+    width: 40px;
+    height: 20px;
+    border-radius: 10px;
+    background: actif ? Palette.accent : transparent;
+    border-width: actif ? 0px : 1px;
+    border-color: Palette.second;
+    accessible-role: switch;
+    accessible-label: nom;
+    accessible-checkable: true;
+    accessible-checked: actif;
+    accessible-action-default => {
+        basculer();
+    }
+    forward-focus: fs;
+    animate background { duration: Mouvement.rapide; }
+    public function basculer() {
+        actif = !actif;
+        change(actif);
+    }
+    Rectangle {
+        x: actif ? 23px : 4px;
+        y: 3px;
+        width: 14px;
+        height: 14px;
+        border-radius: 7px;
+        background: actif ? Palette.encre : Palette.second;
+        animate x { duration: Mouvement.rapide; easing: cubic-bezier(0.4, 0, 0.2, 1); }
+    }
+    TouchArea {
+        mouse-cursor: pointer;
+        clicked => {
+            basculer();
+        }
+    }
+    fs := FocusScope {
+        key-pressed(e) => {
+            if e.text == " " || e.text == Key.Return {
+                basculer();
+                return accept;
+            }
+            return reject;
+        }
+    }
+    if fs.has-focus: Anneau {
+        largeur: root.width;
+        hauteur: root.height;
+        rayon: 10px;
+    }
+}
+
+// Ligne avec interrupteur : toute la ligne bascule
+export component LigneInterrupteur inherits Ligne {
+    in-out property <bool> actif;
+    callback change(bool);
+    cliquable: true;
+    clic => {
+        inter.basculer();
+    }
+    inter := Interrupteur {
+        actif <=> root.actif;
+        nom: root.titre;
+        change(v) => {
+            root.change(v);
+        }
+    }
+}
+
+export struct ElementMenu {
+    texte: string,
+    rouge: bool,
+}
+
+component LigneMenu inherits Rectangle {
+    in property <string> texte;
+    in property <bool> coche;
+    in property <bool> rouge;
+    in property <bool> avec-coches;
+    callback clic();
+    height: 34px;
+    border-radius: 4px;
+    background: zone.has-hover ? Palette.menu-survol : transparent;
+    accessible-role: button;
+    accessible-label: texte;
+    accessible-action-default => {
+        clic();
+    }
+    HorizontalLayout {
+        padding-left: 12px;
+        padding-right: 12px;
+        spacing: 10px;
+        if avec-coches: Rectangle {
+            width: 16px;
+            if coche: Icone {
+                chemin: Icones.coche;
+                taille: 16px;
+                epaisseur: 2.4;
+                couleur: zone.has-hover && Palette.contraste ? Palette.hc-texte-accent : Palette.texte;
+            }
+        }
+        Text {
+            text: texte;
+            font-family: Police.texte;
+            font-size: 14px;
+            vertical-alignment: center;
+            color: zone.has-hover && Palette.contraste ? Palette.hc-texte-accent : rouge ? Palette.rouge : Palette.texte;
+        }
+    }
+    zone := TouchArea {
+        clicked => {
+            clic();
+        }
+    }
+}
+
+// Menu de choix en gélule (Apparence, Écran diffusé…)
+export component Selecteur inherits Rectangle {
+    in property <[string]> options;
+    in property <int> index;
+    in property <string> nom;
+    callback choisi(int);
+    height: 30px;
+    preferred-width: rangee.preferred-width;
+    horizontal-stretch: 0;
+    border-radius: 15px;
+    background: Palette.remplissage;
+    border-width: Palette.contraste ? 1px : 0px;
+    border-color: Palette.texte;
+    accessible-role: combobox;
+    accessible-label: nom;
+    accessible-value: options[index];
+    accessible-action-default => {
+        liste.show();
+    }
+    forward-focus: fs;
+    rangee := HorizontalLayout {
+        padding-left: 12px;
+        padding-right: 8px;
+        spacing: 6px;
+        Text {
+            text: options[index];
+            font-family: Police.texte;
+            font-size: 13px;
+            vertical-alignment: center;
+            color: Palette.texte;
+        }
+        VerticalLayout {
+            alignment: center;
+            Icone {
+                chemin: Icones.haut-bas;
+                taille: 16px;
+                epaisseur: 1.8;
+                couleur: Palette.second;
+            }
+        }
+    }
+    TouchArea {
+        mouse-cursor: pointer;
+        clicked => {
+            liste.show();
+        }
+    }
+    fs := FocusScope {
+        key-pressed(e) => {
+            if e.text == " " || e.text == Key.Return || e.text == Key.DownArrow {
+                liste.show();
+                return accept;
+            }
+            return reject;
+        }
+    }
+    if fs.has-focus: Anneau {
+        largeur: root.width;
+        hauteur: root.height;
+        rayon: 15px;
+    }
+    liste := PopupWindow {
+        x: root.width - self.width;
+        y: root.height + 4px;
+        width: max(236px, root.width);
+        Rectangle {
+            background: Palette.menu;
+            border-radius: 8px;
+            border-width: 1px;
+            border-color: Palette.cadre;
+            VerticalLayout {
+                padding: 4px;
+                for o[i] in options: LigneMenu {
+                    texte: o;
+                    coche: i == index;
+                    avec-coches: true;
+                    clic => {
+                        liste.close();
+                        choisi(i);
+                    }
+                }
+            }
+        }
+    }
+}
+
+// ⋯ d'une ligne : menu d'actions
+export component MenuActions inherits BoutonIcone {
+    in property <[ElementMenu]> elements;
+    callback choisi(int);
+    chemin: Icones.points;
+    pleine: true;
+    discret: true;
+    clic => {
+        menu.show();
+    }
+    menu := PopupWindow {
+        x: root.width - self.width;
+        y: root.height + 2px;
+        width: 236px;
+        Rectangle {
+            background: Palette.menu;
+            border-radius: 8px;
+            border-width: 1px;
+            border-color: Palette.cadre;
+            VerticalLayout {
+                padding: 4px;
+                for e[i] in elements: LigneMenu {
+                    texte: e.texte;
+                    rouge: e.rouge;
+                    clic => {
+                        menu.close();
+                        choisi(i);
+                    }
+                }
+            }
+        }
+    }
+}
+
+export component Barre inherits Rectangle {
+    in property <float> valeur;
+    in property <string> nom;
+    width: 320px;
+    height: 4px;
+    border-radius: 2px;
+    background: Palette.remplissage;
+    accessible-role: progress-indicator;
+    accessible-label: nom;
+    accessible-value: round(valeur * 100) + " %";
+    Rectangle {
+        x: 0;
+        width: parent.width * max(0, min(1, valeur));
+        border-radius: 2px;
+        background: Palette.accent;
+        animate width { duration: Mouvement.moyenne; }
+    }
+}
+
+// Numéro d'étape de l'association
+export component Pastille inherits Rectangle {
+    in property <int> numero;
+    width: 24px;
+    height: 24px;
+    border-radius: 12px;
+    background: Palette.accent.with-alpha(0.16);
+    Text {
+        text: numero;
+        font-family: Police.texte;
+        font-size: 12px;
+        font-weight: 700;
+        color: Palette.accent;
+    }
+}
+
+export component EnTete inherits HorizontalLayout {
+    in property <string> titre;
+    in property <bool> retour: true;
+    callback revenir();
+    padding-left: 24px;
+    padding-right: 24px;
+    padding-top: 14px;
+    spacing: 12px;
+    height: 50px;
+    alignment: start;
+    if retour: BoutonIcone {
+        chemin: Icones.retour;
+        nom: @tr("Retour");
+        epaisseur: 2.2;
+        clic => {
+            revenir();
+        }
+    }
+    if titre != "": Text {
+        text: titre;
+        font-family: Police.titre;
+        font-size: 20px;
+        font-weight: 600;
+        color: Palette.texte;
+        vertical-alignment: center;
+        accessible-role: text;
+    }
+}
+
+// Zone qui défile, avec une barre fine à droite (molette, glisser la barre)
+export component Defilement inherits Rectangle {
+    in property <length> largeur-max: 640px;
+    in property <length> marge-haut: 18px;
+    in property <length> marge-bas: 40px;
+    out property <bool> defile: f.viewport-height > f.height;
+    public function haut() {
+        f.viewport-y = 0;
+    }
+    f := Flickable {
+        viewport-width: self.width;
+        viewport-height: colonne.preferred-height + marge-haut + marge-bas;
+        colonne := VerticalLayout {
+            x: (f.width - self.width) / 2;
+            y: marge-haut;
+            width: min(largeur-max, f.width - 48px);
+            height: self.preferred-height;
+            @children
+        }
+    }
+    if defile: Rectangle {
+        property <length> poignee: max(32px, f.height * f.height / f.viewport-height);
+        x: parent.width - 10px;
+        y: 4px + (-f.viewport-y) / (f.viewport-height - f.height) * (f.height - 8px - poignee);
+        width: 4px;
+        height: poignee;
+        border-radius: 2px;
+        background: glisser.has-hover || glisser.pressed ? Palette.second : Palette.tertiaire;
+        glisser := TouchArea {
+            property <length> depart;
+            pointer-event(e) => {
+                if e.kind == PointerEventKind.down {
+                    self.depart = f.viewport-y;
+                }
+            }
+            moved => {
+                f.viewport-y = max(f.height - f.viewport-height, min(0, self.depart - (self.mouse-y - self.pressed-y) * f.viewport-height / f.height));
+            }
+        }
+    }
+}
+
+export component ChampTexte inherits Rectangle {
+    in-out property <string> texte;
+    in property <string> nom;
+    callback valide();
+    height: 36px;
+    border-radius: 10px;
+    background: Palette.remplissage;
+    border-width: champ.has-focus ? 2px : (Palette.contraste ? 1px : 0px);
+    border-color: champ.has-focus ? Palette.accent : Palette.texte;
+    forward-focus: champ;
+    accessible-role: text-input;
+    accessible-label: nom;
+    accessible-value: texte;
+    public function tout-choisir() {
+        champ.focus();
+        champ.select-all();
+    }
+    champ := TextInput {
+        x: 12px;
+        width: parent.width - 24px;
+        height: parent.height;
+        vertical-alignment: center;
+        text <=> texte;
+        font-family: Police.texte;
+        font-size: 14px;
+        color: Palette.texte;
+        single-line: true;
+        selection-background-color: Palette.accent.with-alpha(0.35);
+        selection-foreground-color: Palette.texte;
+        accepted => {
+            valide();
+        }
+    }
+}
+
+// Fenêtre de confirmation par-dessus la page : titre, texte, contenu facultatif, action, Annuler en dernier.
+// Échap ou un clic sur le voile fait ce que fait Annuler.
+export component Dialogue inherits Rectangle {
+    in property <string> titre;
+    in property <string> texte;
+    in property <string> action;
+    in property <StyleBouton> style-action: StyleBouton.principal;
+    in property <bool> action-active: true;
+    in property <string> annuler: @tr("Annuler");
+    callback valider();
+    callback fermer();
+    background: Palette.voile;
+    forward-focus: fs;
+    TouchArea {
+        clicked => {
+            fermer();
+        }
+    }
+    fs := FocusScope {
+        key-pressed(e) => {
+            if e.text == Key.Escape {
+                fermer();
+                return accept;
+            }
+            return reject;
+        }
+    }
+    Rectangle {
+        width: min(420px, root.width - 48px);
+        height: corps.preferred-height;
+        background: Palette.menu;
+        border-radius: 14px;
+        border-width: 1px;
+        border-color: Palette.cadre;
+        accessible-role: groupbox;
+        accessible-label: titre;
+        TouchArea { }
+        corps := VerticalLayout {
+            padding: 24px;
+            padding-bottom: 20px;
+            spacing: 6px;
+            Text {
+                text: titre;
+                font-family: Police.titre;
+                font-size: 20px;
+                font-weight: 600;
+                color: Palette.texte;
+                wrap: word-wrap;
+            }
+            if texte != "": Text {
+                text: texte;
+                font-family: Police.texte;
+                font-size: 14px;
+                color: Palette.second;
+                wrap: word-wrap;
+            }
+            @children
+            Rectangle {
+                height: 14px;
+            }
+            HorizontalLayout {
+                alignment: end;
+                spacing: 10px;
+                Bouton {
+                    texte: action;
+                    style: style-action;
+                    actif: action-active;
+                    clic => {
+                        valider();
+                    }
+                }
+                Bouton {
+                    texte: annuler;
+                    style: StyleBouton.simple;
+                    clic => {
+                        fermer();
+                    }
+                }
+            }
+        }
+    }
+}
+
+// Message bref en bas de la fenêtre : une information qui ne demande rien
+export component Bref inherits Rectangle {
+    in property <string> texte;
+    height: 40px;
+    width: etiquette.preferred-width + 40px;
+    border-radius: 20px;
+    background: Palette.menu;
+    border-width: 1px;
+    border-color: Palette.cadre;
+    accessible-role: text;
+    accessible-label: texte;
+    etiquette := Text {
+        text: texte;
+        font-family: Police.texte;
+        font-size: 14px;
+        color: Palette.texte;
+    }
+}

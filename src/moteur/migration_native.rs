@@ -49,6 +49,11 @@ fn empreinte(octets: &[u8]) -> String {
         .collect()
 }
 
+/// Même contrôle que l’import, avant toute modification du système.
+pub(crate) fn verifier_source(source: &[u8]) -> Result<(), String> {
+    preparer(source).map(|_| ())
+}
+
 fn preparer(source: &[u8]) -> Result<Migration, String> {
     if source.is_empty() || source.len() > MAX_ETAT {
         return Err("taille du registre des appareils invalide".into());

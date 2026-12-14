@@ -401,6 +401,11 @@ fn session_ecran_natif(args: &[String]) -> Result<(), String> {
         .and_then(|p| p.parse::<u16>().ok())
         .ok_or("port de contrôle natif absent")?;
     let moteur = accio_pc::moteur::natif::Natif::charger(&dossier, port)?;
+    if accio_pc::installation_windows::socle::actualisation::offre_installee()?
+        .is_some_and(|offre| offre.obligatoire)
+    {
+        return Err("Mise à jour nécessaire avant une nouvelle diffusion.".into());
+    }
     let nom = moteur
         .appareil_de_session(empreinte)?
         .ok_or("appareil de session non autorisé")?;

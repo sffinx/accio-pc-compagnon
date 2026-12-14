@@ -1,0 +1,589 @@
+//! Adaptateur du canal authentifié de la session système. Pas de données de démonstration.
+use crate::contrat::*;
+use crate::liaison::Interface;
+use crate::preferences;
+use accio_pc::canal::Client;
+use serde_json::{Value, json};
+use slint::ComponentHandle;
+use std::rc::Rc;
+use std::sync::mpsc::{self, Receiver, SyncSender};
+use std::time::{Duration, Instant};
+
+fn texte(v: &Value) -> String {
+    v.as_str().unwrap_or_default().into()
+}
+
+fn initial() -> EtatApp {
+    EtatApp {
+        pc: EtatPc::Demarrage,
+        nom_pc: String::new(),
+        session: None,
+        appareils: Vec::new(),
+        acces: Acces::Desactive,
+        association: None,
+        maj: Maj {
+            version: String::new(),
+            etat: EtatMaj::Recherche,
+            nouvelle: None,
+            progression: 0.0,
+            obligatoire: false,
+        },
+        reglages: Reglages {
+            demarrer_avec_windows: false,
+            icone_notification: true,
+            apparence: Apparence::Systeme,
+            ecran: Choix::default(),
+            qualite: Choix::default(),
+            maj_auto: false,
+            protection: false,
+        },
+    }
+}
+
+fn actualiser(e: &mut EtatApp, v: &Value) -> Result<(), String> {
+    let session = &v["session"];
+    let active = session["active"]
+        .as_bool()
+        .ok_or("État de session inconnu.")?;
+    e.session = session["appareil"]
+        .as_str()
+        .filter(|_| active)
+        .map(str::to_owned);
+    e.nom_pc = texte(&v["pc"]["nom"]);
+    e.pc = match v["moteur"]["etat"].as_str() {
+        _ if active => EtatPc::Session,
+        Some("pret") => EtatPc::Pret,
+        Some("en_session") => EtatPc::Session,
+        Some("demarrage" | "arrete") => EtatPc::Demarrage,
+        _ => EtatPc::Indisponible,
+    };
+    let a = &v["acces"];
+    let compte = texte(&a["compte"]);
+    let echeance = a["expiration"].as_u64().unwrap_or_default();
+    e.acces = match a["etat"].as_str() {
+        Some("actif") => Acces::Actif { compte, echeance },
+        Some("approbation-requise") => Acces::Connexion,
+        Some("connexion-requise") if !compte.is_empty() => Acces::AReconnecter { compte, echeance },
+        Some("indisponible") if !compte.is_empty() => Acces::SansInternet { compte, echeance },
+        _ => Acces::Desactive,
+    };
+    e.appareils = v["appareils"]
+        .as_array()
+        .ok_or("Appareils indisponibles.")?
+        .iter()
+        .map(|p| {
+            let nom = texte(&p["nom"]);
+            let connexion = if e.session.as_ref() == Some(&nom) {
+                Connexion::Session
+            } else {
+                p["derniere_connexion"]
+                    .as_u64()
+                    .filter(|n| *n > 0)
+                    .map(Connexion::Vu)
+                    .unwrap_or(Connexion::Jamais)
+            };
+            Appareil {
+                id: texte(&p["id"]),
+                tablette: nom.starts_with("iPad"),
+                nom,
+                connexion,
+                appli_trop_ancienne: false,
+            }
+        })
+        .collect();
+    if let Some(association) = &mut e.association {
+        let etat = &v["association"];
+        association.etape = match etat["etat"].as_str() {
+            Some("appaire") => {
+                association.appareil = texte(&etat["appareil"]);
+                EtapeAssociation::Reussie
+            }
+            Some("bloquee") => EtapeAssociation::Bloquee,
+            Some("expiree" | "refusee" | "aucune") => EtapeAssociation::Expiree,
+            _ => association.etape,
+        };
+        if association.etape != EtapeAssociation::Attente {
+            association.qr_svg.clear();
+            association.code.clear();
+        }
+    }
+    let r = &v["reglages"];
+    e.reglages.demarrer_avec_windows = r["demarrage_avec_windows"].as_bool() == Some(true);
+    e.reglages.maj_auto = r["mises_a_jour_auto"].as_bool() == Some(true);
+    if let Some(m) = v["mise_a_jour"].as_object() {
+        e.maj.version = m
+            .get("version")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .into();
+        e.maj.obligatoire = m.get("obligatoire").and_then(Value::as_bool) == Some(true);
+        e.maj.nouvelle = m.get("nouvelle").and_then(Value::as_str).map(str::to_owned);
+        e.maj.etat = if m.get("installation") == Some(&Value::Bool(true)) {
+            EtatMaj::Installation
+        } else if m.get("erreur") == Some(&Value::Bool(true)) {
+            EtatMaj::Erreur
+        } else if e.maj.nouvelle.is_none() {
+            EtatMaj::AJour
+        } else if e.pc == EtatPc::Session {
+            EtatMaj::ApresSession
+        } else {
+            EtatMaj::Disponible
+        };
+    }
+    Ok(())
+}
+
+pub fn connecter() -> Result<(Client, String), String> {
+    let delai = Duration::from_secs(5);
+    let client = Client::connecter(delai)?;
+    let bonjour = client.recevoir(delai)?.ok_or("Le service ne répond pas.")?;
+    client.negocier(&bonjour, &accio_pc_protocole::Offre::socle(), delai)?;
+    Ok((client, texte(&bonjour["version"])))
+}
+
+fn demander(
+    client: &Client,
+    etat: &mut EtatApp,
+    nom: &str,
+    params: Value,
+) -> Result<Value, String> {
+    client.envoyer(&json!({"id":1, "demande":nom, "parametres":params}))?;
+    let debut = Instant::now();
+    while debut.elapsed() < Duration::from_secs(60) {
+        let Some(v) = client.recevoir(Duration::from_secs(1))? else {
+            continue;
+        };
+        if v["evenement"] == "etat" {
+            actualiser(etat, &v)?;
+            continue;
+        }
+        if v["id"] == 1 {
+            if v["ok"] != true {
+                return Err("Commande refusée par le service.".into());
+            }
+            return Ok(v["donnees"].clone());
+        }
+    }
+    Err("Délai du service dépassé.".into())
+}
+
+// Seul un clic sur « Activer » ou « Prolonger » ouvre le navigateur.
+// Le lien à usage unique reste dans le fil du canal et ne passe jamais dans la vue.
+fn lien_autorise(lien: &str) -> bool {
+    lien.strip_prefix("https://login.tailscale.com/a/")
+        .is_some_and(|jeton| {
+            !jeton.is_empty()
+                && jeton
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'))
+        })
+}
+
+fn ouvrir_destination(cible: &str) -> Result<(), String> {
+    use windows::Win32::UI::{Shell::ShellExecuteW, WindowsAndMessaging::SW_SHOWNORMAL};
+    use windows::core::{HSTRING, PCWSTR, w};
+    // SÛRETÉ : action fixe et chaîne UTF-16 vivante pendant l’appel.
+    let resultat = unsafe {
+        ShellExecuteW(
+            None,
+            w!("open"),
+            &HSTRING::from(cible),
+            PCWSTR::null(),
+            PCWSTR::null(),
+            SW_SHOWNORMAL,
+        )
+    };
+    (resultat.0 as isize > 32)
+        .then_some(())
+        .ok_or_else(|| "Ouverture impossible.".into())
+}
+
+fn acces(client: &Client, etat: &mut EtatApp, prolonger: bool) -> Result<(), String> {
+    let v = demander(client, etat, "etat", json!({}))?;
+    actualiser(etat, &v)?;
+    if etat.maj.obligatoire {
+        return Err("Mise à jour nécessaire.".into());
+    }
+    let ancien = texte(&v["acces"]["lien"]);
+    if !prolonger && !ancien.is_empty() {
+        if !lien_autorise(&ancien) {
+            return Err("Adresse de connexion refusée.".into());
+        }
+        return ouvrir_destination(&ancien);
+    }
+    let op = if prolonger {
+        "acces.prolonger"
+    } else {
+        "acces.connexion"
+    };
+    demander(client, etat, op, json!({}))?;
+    // Le pont attend lui-même jusqu’à 12 s. Relire une fois pour couvrir l’événement
+    // qui aurait précédé l’accusé de réception, puis écouter le canal abonné.
+    let mut v = demander(client, etat, "etat", json!({}))?;
+    let debut = Instant::now();
+    loop {
+        actualiser(etat, &v)?;
+        if etat.maj.obligatoire {
+            return Err("Mise à jour nécessaire.".into());
+        }
+        let lien = texte(&v["acces"]["lien"]);
+        if !lien.is_empty() && lien != ancien {
+            if !lien_autorise(&lien) {
+                return Err("Adresse de connexion refusée.".into());
+            }
+            return ouvrir_destination(&lien);
+        }
+        let reste = Duration::from_secs(15).saturating_sub(debut.elapsed());
+        if reste.is_zero() {
+            return Err("Lien indisponible.".into());
+        }
+        v = client
+            .recevoir(reste)?
+            .filter(|m| m["evenement"] == "etat")
+            .ok_or("Lien indisponible.")?;
+    }
+}
+
+fn montrer_rapport(reponse: &Value) -> Result<(), String> {
+    use std::path::Path;
+    let produit = Path::new(reponse["chemin"].as_str().ok_or("Rapport absent.")?);
+    let nom = produit
+        .file_name()
+        .and_then(|s| s.to_str())
+        .filter(|s| {
+            s.starts_with("diagnostic-")
+                && s.ends_with(".txt")
+                && s.bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'.'))
+        })
+        .ok_or("Rapport inconnu.")?;
+    // Le service crée une copie avec le jeton de l’utilisateur. Ne jamais ouvrir
+    // directement une adresse ou une commande reçue sur le canal.
+    let dossier = std::env::var_os("LOCALAPPDATA")
+        .map(std::path::PathBuf::from)
+        .filter(|p| p.is_absolute())
+        .ok_or("Profil introuvable.")?
+        .join("Accio PC")
+        .join("Diagnostics");
+    if !dossier.join(nom).is_file() {
+        return Err("Copie du rapport absente.".into());
+    }
+    ouvrir_destination(dossier.to_str().ok_or("Dossier inaccessible.")?)
+}
+
+fn commande(client: &Client, e: &mut EtatApp, c: Commande) -> Result<Option<Bref>, String> {
+    use Commande::*;
+    if !e.autorise(&c) {
+        return Err("Mise à jour nécessaire.".into());
+    }
+    let mut retour = None;
+    let (nom, params) = match c {
+        ActiverAcces | ProlongerAcces => {
+            acces(client, e, matches!(c, ProlongerAcces))?;
+            return Ok(None);
+        }
+        EnvoyerRapport => {
+            let fichier = demander(client, e, "diagnostic.creer", json!({}))?;
+            montrer_rapport(&fichier)?;
+            return Ok(Some(Bref::RapportEnvoye));
+        }
+        PageOuverte(Page::Association) | NouveauCode => ("association.demarrer", json!({})),
+        PageOuverte(_) if e.association.take().is_some() => ("association.annuler", json!({})),
+        PageOuverte(_) => return Ok(None),
+        RetirerAppareil { id } => {
+            let appareil = e
+                .appareils
+                .iter()
+                .find(|p| p.id == id)
+                .ok_or("Appareil inconnu.")?;
+            retour = Some(Bref::AppareilRetire(appareil.nom.clone()));
+            ("appareils.retirer", json!({"id":id}))
+        }
+        TerminerSession => ("session.terminer", json!({})),
+        RechercherMaj => ("mise_a_jour.rechercher", json!({})),
+        InstallerMaj => ("mise_a_jour.installer", json!({})),
+        DeconnecterAcces => ("acces.deconnexion", json!({})),
+        Reglage(ReglageModifie::DemarrerAvecWindows(v)) => {
+            let precedent = e.reglages.demarrer_avec_windows;
+            preferences::demarrage(v)?;
+            if let Err(erreur) = demander(
+                client,
+                e,
+                "reglages.ecrire",
+                json!({"cle":"demarrage_avec_windows","valeur":v}),
+            ) {
+                preferences::demarrage(precedent)?;
+                return Err(erreur);
+            }
+            e.reglages.demarrer_avec_windows = v;
+            return Ok(None);
+        }
+        Reglage(ReglageModifie::MajAuto(v)) => (
+            "reglages.ecrire",
+            json!({"cle":"mises_a_jour_auto","valeur":v}),
+        ),
+        Reglage(ReglageModifie::IconeNotification(v)) => {
+            preferences::enregistrer("Icone", u32::from(v))?;
+            e.reglages.icone_notification = v;
+            return Ok(None);
+        }
+        Reglage(ReglageModifie::Apparence(a)) => {
+            preferences::enregistrer(
+                "Apparence",
+                match a {
+                    Apparence::Systeme => 0,
+                    Apparence::Sombre => 1,
+                    Apparence::Clair => 2,
+                },
+            )?;
+            e.reglages.apparence = a;
+            return Ok(None);
+        }
+        Desinstaller if e.session.is_none() && e.pc != EtatPc::Session => {
+            preferences::desinstaller()?;
+            slint::quit_event_loop().map_err(|e| e.to_string())?;
+            return Ok(None);
+        }
+        Reparer if e.session.is_none() && e.pc != EtatPc::Session => {
+            retour = Some(Bref::Repare);
+            ("reparer", json!({}))
+        }
+        _ => return Err("Fonction indisponible sur ce service.".into()),
+    };
+    let reponse = demander(client, e, nom, params)?;
+    if nom == "association.demarrer" {
+        e.association = Some(Association {
+            etape: EtapeAssociation::Attente,
+            code: texte(&reponse["code"]),
+            qr_svg: texte(&reponse["qr_svg"]),
+            expire_a: reponse["expire_a"].as_u64().ok_or("Code sans échéance.")?,
+            appareil: String::new(),
+            nouvel_essai_a: 0,
+        });
+    }
+    Ok(retour)
+}
+
+type NotificationUi = (Box<EtatApp>, Option<Bref>);
+fn suivre(entree: Receiver<Commande>, sortie: SyncSender<NotificationUi>) {
+    let mut etat = initial();
+    preferences::lire(&mut etat.reglages);
+    loop {
+        if let Ok((client, version)) = connecter() {
+            etat.maj.version = version;
+            let connection = (|| -> Result<(), String> {
+                demander(&client, &mut etat, "abonner", json!({}))?;
+                let v = demander(&client, &mut etat, "etat", json!({}))?;
+                actualiser(&mut etat, &v)?;
+                let mut bref = None;
+                loop {
+                    if sortie.send((Box::new(etat.clone()), bref.take())).is_err() {
+                        return Ok(());
+                    }
+                    loop {
+                        match entree.try_recv() {
+                            Ok(c) => {
+                                let refus = match &c {
+                                    Commande::EnvoyerRapport => Bref::RapportImpossible,
+                                    Commande::ActiverAcces
+                                    | Commande::ProlongerAcces
+                                    | Commande::DeconnecterAcces => Bref::AccesImpossible,
+                                    Commande::RechercherMaj | Commande::InstallerMaj => {
+                                        Bref::MajImpossible
+                                    }
+                                    _ => Bref::ReglageImpossible,
+                                };
+                                match commande(&client, &mut etat, c) {
+                                    Ok(b) => bref = b,
+                                    Err(_) => bref = Some(refus),
+                                }
+                                break;
+                            }
+                            Err(mpsc::TryRecvError::Disconnected) => return Ok(()),
+                            Err(mpsc::TryRecvError::Empty) => (),
+                        }
+                        if let Some(v) = client.recevoir(Duration::from_millis(100))?
+                            && v["evenement"] == "etat"
+                        {
+                            actualiser(&mut etat, &v)?;
+                            break;
+                        }
+                    }
+                }
+            })();
+            if connection.is_ok() {
+                if etat.association.is_some() {
+                    let _ = client.envoyer(&json!({"id":2,"demande":"association.annuler"}));
+                }
+                return;
+            }
+        }
+        etat.pc = EtatPc::Indisponible;
+        etat.association = None;
+        etat.session = None;
+        if sortie.send((Box::new(etat.clone()), None)).is_err() {
+            return;
+        }
+        match entree.recv_timeout(Duration::from_secs(3)) {
+            Err(mpsc::RecvTimeoutError::Disconnected) => return,
+            Ok(_) | Err(mpsc::RecvTimeoutError::Timeout) => (),
+        }
+    }
+}
+
+struct Canal(SyncSender<Commande>, Rc<std::cell::Cell<bool>>);
+impl Moteur for Canal {
+    fn commande(&self, c: Commande) {
+        if self.0.try_send(c).is_err() {
+            self.1.set(true);
+        }
+    }
+}
+
+pub fn ouvrir(association: bool, arriere_plan: bool) -> Result<(), String> {
+    let (tx, rx) = mpsc::sync_channel(8);
+    let (etat, entre) = mpsc::sync_channel(8);
+    let surcharge = Rc::new(std::cell::Cell::new(false));
+    let ui = Rc::new(
+        Interface::nouvelle(Rc::new(Canal(tx, surcharge.clone()))).map_err(|e| e.to_string())?,
+    );
+    ui.fenetre
+        .set_texte_licences(include_str!("../../LICENSE").into());
+    ui.appliquer(&initial());
+    ui.fenetre.show().map_err(|e| e.to_string())?;
+    std::thread::spawn(move || suivre(rx, etat));
+    let apparence = Rc::new(std::cell::Cell::new(Apparence::Systeme));
+    let _theme = crate::systeme::suivre_principale(&ui.fenetre, {
+        let choix = apparence.clone();
+        move || choix.get()
+    });
+    let suivi = slint::Timer::default();
+    let mut associer = association;
+    // Le premier show() ne crée pas encore le HWND sur tous les bureaux.
+    // La fenêtre reste utilisable même si Explorer n’a pas encore sa zone de notification.
+    let mut icone: Option<crate::notification::Icone> = None;
+    let mut derniere_maj = Instant::now();
+    let mut statut = (EtatPc::Demarrage, false, true);
+    let mut erreur_icone = false;
+    let mut masquer = arriere_plan;
+    suivi.start(
+        slint::TimerMode::Repeated,
+        Duration::from_millis(50),
+        move || {
+            if surcharge.replace(false) {
+                ui.bref(&Bref::ServiceOccupe);
+            }
+            let mut modifier = false;
+            while let Ok((etat, bref)) = entre.try_recv() {
+                statut = (
+                    etat.pc,
+                    etat.maj.obligatoire,
+                    etat.reglages.icone_notification,
+                );
+                modifier = true;
+                apparence.set(etat.reglages.apparence);
+                ui.appliquer(&etat);
+                if associer && etat.pc == EtatPc::Pret && !etat.maj.obligatoire {
+                    ui.ouvrir_page(Page::Association);
+                    associer = false;
+                }
+                if let Some(b) = bref {
+                    ui.bref(&b);
+                }
+            }
+            if icone.is_none()
+                && (!erreur_icone || derniere_maj.elapsed() >= Duration::from_secs(2))
+            {
+                match crate::notification::Icone::nouvelle(ui.fenetre.window()) {
+                    Ok(nouvelle) => {
+                        icone = Some(nouvelle);
+                        modifier = true;
+                    }
+                    Err(_) => {
+                        if !erreur_icone {
+                            ui.bref(&Bref::IconeIndisponible);
+                        }
+                        erreur_icone = true;
+                        derniere_maj = Instant::now();
+                    }
+                }
+            }
+            let Some(icone) = icone.as_mut() else {
+                return;
+            };
+            if icone.demande_reglages() && !statut.1 {
+                ui.ouvrir_page(Page::Reglages);
+            }
+            if modifier || derniere_maj.elapsed() >= Duration::from_secs(2) {
+                let echec = icone.afficher(statut.0, statut.1, statut.2).is_err();
+                if masquer && modifier {
+                    if !echec && statut.2 && !statut.1 {
+                        icone.masquer();
+                    }
+                    masquer = false;
+                }
+                if statut.1 || echec {
+                    icone.retablir_si_masquee();
+                }
+                if echec && !erreur_icone {
+                    ui.bref(&Bref::IconeIndisponible);
+                }
+                erreur_icone = echec;
+                derniere_maj = Instant::now();
+            }
+        },
+    );
+    slint::run_event_loop().map_err(|e| e.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn activation_interrompue_reste_bloquante_et_reessayable() -> Result<(), String> {
+        let mut e = initial();
+        let mut v = json!({"session":{"active":false}, "appareils":[], "moteur":{"etat":"pret"},
+            "mise_a_jour":{"obligatoire":true, "installation":true, "nouvelle":"2.0.0"}});
+        actualiser(&mut e, &v)?;
+        assert_eq!(e.maj.etat, EtatMaj::Installation);
+        assert!(!e.autorise(&Commande::InstallerMaj));
+        v["mise_a_jour"]["installation"] = json!(false);
+        v["mise_a_jour"]["erreur"] = json!(true);
+        actualiser(&mut e, &v)?;
+        assert_eq!(e.maj.etat, EtatMaj::Erreur);
+        assert!(e.autorise(&Commande::InstallerMaj));
+        assert!(!e.autorise(&Commande::NouveauCode));
+        Ok(())
+    }
+
+    #[test]
+    fn connexion_uniquement_chez_le_fournisseur() {
+        assert!(lien_autorise("https://login.tailscale.com/a/test-abc_1"));
+        for mauvais in [
+            "http://login.tailscale.com/a/test",
+            "https://login.tailscale.com.evil.example/a/test",
+            "https://login.tailscale.com@evil.example/a/test",
+            "https://login.tailscale.com/a/",
+            "https://login.tailscale.com/a/../",
+            "https://login.tailscale.com/a/test\0",
+            "file:///C:/test",
+        ] {
+            assert!(!lien_autorise(mauvais));
+        }
+    }
+
+    #[test]
+    #[ignore = "lecture seule du service de la console"]
+    fn etat_reel_sans_donnees_personnelles() -> Result<(), String> {
+        let (client, _) = connecter()?;
+        let mut etat = initial();
+        let reponse = demander(&client, &mut etat, "etat", json!({}))?;
+        actualiser(&mut etat, &reponse)?;
+        assert!(!etat.nom_pc.is_empty());
+        assert_eq!(
+            etat.appareils.len(),
+            reponse["appareils"].as_array().expect("liste").len()
+        );
+        Ok(())
+    }
+}

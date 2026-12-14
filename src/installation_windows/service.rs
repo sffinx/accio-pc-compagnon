@@ -97,16 +97,13 @@ impl Service {
         candidate: &ServiceInfo,
         avant: &[crate::pare_feu::Regle],
         apres: &[crate::pare_feu::Regle],
-        _reservation: &super::maintenance::Reservation,
+        reservation: &super::maintenance::Reservation,
         reprise: bool,
     ) -> Result<(), String> {
         if self.configuration.name != candidate.name
-            || [&self.configuration, candidate].iter().any(|info| {
-                !info
-                    .launch_arguments
-                    .iter()
-                    .any(|a| a == "--coordination-diffusion-v1")
-            })
+            || [&self.configuration, candidate]
+                .iter()
+                .any(|info| !reservation.couvre(&info.launch_arguments))
         {
             return Err("Le service ou le moteur ne permet pas une bascule hors diffusion.".into());
         }
@@ -195,6 +192,24 @@ impl Composant for Service {
     }
     fn retirer(&mut self, _: bool) -> Result<(), String> {
         if self.present()? {
+            // Libéré avant le retrait des données, seulement après l'arrêt du service.
+            let _reservation = if let Some(args) = self
+                .configuration
+                .launch_arguments
+                .windows(2)
+                .find(|a| a[0] == "--natif")
+            {
+                let profil = std::path::Path::new(&args[1]);
+                let moteur = profil.parent().ok_or("Profil de service incorrect.")?;
+                let reservation = super::maintenance::reserver_natif(moteur)?
+                    .ok_or("Diffusion en cours. Attendez la fin de la session.")?;
+                if !reservation.couvre(&self.configuration.launch_arguments) {
+                    return Err("Profil de diffusion différent du service.".into());
+                }
+                Some(reservation)
+            } else {
+                None
+            };
             let nom = self
                 .configuration
                 .name

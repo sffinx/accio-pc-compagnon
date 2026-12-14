@@ -1,144 +1,241 @@
+// Le programme de maintenance reste dans le profil qui a demandé l'installation.
+// La partie élevée n'accepte ni chemin, ni URL, ni commande arbitraire.
 using System;
+using System.ComponentModel;
 using System.Diagnostics;
-using System.Drawing;
 using System.IO;
 using System.IO.Compression;
 using System.Reflection;
 using System.Security.Cryptography;
-using System.Threading.Tasks;
+using System.Security.Principal;
 using System.Windows.Forms;
+using Microsoft.Win32;
 
 [assembly: AssemblyCompany("Sffinx")]
 [assembly: AssemblyProduct("Accio PC")]
 [assembly: AssemblyTitle("Installation d’Accio PC")]
 
-internal sealed class Installateur : Form
+internal static class Installateur
 {
-    private readonly CheckBox accord = new CheckBox();
-    private readonly CheckBox politique = new CheckBox();
-    private const int Pose = 10, Retrait = 11;
-    private int resultat;
-    private readonly Button installer = new Button();
-    private readonly Button retirer = new Button();
-    private readonly Label etat = new Label();
-    private bool occupe;
+    private const string Cle = @"Software\Microsoft\Windows\CurrentVersion\Uninstall\Sffinx.AccioPC";
+    private static readonly string Profil = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+    private static readonly string Bureau = Path.Combine(Profil, @"Accio PC - Application\Composants\accio-pc-bureau.exe");
+    private static readonly string Maintenance = Path.Combine(Profil, "Accio PC - Maintenance");
+    private const string Marque = "Sffinx.AccioPC.1";
+    private const string Reprise = @"Software\Sffinx\Accio PC\Assistant";
+
+    private static bool Pose(string action) { return action == "installer" || action == "installer-politique"; }
+    private static bool Retrait(string action) { return action == "retirer" || action == "effacer"; }
 
     [STAThread]
     private static int Main(string[] args)
     {
-        Application.EnableVisualStyles();
-        Application.SetCompatibleTextRenderingDefault(false);
+        bool admin = new WindowsPrincipal(WindowsIdentity.GetCurrent()).IsInRole(WindowsBuiltInRole.Administrator);
         try {
-            var identite = System.Security.Principal.WindowsIdentity.GetCurrent();
-            bool admin = new System.Security.Principal.WindowsPrincipal(identite).IsInRole(System.Security.Principal.WindowsBuiltInRole.Administrator);
-            if (args.Length == 1 && args[0] == "--administrer" && admin) {
-                using (var form = new Installateur()) {
-                    Application.Run(form);
-                    return form.resultat;
-                }
+            if (admin) {
+                if (args.Length != 3 || args[0] != "--administrer" || args[2] != Parametres.Certificat ||
+                    (!Pose(args[1]) && !Retrait(args[1]))) return 1;
+                return Administrer(args[1]);
             }
-            if (args.Length != 0 || admin) throw new InvalidOperationException("Ouvrez l’installateur normalement depuis le compte du testeur.");
-            int code;
-            var info = new ProcessStartInfo(Application.ExecutablePath, "--administrer") {
-                UseShellExecute = true, Verb = "runas", WorkingDirectory = Environment.SystemDirectory
-            };
-            using (var p = Process.Start(info)) { p.WaitForExit(); code = p.ExitCode; }
-            if (code == 0) return 0;
-            if (code != Pose && code != Retrait) throw new InvalidOperationException("Opération administrateur interrompue.");
-            try { TraiterCompte(code == Pose); }
-            catch (Exception e) { throw new InvalidOperationException("La phase administrateur est terminée. Relancez l’installateur pour terminer dans ce profil.\n" + e.Message); }
-            MessageBox.Show(code == Pose ? "Accio PC installé." : "Accio PC désinstallé.", "Accio PC", MessageBoxButtons.OK, MessageBoxIcon.Information);
-            return 0;
-        } catch (System.ComponentModel.Win32Exception e) {
-            if (e.NativeErrorCode == 1223) return 1223;
-            MessageBox.Show(e.Message, "Accio PC", MessageBoxButtons.OK, MessageBoxIcon.Error);
-        } catch (Exception e) { MessageBox.Show(e.Message, "Accio PC", MessageBoxButtons.OK, MessageBoxIcon.Error); }
-        return 1;
-    }
-
-    private static void TraiterCompte(bool pose)
-    {
-        string dossier = Path.Combine(Path.GetTempPath(), "AccioPC-" + Guid.NewGuid().ToString("N"));
-        Directory.CreateDirectory(dossier);
-        string cli = Path.Combine(dossier, "accio-pc.exe");
-        try {
-            ExtrairePaquet(dossier, pose ? "compte" : "retrait");
-            VerifierCompagnon(cli);
-            Lancer(cli, pose ? "application installer" : "application retirer");
-        } finally { Directory.Delete(dossier, true); }
-    }
-
-    private Installateur()
-    {
-        Text = "Accio PC";
-        Icon = Icon.ExtractAssociatedIcon(Application.ExecutablePath);
-        StartPosition = FormStartPosition.CenterScreen;
-        AutoScaleMode = AutoScaleMode.Dpi;
-        FormBorderStyle = FormBorderStyle.FixedDialog;
-        MaximizeBox = false;
-        ClientSize = new Size(540, 427);
-        BackColor = Color.FromArgb(15, 21, 18);
-        ForeColor = Color.White;
-        Font = new Font("Segoe UI", 10);
-        var titre = new Label { Text = "Accio PC", Font = new Font(Font.FontFamily, 23), AutoSize = true, Left = 24, Top = 18 };
-        var texte = new Label { Text = "L’écran virtuel utilise le certificat de test Accio PC. Son approbation autorise Windows à faire confiance aux logiciels signés avec ce certificat sur tout le PC.", Left = 26, Top = 80, Width = 485, Height = 68 };
-        var empreinte = new TextBox { Text = Parametres.Certificat, AccessibleName = "Empreinte SHA-256 du certificat", ReadOnly = true, BorderStyle = BorderStyle.None, BackColor = BackColor, ForeColor = Color.LightGray, Left = 27, Top = 153, Width = 485, Font = new Font("Consolas", 9) };
-        accord.Text = "J’approuve ce certificat pour installer le pilote AccioVDD.";
-        accord.SetBounds(26, 184, 490, 38);
-        accord.CheckedChanged += delegate { installer.Enabled = accord.Checked && !occupe; };
-        politique.Text = "Poste administré : j’autorise la politique App Control Accio sur tout le PC. Elle peut bloquer d’autres logiciels. La désinstallation la retire.";
-        politique.SetBounds(26, 225, 490, 73);
-        installer.Text = "Installer";
-        installer.SetBounds(26, 317, 142, 41);
-        installer.FlatStyle = FlatStyle.Flat;
-        installer.BackColor = Color.FromArgb(31, 101, 73);
-        installer.Enabled = false;
-        retirer.Text = "Désinstaller";
-        retirer.SetBounds(183, 317, 142, 41);
-        retirer.FlatStyle = FlatStyle.Flat;
-        etat.SetBounds(26, 373, 490, 38);
-        installer.Click += async delegate { await Executer(true); };
-        retirer.Click += async delegate {
-            if (MessageBox.Show(this, "Retirer Accio PC et sa politique si elle a été installée par Accio ? Les données sont conservées.", Text,
-                MessageBoxButtons.YesNo, MessageBoxIcon.Question) == DialogResult.Yes) await Executer(false);
-        };
-        FormClosing += delegate(object sender, FormClosingEventArgs e) { e.Cancel = occupe; };
-        Controls.AddRange(new Control[] { titre, texte, empreinte, accord, politique, installer, retirer, etat });
-    }
-
-    private async Task Executer(bool pose)
-    {
-        if (occupe || (pose && !accord.Checked)) return;
-        occupe = true;
-        politique.Enabled = accord.Enabled = installer.Enabled = retirer.Enabled = false;
-        etat.Text = pose ? "Installation en cours…" : "Désinstallation en cours…";
-        try {
-            bool appliquer = pose && politique.Checked;
-            await Task.Run(delegate { TraiterPaquet(pose, appliquer); });
-            resultat = pose ? Pose : Retrait;
+            if (args.Length == 1 && args[0] == "--desinstaller") {
+                string copie = Path.Combine(Path.GetTempPath(), "AccioPC-" + Guid.NewGuid().ToString("N") + ".exe");
+                File.Copy(Application.ExecutablePath, copie, false);
+                if (Empreinte(copie) != Empreinte(Application.ExecutablePath))
+                    throw new InvalidDataException("La copie de maintenance est endommagée.");
+                Process.Start(new ProcessStartInfo(copie, "--retrait") { UseShellExecute = false, CreateNoWindow = true });
+                return 0;
+            }
+            if (args.Length > 1 || (args.Length == 1 && args[0] != "--retrait")) return 1;
+            return Guider(args.Length == 1);
         } catch (Exception e) {
-            etat.Text = pose ? "Installation interrompue." : "Désinstallation interrompue.";
-            MessageBox.Show(this, e.Message, Text, MessageBoxButtons.OK, MessageBoxIcon.Error);
-        } finally {
-            occupe = false;
-            politique.Enabled = accord.Enabled = retirer.Enabled = true;
-            installer.Enabled = accord.Checked;
-            if (resultat != 0) Close();
+            if (!admin) MessageBox.Show(e.Message, "Accio PC", MessageBoxButtons.OK, MessageBoxIcon.Error);
+            return 1;
         }
     }
 
-    private static void TraiterPaquet(bool pose, bool appliquer)
+    private static string Empreinte(string nom)
     {
-        // Program Files empêche un autre compte ordinaire de substituer un fichier avant son exécution.
+        using (var sha = SHA256.Create())
+        using (var f = File.OpenRead(nom))
+            return BitConverter.ToString(sha.ComputeHash(f)).Replace("-", "");
+    }
+
+    private static string Parcours(bool retrait)
+    {
+        if (retrait) return "retrait";
+        using (var cle = Registry.CurrentUser.OpenSubKey(Cle)) {
+            if (cle == null) return "installation";
+            if ((string)cle.GetValue("Proprietaire") != Marque) throw new InvalidDataException("Entrée de maintenance inconnue.");
+            if (!File.Exists(Bureau)) return "reparation";
+            string version = (string)cle.GetValue("DisplayVersion");
+            if (new Version(version) > new Version(Parametres.Version))
+                throw new InvalidOperationException("Une version plus récente est installée.");
+            return version == Parametres.Version ? "reparation" : "maj";
+        }
+    }
+
+    private static void Inscrire(bool pose)
+    {
+        string ancien = null;
+        using (var cle = Registry.CurrentUser.OpenSubKey(Cle)) {
+            if (cle != null) {
+                if ((string)cle.GetValue("Proprietaire") != Marque) throw new InvalidDataException("Entrée de maintenance inconnue.");
+                string hash = (string)cle.GetValue("Empreinte");
+                if (hash == null || !System.Text.RegularExpressions.Regex.IsMatch(hash, "^[0-9A-F]{64}$"))
+                    throw new InvalidDataException("Reçu de maintenance invalide.");
+                ancien = Path.Combine(Maintenance, hash + ".exe");
+                if (File.Exists(ancien) && Empreinte(ancien) != hash)
+                    throw new InvalidDataException("Programme de maintenance modifié. Fichier conservé.");
+            } else if (!pose) return;
+        }
+        string nouveau = null;
+        if (pose) {
+            Directory.CreateDirectory(Maintenance);
+            if ((File.GetAttributes(Maintenance) & FileAttributes.ReparsePoint) != 0)
+                throw new InvalidDataException("Dossier de maintenance indirect.");
+            string hash = Empreinte(Application.ExecutablePath);
+            nouveau = Path.Combine(Maintenance, hash + ".exe");
+            if (!File.Exists(nouveau)) File.Copy(Application.ExecutablePath, nouveau, false);
+            if (Empreinte(nouveau) != hash) throw new InvalidDataException("Programme de maintenance invalide.");
+            using (var cle = Registry.CurrentUser.CreateSubKey(Cle)) {
+                cle.SetValue("Proprietaire", Marque);
+                cle.SetValue("Empreinte", hash);
+                cle.SetValue("DisplayName", "Accio PC");
+                cle.SetValue("DisplayVersion", Parametres.Version);
+                cle.SetValue("Publisher", "Sffinx");
+                cle.SetValue("DisplayIcon", "\"" + nouveau + "\",0");
+                cle.SetValue("UninstallString", "\"" + nouveau + "\" --desinstaller");
+                cle.SetValue("NoModify", 1, RegistryValueKind.DWord);
+                cle.SetValue("NoRepair", 1, RegistryValueKind.DWord);
+            }
+        }
+        if (ancien != null && nouveau != ancien && File.Exists(ancien)) File.Delete(ancien);
+        if (!pose) {
+            using (var lancement = Registry.CurrentUser.OpenSubKey(@"Software\Microsoft\Windows\CurrentVersion\Run", true)) {
+                if (lancement != null && (string)lancement.GetValue("Sffinx.AccioPC") == "\"" + Bureau + "\" --notification")
+                    lancement.DeleteValue("Sffinx.AccioPC", false);
+            }
+            Registry.CurrentUser.DeleteSubKey(Cle, false);
+            if (Directory.Exists(Maintenance) && Directory.GetFileSystemEntries(Maintenance).Length == 0)
+                Directory.Delete(Maintenance, false);
+        }
+    }
+
+    private static int Guider(bool retrait)
+    {
+        string dossier = Path.Combine(Path.GetTempPath(), "AccioPC-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(dossier);
+        try {
+            ExtrairePaquet(dossier, "compte");
+            string cli = Path.Combine(dossier, "accio-pc.exe");
+            string ui = Path.Combine(dossier, "accio-pc-bureau.exe");
+            VerifierCompagnon(cli);
+            if (Empreinte(ui) != Parametres.Interface) throw new InvalidDataException("Interface du paquet endommagée.");
+            string mode = Parcours(retrait);
+            bool politique = mode == "installation" && Object.Equals(2, Registry.GetValue(
+                @"HKEY_LOCAL_MACHINE\SYSTEM\CurrentControlSet\Control\CI\Policy","VerifiedAndReputablePolicyState",null));
+            var info = new ProcessStartInfo(ui, "--assistant " + mode + " " + Parametres.Taille + (politique ? " oui" : " non")) {
+                WorkingDirectory = dossier, UseShellExecute = false, CreateNoWindow = true,
+                RedirectStandardInput = true, RedirectStandardOutput = true, StandardOutputEncoding = System.Text.Encoding.UTF8
+            };
+            using (var p = Process.Start(info)) {
+                bool termine = false, socleTermine = false, effacer = false;
+                string marqueur = Parametres.Compagnon + (retrait ? "-retrait" : "-pose");
+                bool interrompu, redemarrageRequis = false;
+                using (var cle = Registry.CurrentUser.OpenSubKey(Reprise))
+                    interrompu = cle != null && (string)cle.GetValue("Paquet") == marqueur;
+                p.StandardInput.AutoFlush = true;
+                if (interrompu) p.StandardInput.WriteLine("reprise");
+                string ordre;
+                while ((ordre = p.StandardOutput.ReadLine()) != null) {
+                    if (ordre == "fermer") break;
+                    if (ordre == "redemarrer" && redemarrageRequis) {
+                        if (Process.GetProcessesByName("punktfunk-capture-worker").Length != 0) {
+                            MessageBox.Show("Une session est en cours. Redémarre le PC après sa fermeture.", "Accio PC");
+                            break;
+                        }
+                        Process.Start(new ProcessStartInfo(Path.Combine(Environment.SystemDirectory, "shutdown.exe"), "/r /t 0") {
+                            UseShellExecute = false, CreateNoWindow = true, WorkingDirectory = Environment.SystemDirectory
+                        });
+                        break;
+                    }
+                    if ((ordre == "ouvrir" || ordre == "associer") && !retrait && (termine || mode == "reparation")) {
+                        if (Empreinte(Bureau) != Parametres.Interface) throw new InvalidDataException("Interface installée différente du paquet.");
+                        Process.Start(new ProcessStartInfo(Bureau, ordre == "associer" ? "--associer" : "") {
+                            WorkingDirectory = Path.GetDirectoryName(Bureau), UseShellExecute = false, CreateNoWindow = true
+                        });
+                        break;
+                    }
+                    if (socleTermine) {
+                        if (ordre != "reprendre-profil" || termine) throw new InvalidDataException("Reprise inattendue.");
+                    } else {
+                        if (termine || (retrait ? !Retrait(ordre) : !Pose(ordre)) ||
+                            (ordre == "installer-politique" && !politique)) throw new InvalidDataException("Opération inattendue.");
+                        if (Process.GetProcessesByName("punktfunk-capture-worker").Length != 0) {
+                            p.StandardInput.WriteLine("session"); continue;
+                        }
+                        // Cette indication du profil ne donne aucun droit au prochain lancement.
+                        using (var cle = Registry.CurrentUser.CreateSubKey(Reprise))
+                            cle.SetValue("Paquet", marqueur);
+                        int code;
+                        try {
+                            var elevation = new ProcessStartInfo(Application.ExecutablePath, "--administrer " + ordre + " " + Parametres.Certificat) {
+                                UseShellExecute = true, Verb = "runas", WorkingDirectory = Environment.SystemDirectory,
+                                WindowStyle = ProcessWindowStyle.Hidden
+                            };
+                            using (var aide = Process.Start(elevation)) {
+                                p.StandardInput.WriteLine("socle");
+                                aide.WaitForExit(); code = aide.ExitCode;
+                            }
+                        } catch (Win32Exception ex) {
+                            if (ex.NativeErrorCode != 1223) throw;
+                            if (!interrompu) Registry.CurrentUser.DeleteSubKey(Reprise, false);
+                            p.StandardInput.WriteLine("refus"); continue;
+                        }
+                        redemarrageRequis = code == 5;
+                        if (code != 0) {
+                            p.StandardInput.WriteLine(code == 2 ? "session" : code == 3 ? "paquet" : code == 4 ? "profil-incompatible" : code == 5 ? "redemarrage" : "interrompu");
+                            continue;
+                        }
+                        effacer = ordre == "effacer";
+                        socleTermine = true;
+                    }
+                    p.StandardInput.WriteLine("profil");
+                    try {
+                        Lancer(cli, retrait ? "application retirer" : "application installer");
+                        Inscrire(!retrait);
+                        if (retrait && effacer)
+                            Registry.CurrentUser.DeleteSubKey(@"Software\Sffinx\Accio PC\Bureau", false);
+                        Registry.CurrentUser.DeleteSubKey(Reprise, false);
+                        termine = true;
+                        p.StandardInput.WriteLine("termine");
+                    } catch (Exception) { p.StandardInput.WriteLine("profil-incomplet"); }
+                }
+                p.StandardInput.Close();
+                p.WaitForExit();
+                if (p.ExitCode != 0) throw new InvalidOperationException("L’interface n’a pas pu démarrer.");
+                return 0;
+            }
+        } finally { Directory.Delete(dossier, true); }
+    }
+
+    private static int Administrer(string ordre)
+    {
         string dossier = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), "AccioPC-" + Guid.NewGuid().ToString("N"));
         if (Directory.Exists(dossier)) throw new IOException("Dossier de préparation déjà présent.");
         Directory.CreateDirectory(dossier);
         try {
             ExtrairePaquet(dossier, "socle");
-            TraiterSocle(dossier, pose, appliquer);
-        } finally {
-            Directory.Delete(dossier, true);
-        }
+            if (Process.GetProcessesByName("punktfunk-capture-worker").Length != 0) return 2;
+            TraiterSocle(dossier, Pose(ordre), ordre == "installer-politique", ordre == "effacer");
+            return 0;
+        } catch (InvalidDataException) { return 3; }
+        catch (InvalidOperationException ex) {
+            if (ex.Message.IndexOf("Redémarrez le PC", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                ex.Message.IndexOf("demande un redémarrage", StringComparison.OrdinalIgnoreCase) >= 0) return 5;
+            if (ex.Message.IndexOf("Reprise du profil impossible", StringComparison.OrdinalIgnoreCase) >= 0) return 4;
+            return ex.Message.IndexOf("diffusion en cours", StringComparison.OrdinalIgnoreCase) >= 0 ? 2 : 1;
+        } finally { Directory.Delete(dossier, true); }
     }
 
     private static void ExtrairePaquet(string dossier, string usage)
@@ -146,7 +243,6 @@ internal sealed class Installateur : Form
             using (Stream flux = Assembly.GetExecutingAssembly().GetManifestResourceStream("Paquet"))
             using (var zip = new ZipArchive(flux, ZipArchiveMode.Read)) {
                 foreach (var entree in zip.Entries) {
-                    if (usage == "retrait" && entree.FullName != "accio-pc.exe") continue;
                     if (usage == "compte" && entree.FullName.StartsWith("pilotes/", StringComparison.OrdinalIgnoreCase)) continue;
                     string chemin = Path.GetFullPath(Path.Combine(dossier, entree.FullName));
                     if (!chemin.StartsWith(dossier + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase))
@@ -158,7 +254,7 @@ internal sealed class Installateur : Form
             }
     }
 
-    private static void TraiterSocle(string dossier, bool pose, bool appliquer)
+    private static void TraiterSocle(string dossier, bool pose, bool appliquer, bool supprimer)
     {
             string cli = Path.Combine(dossier, "accio-pc.exe");
             VerifierCompagnon(cli);
@@ -167,7 +263,7 @@ internal sealed class Installateur : Form
             using (var garde = new FileStream(verrou, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None, 1, FileOptions.DeleteOnClose)) {
                 bool ajoutee = appliquer && Politique.Installer(dossier);
                 try {
-                    Lancer(cli, pose ? "socle installer \"" + dossier + "\" --approuver-certificat-ecran " + Parametres.Certificat : "socle retirer");
+                    Lancer(cli, pose ? "socle installer \"" + dossier + "\" --approuver-certificat-ecran " + Parametres.Certificat : (supprimer ? "socle retirer --donnees" : "socle retirer"));
                 } catch {
                     if (ajoutee) Politique.Retirer();
                     throw;

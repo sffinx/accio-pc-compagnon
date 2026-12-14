@@ -388,12 +388,67 @@ fn suivre_sessions(
             return;
         }
     };
+    let mut diffusion = None;
+    let mut suivi = None;
     loop {
+        if let Some(chemin) = r.canal.natif.as_ref().and_then(|_| r.moteur.parent())
+            && let Some(versions) = chemin.parent()
+            && versions.file_name().is_some_and(|s| s == "Versions")
+        {
+            let fichier = versions.join("Telechargements/dernier-manifeste");
+            let date = fichier.metadata().and_then(|m| m.modified()).ok();
+            if suivi != Some(date) {
+                match crate::installation_windows::socle::actualisation::offre_installee() {
+                    Ok(offre) => {
+                        coeur.publier_mise_a_jour(offre);
+                        suivi = Some(date);
+                    }
+                    Err(e) => {
+                        journaliser(r, &e);
+                        coeur.publier_mise_a_jour(Some(
+                            crate::installation_windows::socle::actualisation::Offre {
+                                version: String::new(),
+                                nouvelle: None,
+                                obligatoire: true,
+                                erreur: true,
+                                installation: false,
+                            },
+                        ));
+                        suivi = Some(date);
+                    }
+                }
+            }
+        }
         let objets = [arret.0, signal.0, session.0];
         // SAFETY: trois handles valides (le signal est fermé à la sortie de la boucle).
-        let s = unsafe { WaitForMultipleObjects(&objets, false, INFINITE) };
+        let attente = if suivi.is_some() { 5000 } else { INFINITE };
+        let s = unsafe { WaitForMultipleObjects(&objets, false, attente) };
+        if s == windows::Win32::Foundation::WAIT_TIMEOUT {
+            continue;
+        }
         match s.0.wrapping_sub(WAIT_OBJECT_0.0) {
             1 => {
+                if let Some(profil) = r.canal.natif.as_deref()
+                    && let Some(moteur) = profil.parent()
+                {
+                    match crate::ecran_session::dossier() {
+                        Ok(dossier) if !crate::ecran_session::lire_session(&dossier).active => {
+                            diffusion = None;
+                        }
+                        Ok(_) if diffusion.is_none() => {
+                            match crate::installation_windows::maintenance::reserver(moteur) {
+                                Ok(Some(verrou)) => diffusion = Some(verrou),
+                                Ok(None) => journaliser(
+                                    r,
+                                    "Réservation de diffusion occupée. Verrou du moteur conservé.",
+                                ),
+                                Err(e) => journaliser(r, &e),
+                            }
+                        }
+                        Err(e) => journaliser(r, &e),
+                        _ => {}
+                    }
+                }
                 coeur.lire_session();
                 coeur.lire_ecran();
             }
@@ -532,8 +587,7 @@ fn superviser_collage(
 }
 
 /// Config du moteur écrite, identifiants créés s'il n'en a pas (`config_moteur`)
-fn preparer_natif(r: &Reglages, dossier: &Path) -> Result<(), String> {
-    use std::io::Read;
+pub(crate) fn preparer_natif(identifiants: &Path, dossier: &Path) -> Result<(), String> {
     if !dossier.is_absolute() {
         return Err("dossier natif absolu requis".into());
     }
@@ -545,17 +599,20 @@ fn preparer_natif(r: &Reglages, dossier: &Path) -> Result<(), String> {
     {
         return crate::dossiers::proteger(dossier, crate::dossiers::SYSTEME);
     }
-    let ancien = r
-        .canal
-        .identifiants
-        .parent()
-        .ok_or("dossier historique absent")?;
+    let ancien = identifiants.parent().ok_or("dossier historique absent")?;
+    crate::dossiers::proteger(ancien, crate::dossiers::SYSTEME)?;
+    let source = source_du_profil(ancien)?;
+    crate::moteur::migration_native::initialiser(dossier, &source).map(|_| ())
+}
+
+pub(crate) fn source_du_profil(ancien: &Path) -> Result<Vec<u8>, String> {
+    use std::io::Read;
     let etat = ancien.join(crate::config_moteur::FICHIER_ETAT);
     let source = if etat
         .try_exists()
         .map_err(|e| format!("registre historique : {e}"))?
     {
-        crate::dossiers::proteger(ancien, crate::dossiers::SYSTEME)?;
+        crate::installation_windows::fichiers::ordinaire(&etat, false)?;
         let mut source = Vec::new();
         std::fs::File::open(etat)
             .map_err(|e| format!("registre historique : {e}"))?
@@ -564,7 +621,11 @@ fn preparer_natif(r: &Reglages, dossier: &Path) -> Result<(), String> {
             .map_err(|e| format!("lecture du registre historique : {e}"))?;
         source
     } else {
-        for fichier in [crate::config_moteur::CERTIFICAT, crate::config_moteur::CLE] {
+        for fichier in [
+            crate::config_moteur::CERTIFICAT,
+            crate::config_moteur::CLE,
+            crate::config_moteur::CLE_EN_CLAIR,
+        ] {
             if ancien
                 .join(fichier)
                 .try_exists()
@@ -575,7 +636,7 @@ fn preparer_natif(r: &Reglages, dossier: &Path) -> Result<(), String> {
         }
         br#"{"root":{"named_devices":[]}}"#.to_vec()
     };
-    crate::moteur::migration_native::initialiser(dossier, &source).map(|_| ())
+    Ok(source)
 }
 
 fn delai_apres_echecs(echecs: u32) -> Option<u32> {
@@ -634,7 +695,7 @@ fn surveiller(
         }
         // Config réécrite à chaque lancement : carte graphique changée, compagnon déplacé
         let preparation = match if let Some(dossier) = &r.canal.natif {
-            preparer_natif(r, dossier)
+            preparer_natif(&r.canal.identifiants, dossier)
                 .map(|()| (dossier.clone(), "profil natif de laboratoire".to_owned()))
         } else {
             Err("Configuration native requise.".into())

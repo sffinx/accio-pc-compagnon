@@ -135,6 +135,17 @@ struct Persistant {
     appareil_reste_liste: bool,
 }
 
+pub(crate) fn mises_automatiques(racine: &std::path::Path) -> Result<bool, String> {
+    let chemin = racine.join("compagnon.json");
+    if !chemin.try_exists().map_err(|e| e.to_string())? {
+        return Ok(Reglages::default().mises_a_jour_auto);
+    }
+    let octets = crate::mises_a_jour::lire_borne(&chemin, 65536)?;
+    let p: Persistant = serde_json::from_slice(&octets)
+        .map_err(|e| format!("Réglages de mise à jour illisibles : {e}"))?;
+    Ok(p.reglages.mises_a_jour_auto)
+}
+
 /// L'état complet. Pas de `Debug` : il contient le lien de connexion.
 #[derive(Serialize, Clone, PartialEq)]
 struct Etat {
@@ -146,6 +157,8 @@ struct Etat {
     acces: Acces,
     ecran: Ecran,
     appareils: Vec<Appareil>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    mise_a_jour: Option<crate::installation_windows::socle::actualisation::Offre>,
     association: EtatAssociation,
     reglages: Reglages,
 }
@@ -254,6 +267,7 @@ impl Coeur {
                 Ecran::default()
             },
             appareils: Vec::new(),
+            mise_a_jour: None,
             association: EtatAssociation {
                 etat: "aucune",
                 appareil: None,
@@ -300,6 +314,13 @@ impl Coeur {
 
     pub fn journal(&self, ligne: &str) {
         self.service.journal(ligne);
+    }
+
+    pub(crate) fn publier_mise_a_jour(
+        &self,
+        offre: Option<crate::installation_windows::socle::actualisation::Offre>,
+    ) {
+        self.modifier(|e| e.mise_a_jour = offre);
     }
 
     fn json_etat(etat: &Etat) -> Value {
@@ -601,7 +622,7 @@ impl Coeur {
 
     // --- Demandes ---
 
-    fn traiter_demande(&self, demande: &Value, client: &Arc<Sortie>) -> Value {
+    fn traiter_demande(self: &Arc<Self>, demande: &Value, client: &Arc<Sortie>) -> Value {
         let id = demande.get("id").cloned().unwrap_or(Value::Null);
         let Some(_) = demande.get("demande").and_then(Value::as_str) else {
             return reponse_erreur(&id, "Demande illisible.");
@@ -609,6 +630,22 @@ impl Coeur {
         let Some(commande) = Demande::lire(demande) else {
             return reponse_erreur(&id, "Demande inconnue.");
         };
+        if !matches!(
+            commande,
+            Demande::Etat
+                | Demande::Abonner
+                | Demande::Diagnostic
+                | Demande::AnnulerAssociation
+                | Demande::RechercherMaj
+                | Demande::InstallerMaj
+                | Demande::Terminer
+        ) && self
+            .etat
+            .lock()
+            .is_ok_and(|e| e.mise_a_jour.as_ref().is_some_and(|o| o.obligatoire))
+        {
+            return reponse_erreur(&id, "Mise à jour nécessaire.");
+        }
         let resultat = match commande {
             Demande::Etat => Ok(self
                 .etat
@@ -654,11 +691,89 @@ impl Coeur {
             Demande::Reglage => self.ecrire_reglage(demande),
             Demande::Diagnostic => self.creer_diagnostic(),
             Demande::Reparer => self.reparer(),
+            Demande::Terminer => self.terminer_diffusion(),
+            Demande::RechercherMaj | Demande::InstallerMaj => {
+                self.actualiser_compagnon(commande == Demande::InstallerMaj)
+            }
         };
         match resultat {
             Ok(donnees) => reponse_ok(&id, donnees),
             Err(e) => reponse_erreur(&id, &e),
         }
+    }
+
+    fn terminer_diffusion(&self) -> Result<Value, String> {
+        if self.autonome() {
+            return Err("Service requis.".into());
+        }
+        let moteur = self.moteur_natif().ok_or("Moteur indisponible.")?;
+        moteur.fermer_bureau()?;
+        crate::service::terminer_session_native()?;
+        Ok(json!({}))
+    }
+
+    fn actualiser_compagnon(self: &Arc<Self>, installer: bool) -> Result<Value, String> {
+        use crate::installation_windows::socle::actualisation;
+        if self.autonome() || actualisation::offre_installee()?.is_none() {
+            return Err("Installation du service requise.".into());
+        }
+        if self
+            .etat
+            .lock()
+            .map_err(|_| "État inconnu.")?
+            .session
+            .active
+        {
+            return Err("Attendez la fin de la session.".into());
+        }
+        if installer {
+            let mut reserve = false;
+            self.modifier(|e| {
+                if let Some(o) = e.mise_a_jour.as_mut()
+                    && o.nouvelle.is_some()
+                    && !o.installation
+                    && !e.session.active
+                {
+                    o.installation = true;
+                    o.erreur = false;
+                    reserve = true;
+                }
+            });
+            if !reserve {
+                return Err("Activation indisponible.".into());
+            }
+            let mut enfant = actualisation::lancer_activation().inspect_err(|_| {
+                self.fin_activation(true);
+            })?;
+            let coeur = Arc::downgrade(self);
+            std::thread::spawn(move || {
+                let resultat = enfant.wait();
+                // Si le service a été remplacé, le nouveau processus annonce sa propre version.
+                // Sinon signaler un refus ou un report sans laisser l’écran bloqué en progression.
+                if let Some(coeur) = coeur.upgrade() {
+                    let echec = !resultat.is_ok_and(|s| s.success());
+                    if echec {
+                        coeur.journal("La mise à jour n’a pas pu être activée.");
+                    }
+                    coeur.fin_activation(echec);
+                }
+            });
+        } else {
+            actualisation::rechercher()?;
+            self.publier_mise_a_jour(actualisation::offre_installee()?);
+        }
+        Ok(json!({}))
+    }
+
+    fn fin_activation(&self, echec: bool) {
+        self.modifier(|e| {
+            if let Some(o) = e.mise_a_jour.as_mut()
+                && o.installation
+            {
+                o.installation = false;
+                o.erreur = echec;
+            }
+        });
     }
 
     fn acces(&self, c: Commande) -> Result<Value, String> {

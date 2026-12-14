@@ -2,6 +2,7 @@
 [CmdletBinding()]
 param(
     [Parameter(Mandatory)][string]$Compagnon,
+    [string]$Interface,
     [Parameter(Mandatory)][string]$Pont,
     [Parameter(Mandatory)][string]$Moteur,
     [string]$InventaireMoteur = (Join-Path $Moteur 'fichiers-moteur.json'),
@@ -11,6 +12,7 @@ param(
     [string]$CertificatAlpha,
     [Parameter(Mandatory)][string]$Manette,
     [string]$SourceMiseAJour,
+    [ValidatePattern('^\d+\.\d+\.\d+$')][string]$VersionMinimale,
     [string[]]$EditeursEcran,
     [string[]]$EditeursManette,
     [Parameter(Mandatory)][string]$Destination,
@@ -63,6 +65,9 @@ $fichiers = [ordered]@{
     'pilotes/ecran/AccioVDD.cat' = Join-Path $Pilote 'AccioVDD.cat'
     'pilotes/ecran/AccioVDD.dll' = Join-Path $Pilote 'AccioVDD.dll'
     'licences/ecran/LICENSE-amont' = Join-Path $PSScriptRoot '../pilote/ecran-virtuel/LICENSE-amont'
+}
+if ($Interface) {
+    $fichiers.Add('accio-pc-bureau.exe', (Get-Item -LiteralPath $Interface).FullName)
 }
 $liste = Get-Item -LiteralPath $InventaireMoteur
 if ($PSBoundParameters.ContainsKey('CertificatAlpha')) {
@@ -154,6 +159,14 @@ try {
         $uri = [Uri]::new($SourceMiseAJour, [UriKind]::Absolute)
         if ($uri.Scheme -ne 'https' -or $uri.UserInfo -or $uri.Query -or $uri.Fragment) { throw 'Adresse HTTPS de publication invalide.' }
         $manifeste.source_mise_a_jour = $SourceMiseAJour
+    }
+    if ($VersionMinimale) {
+        $minimum = [uint32[]]($VersionMinimale.Split('.'))
+        for ($i = 0; $i -lt 3; $i++) {
+            if ($minimum[$i] -gt $versionPaquet[$i]) { throw 'Version minimale supérieure à la version proposée.' }
+            if ($minimum[$i] -lt $versionPaquet[$i]) { break }
+        }
+        $manifeste.version_minimale = $minimum
     }
     $manifeste.moteur_natif = $true
     if ($avecEditeurs) {

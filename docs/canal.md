@@ -239,3 +239,15 @@ En mode autonome, le tube du compte inclut le numéro de session et le SID. Le c
 Vérifications : `accio-pc essai-canal versions`, `accio-pc essai-collage <adresse> <certificat-pc>
 <certificat-client> <clé-client> versions`. Aucun état de compte affiché par ces vérifications.
 `outils/essai-collage-service.ps1` décrit le banc historique du service ; son adaptation au profil natif reste à valider.
+
+## Commandes négociées du bureau
+
+| Demande sans paramètre | Capacité | Effet |
+|---|---|---|
+| `session.terminer` | `fin_session` | Demande la fermeture de la session native et la restauration de l’écran. |
+| `mise_a_jour.rechercher` | `maj_signee` | Vérifie le paquet de la source configurée hors diffusion. |
+| `mise_a_jour.installer` | `maj_signee` | Demande l’activation du paquet en cache. Aucun chemin ou argument d’exécution ne vient du client. |
+
+L’état `mise_a_jour` peut être absent ou nul. L’offre contient `version`, `nouvelle` ou null, `obligatoire`, `installation` et `erreur`. Une demande acceptée ne prouve pas l’activation. Vérifier la nouvelle version du service après reconnexion.
+
+Le manifeste signé peut porter `version_minimale`, un triplet d’entiers au plus égal à la version proposée. Si la version installée est inférieure à ce seuil, bloquer les nouvelles diffusions et les changements de réglage. Garder la fin de session et le dépannage disponibles. Ne jamais interrompre un flux pour activer le paquet. Sans seuil, la mise à jour est facultative. Les clients historiques ne reçoivent pas implicitement les nouvelles capacités.

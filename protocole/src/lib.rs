@@ -56,7 +56,16 @@ impl Offre {
         Self {
             protocole: PROTOCOLE,
             protocole_min: 1,
-            capacites: Some(CAPACITES_V1.iter().map(|s| (*s).into()).collect()),
+            // Les nouvelles commandes exigent un accord explicite. Une liste absente
+            // désigne toujours le jeu historique CAPACITES_V1.
+            capacites: Some(
+                CAPACITES_V1
+                    .iter()
+                    .copied()
+                    .chain(["maj_signee", "fin_session"])
+                    .map(str::to_owned)
+                    .collect(),
+            ),
         }
     }
 
@@ -158,6 +167,8 @@ mod tests {
         let accord = socle.negocier(&client).unwrap();
         assert_eq!(accord.protocole, 1);
         assert!(accord.permet("collage"));
+        assert!(!accord.permet("maj_signee"));
+        assert!(!accord.permet("fin_session"));
     }
 
     #[test]

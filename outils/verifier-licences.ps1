@@ -20,8 +20,8 @@ $depot = Split-Path $PSScriptRoot -Parent
 $admises = @(
     'MIT', 'MIT-0', 'Apache-2.0', 'ISC', 'BSD-2-Clause', 'BSD-3-Clause', '0BSD', 'Zlib',
     'Unicode-3.0', 'Unicode-DFS-2016', 'Unlicense', 'CC0-1.0', 'BSL-1.0', 'MPL-2.0',
-    # Slint : licence gratuite pour les applis de bureau, mention Slint dans « À propos »
-    'LicenseRef-Slint-Royalty-free-2.0'
+    # Licence permissive de libfuzzer-sys (outil de test, absent du binaire Windows).
+    'NCSA'
 )
 
 # Expression SPDX : OR, AND, parenthèses, WITH (une exception n'ajoute que des droits)
@@ -86,7 +86,21 @@ if (-not $Go) {
     $json = cargo metadata --format-version 1 --locked --manifest-path (Join-Path $depot 'Cargo.toml')
     if ($LASTEXITCODE -ne 0) { throw 'cargo metadata a échoué' }
     $meta = ($json -join "`n") | ConvertFrom-Json
+    $modulesInterface = @(
+        'slint', 'slint-build', 'slint-macros',
+        'i-slint-backend-linuxkms', 'i-slint-backend-selector', 'i-slint-backend-winit',
+        'i-slint-common', 'i-slint-compiler', 'i-slint-core', 'i-slint-core-macros',
+        'i-slint-renderer-skia', 'i-slint-renderer-software'
+    )
     foreach ($p in $meta.packages | Where-Object { $_.id -notin $meta.workspace_members }) {
+        # Le manifeste Cargo 1.16 expose la voie contractuelle sous Software-3.0.
+        # Ce contrôle de compatibilité ne souscrit pas un contrat pour le titulaire.
+        if ($p.name -cin $modulesInterface -and $p.version -ceq '1.16.1' -and
+            $p.source -ceq 'registry+https://github.com/rust-lang/crates.io-index' -and
+            $p.license -ceq 'GPL-3.0-only OR LicenseRef-Slint-Royalty-free-2.0 OR LicenseRef-Slint-Software-3.0') {
+            $licences.Add('Slint Individual (contrat à vérifier avant diffusion)')
+            continue
+        }
         $licences.Add($p.license)
         if (-not $p.license -or -not (Test-Expression $p.license)) {
             $refus.Add("$($p.name) $($p.version) : $(if ($p.license) { $p.license } else { 'licence absente' })")

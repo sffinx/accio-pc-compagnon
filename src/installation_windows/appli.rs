@@ -75,30 +75,67 @@ pub(crate) fn composants(exe: &Path) -> Result<(PathBuf, bool), String> {
     Ok((parent.to_path_buf(), paquet.manifeste().moteur_natif))
 }
 
+// Le nom fixe permet de reprendre une coupure entre les deux renommages.
+// Aucun fichier de réglages ou d'identité ne se trouve dans ce répertoire.
+fn reprendre_copie(racine: &Path) -> Result<(), String> {
+    let ancienne = racine.join("Accio PC - Application.precedente");
+    if !super::socle::existe(&ancienne)? {
+        return Ok(());
+    }
+    let cible = racine.join(DOSSIER);
+    if super::socle::existe(&cible)? {
+        verifier_copie(&cible)?;
+        verifier_entrees(&cible)?;
+        let composants = cible.join(COMPOSANTS);
+        PaquetVerifie::composants_compte(&composants)?.verifier_version(&composants)?;
+        return terminer_retrait(&ancienne);
+    }
+    verifier_copie(&ancienne)?;
+    verifier_entrees(&ancienne)?;
+    let composants = ancienne.join(COMPOSANTS);
+    PaquetVerifie::composants_compte(&composants)?.verifier_version(&composants)?;
+    std::fs::rename(ancienne, cible).map_err(|e| format!("Restauration de l’application : {e}"))
+}
+
 fn installer_dans(
     racine: &Path,
     source: &Path,
     paquet: Option<&PaquetVerifie>,
 ) -> Result<(), String> {
     let _verrou = verrou(racine)?;
+    reprendre_copie(racine)?;
     terminer_retrait(&racine.join("Accio PC - Application.retrait"))?;
     let dossier = racine.join(DOSSIER);
     let attendu = empreinte(source)?;
-    if dossier
-        .try_exists()
-        .map_err(|e| format!("Dossier de l'application : {e}"))?
-    {
-        return if verifier_copie(&dossier)? == attendu {
-            if let Some(p) = paquet {
-                p.verifier_version(&dossier.join(COMPOSANTS))?;
-            }
-            Ok(())
-        } else {
-            Err(
-                "Une autre version de l'application est installée. Retirez-la avant de continuer."
-                    .into(),
-            )
+    let remplacement = super::socle::existe(&dossier)?;
+    if let Some(p) = paquet {
+        if p.ancien_format() {
+            return Err("La mise à niveau du profil exige une signature hybride.".into());
+        }
+        p.verifier_executable_compte(&attendu)?;
+    }
+    if remplacement {
+        let ancien = verifier_copie(&dossier)?;
+        verifier_entrees(&dossier)?;
+        let Some(p) = paquet else {
+            return if ancien == attendu {
+                Ok(())
+            } else {
+                Err("Paquet signé requis.".into())
+            };
         };
+        let composants = dossier.join(COMPOSANTS);
+        let precedent = PaquetVerifie::composants_compte(&composants)?;
+        precedent.verifier_version(&composants)?;
+        precedent.verifier_executable_compte(&ancien)?;
+        if p.manifeste().sequence == precedent.manifeste().sequence {
+            return p.verifier_version(&composants);
+        }
+        if p.manifeste().sequence < precedent.manifeste().sequence
+            || p.manifeste().version < precedent.manifeste().version
+        {
+            return Err("Une version plus récente est déjà installée.".into());
+        }
     }
     let mut alea = [0; 16];
     getrandom::fill(&mut alea).map_err(|e| format!("Création du dossier de préparation : {e}"))?;
@@ -116,18 +153,34 @@ fn installer_dans(
                 .map_err(|e| format!("Validation des composants du compte : {e}"))?;
         }
         verifier_copie(&neuf)?;
-        std::fs::rename(&neuf, dossier).map_err(|e| format!("Installation de l'application : {e}"))
+        let precedente = racine.join("Accio PC - Application.precedente");
+        if remplacement {
+            std::fs::rename(&dossier, &precedente)
+                .map_err(|e| format!("Préservation de la version précédente : {e}"))?;
+        }
+        if let Err(e) = std::fs::rename(&neuf, &dossier) {
+            if remplacement {
+                std::fs::rename(&precedente, &dossier)
+                    .map_err(|r| format!("Installation : {e}. Restauration à reprendre : {r}"))?;
+            }
+            return Err(format!("Installation de l’application : {e}"));
+        }
+        Ok(())
     })();
     if let Err(erreur) = resultat {
         super::fichiers::retirer_arbre(racine, &neuf)
             .map_err(|e| format!("{erreur}. Nettoyage : {e}"))?;
         return Err(erreur);
     }
+    if remplacement {
+        reprendre_copie(racine)?;
+    }
     Ok(())
 }
 
 fn retirer_de(racine: &Path) -> Result<(), String> {
     let _verrou = verrou(racine)?;
+    reprendre_copie(racine)?;
     terminer_retrait(&racine.join("Accio PC - Application.retrait"))?;
     let dossier = racine.join(DOSSIER);
     if !dossier
@@ -213,9 +266,11 @@ fn retirer_composants(dossier: &Path) -> Result<(), String> {
                 super::fichiers::retirer_arbre(dossier, &arbre)?;
             }
         }
-        let pont = dossier.join(crate::reseau::EXECUTABLE);
-        if pont.try_exists().map_err(|e| e.to_string())? {
-            std::fs::remove_file(pont).map_err(|e| e.to_string())?;
+        for nom in [crate::reseau::EXECUTABLE, "accio-pc-bureau.exe"] {
+            let fichier = dossier.join(nom);
+            if fichier.try_exists().map_err(|e| e.to_string())? {
+                std::fs::remove_file(fichier).map_err(|e| e.to_string())?;
+            }
         }
         std::fs::remove_file(manifeste).map_err(|e| e.to_string())?;
     }
@@ -224,6 +279,41 @@ fn retirer_composants(dossier: &Path) -> Result<(), String> {
         std::fs::remove_file(signature).map_err(|e| e.to_string())?;
     }
     std::fs::remove_dir(dossier).map_err(|e| format!("Retrait des composants du compte : {e}"))
+}
+
+/// N’exécuter que la copie de maintenance du compte. Ni ligne de commande
+/// provenant du registre, ni chemin arbitraire, ni élévation dans le bureau.
+pub fn desinstaller_depuis_bureau(recu: &str) -> Result<(), String> {
+    use std::os::windows::process::CommandExt;
+    // SÛRETÉ : examine le jeton du processus appelant.
+    if unsafe { IsUserAnAdmin() }.as_bool()
+        || recu.len() != 64
+        || !recu.bytes().all(|b| b.is_ascii_hexdigit())
+    {
+        return Err("Reçu de maintenance invalide.".into());
+    }
+    let dossier = super::dossiers::connu(&FOLDERID_LocalAppData)?.join("Accio PC - Maintenance");
+    super::fichiers::ordinaire(&dossier, true)?;
+    let exe = dossier.join(format!("{recu}.exe"));
+    // Bloquer le remplacement de ce fichier entre la vérification et le lancement.
+    let _lecture = std::fs::OpenOptions::new()
+        .read(true)
+        .share_mode(1)
+        .open(&exe)
+        .map_err(|e| format!("Programme de maintenance inaccessible : {e}"))?;
+    if !empreinte(&exe)?.eq_ignore_ascii_case(recu) {
+        return Err("Programme de maintenance modifié.".into());
+    }
+    let mut enfant = std::process::Command::new(&exe)
+        .current_dir(dossier)
+        .arg("--desinstaller")
+        .creation_flags(0x0800_0000)
+        .spawn()
+        .map_err(|e| format!("Ouverture de la désinstallation : {e}"))?;
+    if !enfant.wait().is_ok_and(|s| s.success()) {
+        return Err("Désinstallation indisponible.".into());
+    }
+    Ok(())
 }
 
 pub fn executer(installer: bool) -> Result<(), String> {
@@ -246,6 +336,43 @@ pub fn executer(installer: bool) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    #[ignore = "deux paquets locaux signés successifs, aucune modification du profil réel"]
+    fn mise_a_niveau_signee_du_compte() -> Result<(), String> {
+        let racine =
+            std::env::temp_dir().join(format!("accio-profil-signe-{}", std::process::id()));
+        std::fs::create_dir(&racine).map_err(|e| e.to_string())?;
+        let source = |nom| {
+            std::env::var_os(nom)
+                .map(PathBuf::from)
+                .ok_or("Paquet absent")
+        };
+        let precedent = source("ACCIO_PAQUET_PRECEDENT")?;
+        let suivant = source("ACCIO_PAQUET_SUIVANT")?;
+        let installer = |p: &Path| {
+            installer_dans(
+                &racine,
+                &p.join(EXE),
+                Some(&PaquetVerifie::composants_compte(p)?),
+            )
+        };
+        installer(&precedent)?;
+        std::fs::rename(
+            racine.join(DOSSIER),
+            racine.join("Accio PC - Application.precedente"),
+        )
+        .map_err(|e| e.to_string())?;
+        installer(&suivant)?;
+        installer(&suivant)?;
+        assert!(installer(&precedent).is_err());
+        assert_eq!(
+            verifier_copie(&racine.join(DOSSIER))?,
+            empreinte(&suivant.join(EXE))?
+        );
+        retirer_de(&racine)?;
+        std::fs::remove_dir(&racine).map_err(|e| e.to_string())
+    }
+
     #[test]
     fn pose_relance_refus_de_modification_et_retrait() {
         let racine = std::env::temp_dir().join(format!("accio-appli-{}", std::process::id()));

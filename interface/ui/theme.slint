@@ -1,0 +1,72 @@
+// Jetons de la DA d'Accio PC (palette OKLCH 158 de l'appli iPhone, maquette du 2026-12-01).
+// Rendu logiciel de Slint : ni ombre portée, ni dégradé ni découpe sur une forme arrondie.
+// D'où des aplats avec un liseré d'un pixel, comme les contrôles Fluent de Windows 11.
+
+export enum Apparence { sombre, clair, contraste }
+
+export global Palette {
+    in property <Apparence> apparence: Apparence.sombre;
+    // Contraste élevé de Windows : couleurs du thème choisi par l'utilisateur, lues par le Rust.
+    in property <color> hc-fond: #000000;
+    in property <color> hc-texte: #ffffff;
+    in property <color> hc-accent: #1aebff;
+    in property <color> hc-texte-accent: #000000;
+    in property <color> hc-inactif: #3ff23f;
+    out property <bool> sombre: apparence != Apparence.clair;
+    out property <bool> contraste: apparence == Apparence.contraste;
+
+    out property <color> foyer: contraste ? hc-fond : sombre ? #0F1512 : #F2F2F7;
+    out property <color> foyer2: contraste ? hc-fond : sombre ? #18201C : #F8F9F8;
+    out property <color> texte: contraste ? hc-texte : sombre ? #ffffff : #000000;
+    out property <color> second: contraste ? hc-texte : sombre ? rgba(235, 235, 245, 0.62) : rgba(60, 60, 67, 0.66);
+    out property <color> tertiaire: contraste ? hc-inactif : sombre ? rgba(235, 235, 245, 0.38) : rgba(60, 60, 67, 0.42);
+    out property <color> accent: contraste ? hc-accent : sombre ? #43D58F : #097B4C;
+    out property <color> encre: contraste ? hc-texte-accent : sombre ? #0F1512 : #ffffff;
+    out property <color> carte: contraste ? hc-fond : sombre ? rgba(255, 255, 255, 0.055) : #ffffff;
+    out property <color> lisere-carte: contraste ? hc-texte : sombre ? rgba(255, 255, 255, 0.07) : rgba(0, 0, 0, 0.05);
+    out property <color> separateur: contraste ? hc-texte : sombre ? rgba(255, 255, 255, 0.08) : rgba(0, 0, 0, 0.07);
+    out property <color> remplissage: contraste ? hc-fond : sombre ? rgba(120, 120, 128, 0.30) : rgba(120, 120, 128, 0.14);
+    out property <color> verre: contraste ? hc-fond : sombre ? rgba(255, 255, 255, 0.11) : rgba(255, 255, 255, 0.85);
+    out property <color> lisere-verre: contraste ? hc-texte : sombre ? rgba(255, 255, 255, 0.16) : rgba(0, 0, 0, 0.08);
+    out property <color> rouge: contraste ? hc-texte : sombre ? #FF6961 : #D70015;
+    out property <color> cadre: contraste ? hc-texte : sombre ? rgba(255, 255, 255, 0.10) : rgba(0, 0, 0, 0.14);
+    out property <color> lueur: contraste ? transparent : sombre ? rgba(37, 208, 134, 0.22) : rgba(2, 152, 95, 0.13);
+    out property <color> lueur2: contraste ? transparent : sombre ? rgba(37, 208, 134, 0.06) : rgba(2, 152, 95, 0.04);
+    out property <color> menu: contraste ? hc-fond : sombre ? #2B2B2B : #F9F9F9;
+    out property <color> menu-survol: contraste ? hc-accent : sombre ? #383838 : #EAEAEA;
+    out property <color> tuile: sombre || contraste ? #EEF3F0 : #ffffff;
+    out property <color> survol: contraste ? transparent : sombre ? rgba(255, 255, 255, 0.06) : rgba(0, 0, 0, 0.04);
+    out property <color> appui: contraste ? transparent : sombre ? rgba(255, 255, 255, 0.10) : rgba(0, 0, 0, 0.07);
+    out property <color> voile: sombre ? rgba(0, 0, 0, 0.55) : rgba(0, 0, 0, 0.28);
+
+    // Foyer
+    out property <color> pierre: contraste ? hc-texte : sombre ? #5D6660 : #ABB3AE;
+    out property <color> flamme: contraste ? hc-accent : sombre ? #25D086 : #02985F;
+    out property <color> coeur: contraste ? hc-fond : sombre ? #C5FADA : #B5EECB;
+    out property <color> braise: contraste ? hc-inactif : sombre ? #6D7771 : #858F88;
+    out property <color> braise-recherche: contraste ? hc-accent : sombre ? #6AA081 : #67A17F;
+    out property <color> braise-froide: contraste ? hc-inactif : sombre ? #434A45 : #A9B0AB;
+
+    // Couleurs fixes de la tuile du QR code, toujours claire
+    out property <color> qr-texte: #0F1512;
+    out property <color> qr-accent: #097B4C;
+}
+
+export global Police {
+    // Le Rust les remplace sur macOS et Linux.
+    in property <string> titre: "Segoe UI Variable Display";
+    in property <string> texte: "Segoe UI Variable Text";
+    in property <string> code: "Cascadia Mono";
+}
+
+// Durées de la charte des animations (docs/Charte des animations et des erreurs.md).
+export global Mouvement {
+    // « Réduire les animations » de Windows : rien ne bouge, les fondus restent.
+    in property <bool> reduit: false;
+    // Vie du feu (vacillement, respiration). Coupée pour les images de contrôle.
+    in property <bool> vivant: true;
+    out property <duration> appui: 80ms;
+    out property <duration> rapide: 200ms;
+    out property <duration> moyenne: 300ms;
+    out property <duration> standard: reduit ? 0ms : 450ms;
+}

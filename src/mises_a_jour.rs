@@ -67,6 +67,8 @@ pub struct Manifeste {
     pub schema: u32,
     pub sequence: u64,
     pub version: Version,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub version_minimale: Option<Version>,
     pub plateforme: String,
     pub windows_minimum: u32,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -80,6 +82,14 @@ pub struct Manifeste {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub source_mise_a_jour: Option<String>,
     pub fichiers: Vec<Fichier>,
+}
+
+impl Manifeste {
+    /// Le seuil fait partie des octets authentifiés par les deux signatures.
+    pub fn obligatoire_pour(&self, installee: Version) -> bool {
+        self.version_minimale
+            .is_some_and(|minimum| installee < minimum)
+    }
 }
 
 pub fn verifier(
@@ -146,6 +156,11 @@ fn verifier_avec_cle(
         || m.windows_minimum < 22000
     {
         return Err("Paquet incompatible avec ce socle ou cette version de Windows.".into());
+    }
+    if m.version_minimale
+        .is_some_and(|minimum| minimum > m.version)
+    {
+        return Err("La mise à jour proposée ne satisfait pas sa propre version minimale.".into());
     }
     if m.sequence <= sequence || m.version < version {
         return Err("Version ancienne ou déjà traitée : mise à jour refusée.".into());
@@ -319,6 +334,20 @@ impl PaquetVerifie {
     }
 
     #[cfg(windows)]
+    pub(crate) fn verifier_executable_compte(&self, sha256: &str) -> Result<(), String> {
+        let signe: Manifeste =
+            serde_json::from_slice(&self.json).map_err(|e| format!("Manifeste du compte : {e}"))?;
+        if !signe
+            .fichiers
+            .iter()
+            .any(|f| f.chemin == "accio-pc.exe" && f.sha256.eq_ignore_ascii_case(sha256))
+        {
+            return Err("L’application ne correspond pas au manifeste signé.".into());
+        }
+        Ok(())
+    }
+
+    #[cfg(windows)]
     pub(crate) fn composants_compte(dossier: &Path) -> Result<Self, String> {
         let windows = crate::materiel::version_windows()?.build;
         let mut paquet = lire_manifeste_depuis(
@@ -332,6 +361,7 @@ impl PaquetVerifie {
         paquet.manifeste.fichiers.retain(|f| {
             f.chemin.starts_with("engine/")
                 || f.chemin.starts_with("licences/")
+                || f.chemin == "accio-pc-bureau.exe"
                 || f.chemin == crate::reseau::EXECUTABLE
         });
         Ok(paquet)
@@ -384,7 +414,7 @@ pub(crate) fn verifier_paquet_avec_cle(
     Ok(paquet)
 }
 
-fn lire_manifeste_depuis(
+pub(crate) fn lire_manifeste_depuis(
     dossier: &Path,
     cles: ClesPublication<'_>,
     origine: Origine,
@@ -604,6 +634,7 @@ pub(crate) mod tests {
             profil_nvidia: false,
             coordination_diffusion: false,
             moteur_natif: false,
+            version_minimale: None,
             source_mise_a_jour: None,
             fichiers: vec![Fichier {
                 chemin: "accio-pc.exe".into(),
@@ -624,6 +655,37 @@ pub(crate) mod tests {
             26100,
         )
         .map(|(m, _)| m)
+    }
+
+    #[test]
+    fn seuil_obligatoire_signe_compatible_avec_les_anciens_manifestes() {
+        let c = cle();
+        let mut m = manifeste();
+        let ancien = serde_json::to_vec(&m).expect("JSON");
+        let signature = c.sign(&ancien);
+        assert!(
+            !verifier_test(&m, &c)
+                .expect("facultatif")
+                .obligatoire_pour(Version(0, 1, 0))
+        );
+        m.version_minimale = Some(Version(0, 1, 1));
+        let nouveau = verifier_test(&m, &c).expect("seuil");
+        assert!(nouveau.obligatoire_pour(Version(0, 1, 0)));
+        assert!(!nouveau.obligatoire_pour(Version(0, 1, 1)));
+        assert!(
+            verifier_avec_cle(
+                &serde_json::to_vec(&m).expect("JSON"),
+                &signature,
+                c.cles(),
+                Origine::Paquet,
+                1,
+                Version(0, 1, 0),
+                26100
+            )
+            .is_err()
+        );
+        m.version_minimale = Some(Version(0, 2, 1));
+        assert!(verifier_test(&m, &c).is_err());
     }
 
     #[test]

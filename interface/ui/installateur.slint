@@ -1,0 +1,372 @@
+// Fenêtre de l'installateur : installation, mise à jour, réparation et désinstallation.
+// Une seule autorisation de Windows, au début. Tous les écrans sont décrits dans docs/interface.md.
+
+import { Palette, Police, Mouvement } from "theme.slint";
+import { EtatFoyer } from "foyer.slint";
+import { StyleBouton, Carte, LigneInterrupteur, EnTete, Defilement, Bouton } from "composants.slint";
+import { Scene, BarreTitre } from "scene.slint";
+
+export enum EcranInstallation {
+    verification,
+    bienvenue,
+    accord-certificat,
+    accord-politique,
+    attente-session,
+    reprise,
+    attente-accord,
+    accord-refuse,
+    progression,
+    annulation,
+    termine,
+    redemarrage,
+    message,
+    deja-installe,
+    autre-installation,
+    confirmer-desinstallation,
+    desinstalle,
+}
+
+export enum ModeInstallation { installation, mise-a-jour, reparation, desinstallation }
+
+export enum ActionInstallation {
+    aucune,
+    fermer,
+    reessayer,
+    envoyer-rapport,
+    redemarrer,
+    plus-tard,
+    ouvrir,
+    reparer,
+    installer,
+    accepter-certificat,
+    avec-politique,
+    sans-politique,
+    associer,
+    desinstaller,
+    annuler,
+}
+
+export struct VueInstallation {
+    ecran: EcranInstallation,
+    mode: ModeInstallation,
+    // « 410 Mo », mesuré sur le paquet
+    taille: string,
+    // Étape en cours, en un mot : Préparation, Moteur d'image, Écran virtuel, Réseau, Démarrage
+    etape: string,
+    progression: float,
+    // Faux pendant l'écriture des pilotes
+    annulable: bool,
+    // Écran « message » : erreur, incompatibilité, espace insuffisant…
+    titre: string,
+    texte: string,
+    code: string,
+    action1: ActionInstallation,
+    action2: ActionInstallation,
+    // Appareil en session. Toute opération doit attendre sa déconnexion.
+    session: string,
+    // Réinstallation : des appareils sont déjà associés, pas besoin de l'association
+    appareils-associes: bool,
+    rapport-envoye: bool,
+    redemarrage-requis: bool,
+}
+
+export global TextesInstallation {
+    public pure function titre-fenetre(m: ModeInstallation) -> string {
+        return m == ModeInstallation.mise-a-jour ? @tr("Mise à jour d'Accio PC") : m == ModeInstallation.reparation ? @tr("Réparation d'Accio PC") : m == ModeInstallation.desinstallation ? @tr("Désinstallation d'Accio PC") : @tr("Installation d'Accio PC");
+    }
+    public pure function action(a: ActionInstallation, v: VueInstallation) -> string {
+        return a == ActionInstallation.fermer ? @tr("Fermer") : a == ActionInstallation.reessayer ? @tr("Réessayer") : a == ActionInstallation.envoyer-rapport ? (v.rapport-envoye ? @tr("Rapport envoyé") : @tr("Envoyer un rapport")) : a == ActionInstallation.redemarrer ? @tr("Redémarrer") : a == ActionInstallation.plus-tard ? @tr("Plus tard") : a == ActionInstallation.ouvrir ? @tr("Ouvrir") : a == ActionInstallation.reparer ? @tr("Réparer") : a == ActionInstallation.installer ? @tr("Installer") : a == ActionInstallation.associer ? @tr("Associer mon iPhone") : a == ActionInstallation.desinstaller ? @tr("Désinstaller") : a == ActionInstallation.annuler ? @tr("Annuler") : "";
+    }
+    public pure function en-cours(m: ModeInstallation) -> string {
+        return m == ModeInstallation.mise-a-jour ? @tr("Mise à jour…") : m == ModeInstallation.reparation ? @tr("Réparation…") : m == ModeInstallation.desinstallation ? @tr("Désinstallation…") : @tr("Installation…");
+    }
+    public pure function refus(m: ModeInstallation) -> string {
+        return m == ModeInstallation.mise-a-jour ? @tr("Sans elle, Accio PC ne peut pas se mettre à jour.") : m == ModeInstallation.reparation ? @tr("Sans elle, Accio PC ne peut pas être réparé.") : m == ModeInstallation.desinstallation ? @tr("Sans elle, Accio PC ne peut pas être désinstallé.") : @tr("Sans elle, Accio PC ne peut pas s'installer.");
+    }
+    public pure function coupure(session: string) -> string {
+        return session == "" ? "" : @tr("Attends la fin de la session sur {}.", session);
+    }
+}
+
+export component FenetreInstallateur inherits Window {
+    in property <VueInstallation> vue: {
+        ecran: EcranInstallation.bienvenue,
+        mode: ModeInstallation.installation,
+        taille: "410 Mo",
+    };
+    in property <string> texte-licences;
+    // Images de contrôle : barre de titre dessinée (la vraie fenêtre garde celle de Windows)
+    in property <bool> barre-simulee: false;
+    in-out property <bool> garder-appareils: false;
+    in-out property <bool> licences-ouvertes: false;
+    // Une action choisie par l'utilisateur ; le moteur d'installation décide de la suite
+    callback action(ActionInstallation);
+
+    title: TextesInstallation.titre-fenetre(vue.mode);
+    preferred-width: 600px;
+    preferred-height: 440px;
+    min-width: 400px;
+    min-height: 360px;
+    background: @radial-gradient(circle, Palette.foyer2 0%, Palette.foyer 64%);
+    default-font-family: Police.texte;
+    icon: @image-url("../ressources/accio-pc-256.png");
+
+    property <bool> desinstallation: vue.mode == ModeInstallation.desinstallation;
+    property <length> haut: barre-simulee ? 40px : 0px;
+
+    if barre-simulee: BarreTitre {
+        y: 0;
+        titre: root.title;
+        agrandir: false;
+    }
+
+    Rectangle {
+        y: haut;
+        height: root.height - haut;
+
+        if !licences-ouvertes && vue.ecran == EcranInstallation.verification: Scene {
+            foyer: EtatFoyer.recherche;
+            titre: @tr("Préparation…");
+        }
+        if !licences-ouvertes && vue.ecran == EcranInstallation.bienvenue: Rectangle {
+            Scene {
+                foyer: vue.mode == ModeInstallation.installation ? EtatFoyer.eteint : EtatFoyer.allume;
+                titre: "Accio PC";
+                texte: TextesInstallation.coupure(vue.session);
+                actif1: vue.session == "";
+                action1: vue.mode == ModeInstallation.mise-a-jour ? @tr("Mettre à jour") : vue.mode == ModeInstallation.reparation ? @tr("Réparer") : @tr("Installer");
+                note: vue.taille == "" ? @tr("Windows va demander ton accord.") : @tr("Windows va demander ton accord. {}.", vue.taille);
+                clic1 => {
+                    action(vue.mode == ModeInstallation.mise-a-jour ? ActionInstallation.installer : vue.mode == ModeInstallation.reparation ? ActionInstallation.reparer : ActionInstallation.installer);
+                }
+            }
+            HorizontalLayout {
+                y: parent.height - 16px - 16px;
+                height: 16px;
+                alignment: center;
+                Text {
+                    text: vue.mode == ModeInstallation.mise-a-jour ? @tr("En mettant à jour, tu acceptes les ") : @tr("En installant, tu acceptes les ");
+                    font-size: 12px;
+                    color: Palette.tertiaire;
+                }
+                lien := Text {
+                    text: @tr("conditions et licences");
+                    font-size: 12px;
+                    color: zone-lien.has-hover ? Palette.texte : Palette.second;
+                    accessible-role: button;
+                    accessible-label: @tr("Conditions et licences");
+                    accessible-action-default => {
+                        licences-ouvertes = true;
+                    }
+                    zone-lien := TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => {
+                            licences-ouvertes = true;
+                        }
+                    }
+                }
+                Text {
+                    text: ".";
+                    font-size: 12px;
+                    color: Palette.tertiaire;
+                }
+            }
+        }
+        if !licences-ouvertes && vue.ecran == EcranInstallation.accord-certificat: Scene {
+            foyer: EtatFoyer.allume;
+            taille-foyer: 80px;
+            titre: @tr("Autoriser l’écran virtuel ?");
+            texte: @tr("Windows fera confiance, sur tout ce PC, aux logiciels signés avec le certificat du pilote AccioVDD.");
+            texte2: @tr("Cet accord couvre aussi le renouvellement du certificat par les mises à jour signées d’Accio PC.");
+            action1: @tr("J’accepte");
+            action2: @tr("Annuler");
+            clic1 => { action(ActionInstallation.accepter-certificat); }
+            clic2 => { action(ActionInstallation.fermer); }
+        }
+        if !licences-ouvertes && vue.ecran == EcranInstallation.accord-politique: Scene {
+            foyer: EtatFoyer.allume;
+            taille-foyer: 80px;
+            titre: @tr("App Control");
+            texte: @tr("Cette politique facultative autorise Accio PC et peut bloquer d’autres applications pour tous les utilisateurs du PC.");
+            texte2: @tr("La politique reste active après redémarrage.");
+            action1: @tr("Continuer sans");
+            action2: @tr("Activer");
+            clic1 => { action(ActionInstallation.sans-politique); }
+            clic2 => { action(ActionInstallation.avec-politique); }
+        }
+        if !licences-ouvertes && vue.ecran == EcranInstallation.attente-session: Scene {
+            foyer: EtatFoyer.allume;
+            titre: @tr("Session en cours");
+            texte: TextesInstallation.coupure(vue.session);
+            action1: @tr("Réessayer");
+            action2: @tr("Plus tard");
+            clic1 => { action(ActionInstallation.reessayer); }
+            clic2 => { action(ActionInstallation.plus-tard); }
+        }
+        if !licences-ouvertes && vue.ecran == EcranInstallation.reprise: Scene {
+            foyer: EtatFoyer.eteint;
+            titre: desinstallation ? @tr("Désinstallation interrompue") : @tr("Installation interrompue");
+            action1: @tr("Reprendre");
+            action2: @tr("Plus tard");
+            clic1 => { action(ActionInstallation.reessayer); }
+            clic2 => { action(ActionInstallation.plus-tard); }
+        }
+        if !licences-ouvertes && vue.ecran == EcranInstallation.attente-accord: Scene {
+            foyer: EtatFoyer.recherche;
+            titre: desinstallation ? @tr("Autorise la désinstallation") : vue.mode == ModeInstallation.mise-a-jour ? @tr("Autorise la mise à jour") : vue.mode == ModeInstallation.reparation ? @tr("Autorise la réparation") : @tr("Autorise l'installation");
+            texte: @tr("Dans la fenêtre de Windows, choisis Oui.");
+        }
+        if !licences-ouvertes && vue.ecran == EcranInstallation.accord-refuse: Scene {
+            foyer: EtatFoyer.eteint;
+            titre: @tr("Autorisation nécessaire");
+            texte: TextesInstallation.refus(vue.mode);
+            action1: @tr("Réessayer");
+            action2: @tr("Fermer");
+            clic1 => {
+                action(ActionInstallation.reessayer);
+            }
+            clic2 => {
+                action(ActionInstallation.fermer);
+            }
+        }
+        if !licences-ouvertes && vue.ecran == EcranInstallation.progression: Scene {
+            foyer: EtatFoyer.progression;
+            avancement: desinstallation ? 1 - vue.progression : vue.progression;
+            titre: TextesInstallation.en-cours(vue.mode);
+            texte: vue.etape;
+            barre: true;
+            valeur: vue.progression;
+            action1: vue.annulable ? @tr("Annuler") : "";
+            style1: StyleBouton.simple;
+            petits-boutons: true;
+            clic1 => {
+                action(ActionInstallation.annuler);
+            }
+        }
+        if !licences-ouvertes && vue.ecran == EcranInstallation.annulation: Scene {
+            foyer: EtatFoyer.recherche;
+            titre: @tr("Annulation…");
+        }
+        if !licences-ouvertes && vue.ecran == EcranInstallation.termine: Scene {
+            foyer: EtatFoyer.allume;
+            titre: vue.mode == ModeInstallation.mise-a-jour ? @tr("Accio PC est à jour") : vue.mode == ModeInstallation.reparation ? @tr("Accio PC est réparé") : @tr("Accio PC est prêt");
+            action1: vue.mode == ModeInstallation.installation && !vue.appareils-associes ? @tr("Associer mon iPhone") : @tr("Ouvrir");
+            clic1 => {
+                action(vue.mode == ModeInstallation.installation && !vue.appareils-associes ? ActionInstallation.associer : ActionInstallation.ouvrir);
+            }
+        }
+        if !licences-ouvertes && vue.ecran == EcranInstallation.redemarrage: Scene {
+            foyer: EtatFoyer.progression;
+            avancement: 0.9;
+            titre: @tr("Redémarrage nécessaire");
+            texte: desinstallation ? @tr("Après le redémarrage, relance la désinstallation pour terminer.") : @tr("Après le redémarrage, rouvre l’installateur pour terminer.");
+            action1: @tr("Redémarrer");
+            action2: @tr("Plus tard");
+            clic1 => {
+                action(ActionInstallation.redemarrer);
+            }
+            clic2 => {
+                action(ActionInstallation.plus-tard);
+            }
+        }
+        if !licences-ouvertes && vue.ecran == EcranInstallation.message: Scene {
+            foyer: EtatFoyer.eteint;
+            titre: vue.titre;
+            texte: vue.texte;
+            code: vue.code;
+            action1: TextesInstallation.action(vue.action1, vue);
+            actif1: !(vue.action1 == ActionInstallation.envoyer-rapport && vue.rapport-envoye);
+            style1: vue.action1 == ActionInstallation.fermer && vue.action2 == ActionInstallation.aucune ? StyleBouton.simple : StyleBouton.principal;
+            action2: TextesInstallation.action(vue.action2, vue);
+            actif2: !(vue.action2 == ActionInstallation.envoyer-rapport && vue.rapport-envoye);
+            clic1 => {
+                action(vue.action1);
+            }
+            clic2 => {
+                action(vue.action2);
+            }
+        }
+        if !licences-ouvertes && vue.ecran == EcranInstallation.deja-installe: Scene {
+            foyer: EtatFoyer.allume;
+            titre: @tr("Accio PC est déjà installé");
+            action1: @tr("Ouvrir");
+            action2: @tr("Réparer");
+            clic1 => {
+                action(ActionInstallation.ouvrir);
+            }
+            clic2 => {
+                action(ActionInstallation.reparer);
+            }
+        }
+        if !licences-ouvertes && vue.ecran == EcranInstallation.autre-installation: Scene {
+            foyer: EtatFoyer.recherche;
+            titre: @tr("Une autre installation est en cours");
+            texte: @tr("Accio PC s'installera juste après.");
+            action1: @tr("Annuler");
+            style1: StyleBouton.simple;
+            clic1 => {
+                action(ActionInstallation.annuler);
+            }
+        }
+        if !licences-ouvertes && vue.ecran == EcranInstallation.confirmer-desinstallation: Scene {
+            foyer: EtatFoyer.allume;
+            titre: @tr("Désinstaller Accio PC ?");
+            texte: garder-appareils ? @tr("Tes appareils seront reconnus à la réinstallation.") : @tr("Les associations et les réglages de ce PC seront supprimés.");
+            texte2: TextesInstallation.coupure(vue.session);
+            actif1: vue.session == "";
+            action1: @tr("Désinstaller");
+            style1: StyleBouton.danger;
+            action2: @tr("Annuler");
+            clic1 => {
+                action(ActionInstallation.desinstaller);
+            }
+            clic2 => {
+                action(ActionInstallation.annuler);
+            }
+            VerticalLayout {
+                padding-top: 20px;
+                HorizontalLayout {
+                    alignment: center;
+                    Carte {
+                        width: min(360px, root.width - 80px);
+                        LigneInterrupteur {
+                            titre: @tr("Garder les appareils et réglages");
+                            actif <=> garder-appareils;
+                        }
+                    }
+                }
+            }
+        }
+        if !licences-ouvertes && vue.ecran == EcranInstallation.desinstalle: Scene {
+            foyer: EtatFoyer.eteint;
+            titre: @tr("Accio PC est désinstallé");
+            texte: vue.redemarrage-requis ? @tr("Le redémarrage finira le nettoyage.") : "";
+            action1: vue.redemarrage-requis ? @tr("Redémarrer") : @tr("Fermer");
+            style1: vue.redemarrage-requis ? StyleBouton.principal : StyleBouton.simple;
+            action2: vue.redemarrage-requis ? @tr("Plus tard") : "";
+            clic1 => {
+                action(vue.redemarrage-requis ? ActionInstallation.redemarrer : ActionInstallation.fermer);
+            }
+            clic2 => {
+                action(ActionInstallation.plus-tard);
+            }
+        }
+        if licences-ouvertes: VerticalLayout {
+            EnTete {
+                titre: @tr("Conditions et licences");
+                revenir => {
+                    licences-ouvertes = false;
+                }
+            }
+            Defilement {
+                largeur-max: 520px;
+                Text {
+                    text: texte-licences;
+                    font-size: 13px;
+                    color: Palette.second;
+                    wrap: word-wrap;
+                }
+            }
+        }
+    }
+}

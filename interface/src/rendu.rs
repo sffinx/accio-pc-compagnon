@@ -1,0 +1,122 @@
+//! Rendu sans écran, image par image, pour vérifier chaque état de l'interface.
+//! Le même moteur de rendu logiciel que la vraie fenêtre : ce que montre l'image est ce que voit l'utilisateur.
+
+use std::cell::{Cell, RefCell};
+use std::path::Path;
+use std::rc::Rc;
+use std::time::Duration;
+
+use slint::platform::software_renderer::{
+    MinimalSoftwareWindow, PremultipliedRgbaColor, RepaintBufferType,
+};
+use slint::platform::{Platform, WindowAdapter, WindowEvent};
+use slint::{PhysicalSize, PlatformError};
+
+struct PlateformeImages {
+    fenetre: RefCell<Option<Rc<MinimalSoftwareWindow>>>,
+    temps: Rc<Cell<Duration>>,
+}
+
+impl Platform for PlateformeImages {
+    fn create_window_adapter(&self) -> Result<Rc<dyn WindowAdapter>, PlatformError> {
+        let fenetre = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
+        *self.fenetre.borrow_mut() = Some(fenetre.clone());
+        Ok(fenetre)
+    }
+
+    fn duration_since_start(&self) -> Duration {
+        self.temps.get()
+    }
+}
+
+/// Moteur de rendu d'images. Une seule instance par processus (la plateforme Slint est globale).
+pub struct Rendu {
+    plateforme: Rc<PlateformeImages>,
+}
+
+struct Relais(Rc<PlateformeImages>);
+
+impl Platform for Relais {
+    fn create_window_adapter(&self) -> Result<Rc<dyn WindowAdapter>, PlatformError> {
+        self.0.create_window_adapter()
+    }
+    fn duration_since_start(&self) -> Duration {
+        self.0.duration_since_start()
+    }
+}
+
+impl Rendu {
+    pub fn installer() -> Result<Self, String> {
+        let plateforme = Rc::new(PlateformeImages {
+            fenetre: RefCell::new(None),
+            temps: Rc::new(Cell::new(Duration::ZERO)),
+        });
+        slint::platform::set_platform(Box::new(Relais(plateforme.clone())))
+            .map_err(|e| format!("plateforme de rendu : {e:?}"))?;
+        Ok(Self { plateforme })
+    }
+
+    /// Avance l'horloge des animations (les transitions se terminent, les flammes bougent).
+    pub fn avancer(&self, duree: Duration) {
+        self.plateforme
+            .temps
+            .set(self.plateforme.temps.get() + duree);
+        slint::platform::update_timers_and_animations();
+    }
+
+    /// Dessine la dernière fenêtre créée à la taille logique donnée et à l'échelle donnée, puis l'écrit en PNG.
+    pub fn photographier(
+        &self,
+        largeur: f32,
+        hauteur: f32,
+        echelle: f32,
+        fichier: &Path,
+    ) -> Result<(), String> {
+        let fenetre = self
+            .plateforme
+            .fenetre
+            .borrow()
+            .clone()
+            .ok_or("aucune fenêtre à dessiner")?;
+        fenetre.dispatch_event(WindowEvent::ScaleFactorChanged {
+            scale_factor: echelle,
+        });
+        let l = (largeur * echelle).round() as u32;
+        let h = (hauteur * echelle).round() as u32;
+        fenetre.set_size(PhysicalSize::new(l, h));
+        self.avancer(Duration::from_secs(1));
+        let mut tampon = vec![PremultipliedRgbaColor::default(); (l * h) as usize];
+        fenetre.request_redraw();
+        fenetre.draw_if_needed(|r| {
+            r.render(&mut tampon, l as usize);
+        });
+        let mut octets = Vec::with_capacity(tampon.len() * 4);
+        for p in &tampon {
+            let a = p.alpha as u32;
+            let d = |c: u8| {
+                if a == 0 {
+                    0
+                } else {
+                    ((c as u32 * 255 + a / 2) / a).min(255) as u8
+                }
+            };
+            octets.extend_from_slice(&[d(p.red), d(p.green), d(p.blue), p.alpha]);
+        }
+        if let Some(dossier) = fichier.parent() {
+            std::fs::create_dir_all(dossier).map_err(|e| format!("{}: {e}", dossier.display()))?;
+        }
+        let f =
+            std::fs::File::create(fichier).map_err(|e| format!("{}: {e}", fichier.display()))?;
+        let mut e = png::Encoder::new(std::io::BufWriter::new(f), l, h);
+        e.set_color(png::ColorType::Rgba);
+        e.set_depth(png::BitDepth::Eight);
+        e.set_pixel_dims(Some(png::PixelDimensions {
+            xppu: (3780.0 * echelle) as u32,
+            yppu: (3780.0 * echelle) as u32,
+            unit: png::Unit::Meter,
+        }));
+        let mut w = e.write_header().map_err(|e| e.to_string())?;
+        w.write_image_data(&octets).map_err(|e| e.to_string())?;
+        Ok(())
+    }
+}

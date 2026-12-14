@@ -23,21 +23,12 @@ function Read-CleProtegee([string]$fichier, [byte[]]$entropie) {
 
 $edHex = $null; $mlHex = $null; $octets = $null
 try {
-    # Ed25519 : chiffrée par DPAPI si elle l'est déjà, sinon le PEM d'origine (PKCS#8).
     $edDpapi = Join-Path $Coffre 'signature-ed25519.dpapi'
-    $edPem = Join-Path $Coffre 'signature-ed25519.pem'
-    if (Test-Path -LiteralPath $edDpapi) {
-        $octets = Read-CleProtegee $edDpapi $entropieEd
-        $edHex = [Text.Encoding]::ASCII.GetString($octets)
-    } elseif (Test-Path -LiteralPath $edPem) {
-        $pem = [IO.File]::ReadAllText($edPem)
-        if ($pem -notmatch '-----BEGIN PRIVATE KEY-----\s*([A-Za-z0-9+/=\s]+?)\s*-----END PRIVATE KEY-----') { throw 'signature-ed25519.pem : bloc PRIVATE KEY introuvable.' }
-        $octets = [Convert]::FromBase64String(($Matches[1] -replace '\s', ''))
-        $Matches.Clear(); $pem = $null
-        $edHex = [Convert]::ToHexString($octets).ToLowerInvariant()
-    } else {
-        throw "Clé Ed25519 absente de $Coffre."
+    if (!(Test-Path -LiteralPath $edDpapi -PathType Leaf)) {
+        throw 'Clé Ed25519 protégée absente. Effectuez la migration locale avant de signer.'
     }
+    $octets = Read-CleProtegee $edDpapi $entropieEd
+    $edHex = [Text.Encoding]::ASCII.GetString($octets)
     [Array]::Clear($octets)
 
     $octets = Read-CleProtegee (Join-Path $Coffre 'signature-mldsa87.dpapi') $entropieMl

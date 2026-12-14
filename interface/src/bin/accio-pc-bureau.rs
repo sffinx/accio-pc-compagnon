@@ -1,0 +1,40 @@
+#![cfg_attr(windows, windows_subsystem = "windows")]
+
+#[cfg(windows)]
+fn lancer() -> Result<(), String> {
+    use accio_pc_interface::contrat::ModeInstallation;
+    let a: Vec<_> = std::env::args().skip(1).collect();
+    match a.as_slice() {
+        [op, mode, taille, politique] if op == "--assistant" => {
+            let mode = match mode.as_str() {
+                "installation" => ModeInstallation::Installation,
+                "retrait" => ModeInstallation::Desinstallation,
+                "reparation" => ModeInstallation::Reparation,
+                "maj" => ModeInstallation::MiseAJour,
+                _ => return Err("Parcours inconnu.".into()),
+            };
+            accio_pc_interface::assistant::ouvrir(
+                mode,
+                taille.parse().map_err(|_| "Taille invalide.")?,
+                politique == "oui",
+                accio_pc::materiel::version_windows()?.est_windows_11(),
+            )
+        }
+        [] => accio_pc_interface::bureau::ouvrir(false, false),
+        [op] if op == "--notification" => accio_pc_interface::bureau::ouvrir(false, true),
+        [op] if op == "--associer" => accio_pc_interface::bureau::ouvrir(true, false),
+        _ => Err("Commande inconnue.".into()),
+    }
+}
+#[cfg(windows)]
+fn main() -> std::process::ExitCode {
+    if let Err(e) = lancer() {
+        eprintln!("{e}");
+        return std::process::ExitCode::FAILURE;
+    }
+    std::process::ExitCode::SUCCESS
+}
+#[cfg(not(windows))]
+fn main() {
+    eprintln!("Le connecteur du service Windows est indisponible sur cette plateforme.");
+}

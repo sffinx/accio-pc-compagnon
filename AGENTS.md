@@ -62,7 +62,7 @@ Dépôt public : aucun secret, identifiant, adresse de machine ou diagnostic per
 
 **Logiciel propriétaire, tous droits réservés** (`LICENSE`, décision du 2026-12-03). Ne jamais présenter le projet comme libre ou open source.
 
-- **Bibliothèques** : licences permissives seulement (MIT, Apache-2.0, ISC, BSD, Zlib, Unicode, Unlicense, CC0, BSL-1.0) ; MPL-2.0 admise sans modification ; Slint sous sa licence gratuite de bureau (`LicenseRef-Slint-Royalty-free-2.0`), avec la mention Slint dans « À propos ». Aucune GPL, LGPL ni AGPL. Vérifié à chaque compilation GitHub (`outils/verifier-licences.ps1`, Rust et pont Go) ; le lancer avant d'ajouter une dépendance.
+- **Bibliothèques** : licences permissives seulement (MIT, Apache-2.0, ISC, BSD, Zlib, Unicode, Unlicense, CC0, BSL-1.0) ; MPL-2.0 admise sans modification ; Slint Individual pour le projet personnel du titulaire, sous réserve de ses droits effectifs. Aucun logo ni crédit visuel, uniquement les fichiers légaux obligatoires. La compatibilité des dépendances ne prouve pas l’activation du contrat. Aucune GPL, LGPL ni AGPL. Vérifié à chaque compilation GitHub (`outils/verifier-licences.ps1`, Rust et pont Go) ; le lancer avant d'ajouter une dépendance.
 - **Moteur** : Punktfunk épinglé, programme distinct. Recette et correctif dans `moteur-natif/`, licence MIT et attributions conservées. Les sources et recettes du précédent moteur ont été retirées ; leur historique Git conserve leur provenance.
 - **Pilote d'écran** : dérivé de code sous MIT (Virtual Display Driver), mentions gardées (`pilote/ecran-virtuel/LICENSE-amont`).
 - Tailscale (BSD-3-Clause) et les autres licences tierces seront livrées avec l'installateur.

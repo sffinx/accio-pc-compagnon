@@ -1,0 +1,141 @@
+// Le foyer d'Accio : arche de pierre, braise ou flamme, mur quand l'accès partout est coupé.
+// Mêmes chemins que l'appli iPhone et la maquette (grille de 1024, décalée de 20 vers le haut).
+// La flamme grandit autour de sa base (512, 740) : on agrandit sa fenêtre de dessin plutôt que la forme.
+
+import { Palette, Mouvement } from "theme.slint";
+
+export enum EtatFoyer { eteint, dormant, recherche, non-associe, allume, session, progression }
+
+export global Formes {
+    out property <string> flamme: "M512 330C556 410 636 456 636 580C636 672 580 740 512 740C444 740 388 672 388 580C388 500 428 466 452 418C464 470 486 494 504 496C494 444 488 386 512 330Z";
+    out property <string> coeur: "M512 500C540 546 572 572 572 630C572 680 545 712 512 712C479 712 452 680 452 632C452 588 486 560 512 500Z";
+    out property <string> braise: "M402 736A110 34 0 1 0 622 736A110 34 0 1 0 402 736Z";
+    out property <string> arche: "M300 790V500A212 212 0 0 1 724 500V790M244 790H780";
+    out property <string> arche-mur: "M300 790V500A212 212 0 0 1 724 500V790M176 790H848";
+    out property <string> mur: "M232.4 485L176.3 485A336 336 0 0 1 185.7 419.8L239.5 435.6A280 280 0 0 0 232.4 485ZM248 406.8L194.2 391A336 336 0 0 1 221.5 331.1L268.7 361.5A280 280 0 0 0 248 406.8ZM284.9 336.2L237.7 305.9A336 336 0 0 1 280.8 256.1L317.6 298.5A280 280 0 0 0 284.9 336.2ZM340.2 278.9L303.5 236.5A336 336 0 0 1 358.9 200.9L382.2 251.9A280 280 0 0 0 340.2 278.9ZM409.5 239.4L386.2 188.4A336 336 0 0 1 449.4 169.9L457.4 225.4A280 280 0 0 0 409.5 239.4ZM487.1 221.1L479.1 165.6A336 336 0 0 1 544.9 165.6L536.9 221.1A280 280 0 0 0 487.1 221.1ZM566.6 225.4L574.6 169.9A336 336 0 0 1 637.8 188.4L614.5 239.4A280 280 0 0 0 566.6 225.4ZM641.8 251.9L665.1 200.9A336 336 0 0 1 720.5 236.5L683.8 278.9A280 280 0 0 0 641.8 251.9ZM706.4 298.5L743.2 256.1A336 336 0 0 1 786.3 305.9L739.1 336.2A280 280 0 0 0 706.4 298.5ZM755.3 361.5L802.5 331.1A336 336 0 0 1 829.8 391L776 406.8A280 280 0 0 0 755.3 361.5ZM784.5 435.6L838.3 419.8A336 336 0 0 1 847.7 485L791.6 485A280 280 0 0 0 784.5 435.6ZM176 515H232V576H176ZM176 606H232V667H176ZM176 697H232V772H176ZM792 515H848V576H792ZM792 606H848V667H792ZM792 697H848V772H792Z";
+}
+
+// Flamme seule (icône de la barre de titre, de la zone de notification, du QR code)
+export component PetiteFlamme inherits Rectangle {
+    in property <color> couleur: Palette.flamme;
+    in property <color> couleur-coeur: Palette.coeur;
+    in property <bool> avec-coeur: true;
+    in property <length> hauteur: 16px;
+    width: hauteur * 264 / 430;
+    height: hauteur;
+    Path {
+        width: parent.width;
+        height: parent.height;
+        viewbox-x: 380;
+        viewbox-y: 320;
+        viewbox-width: 264;
+        viewbox-height: 430;
+        commands: Formes.flamme;
+        fill: couleur;
+    }
+    if avec-coeur: Path {
+        width: parent.width;
+        height: parent.height;
+        viewbox-x: 380;
+        viewbox-y: 320;
+        viewbox-width: 264;
+        viewbox-height: 430;
+        commands: Formes.coeur;
+        fill: couleur-coeur;
+    }
+}
+
+export component Foyer inherits Rectangle {
+    in property <EtatFoyer> etat: EtatFoyer.eteint;
+    // De 0 à 1, pour l'installation et les mises à jour
+    in property <float> progression: 0;
+    // Accès partout coupé : le foyer derrière son mur
+    in property <bool> mur: false;
+    in property <length> taille: 132px;
+    width: taille;
+    height: taille;
+    accessible-role: none;
+
+    property <bool> braise-seule: etat == EtatFoyer.eteint || etat == EtatFoyer.dormant || etat == EtatFoyer.recherche || (etat == EtatFoyer.progression && progression < 0.12);
+    property <float> cible: etat == EtatFoyer.session ? 0.88 : etat == EtatFoyer.progression ? 0.25 + 0.63 * progression : braise-seule ? 0.18 : 0.62;
+    property <float> echelle: cible;
+    animate echelle { duration: Mouvement.standard; easing: cubic-bezier(0.4, 0, 0.2, 1); }
+    property <bool> avec-coeur: etat == EtatFoyer.allume || etat == EtatFoyer.session || (etat == EtatFoyer.progression && progression > 0.45);
+    property <bool> allumee: !braise-seule;
+    property <color> couleur-flamme: etat == EtatFoyer.non-associe ? Palette.braise : Palette.flamme;
+    property <color> couleur-braise: etat == EtatFoyer.dormant ? Palette.braise-froide : etat == EtatFoyer.eteint ? Palette.braise : Palette.braise-recherche;
+    // Lueur : pleine quand le feu brûle, faible pendant l'installation ou derrière le mur
+    property <bool> lueur-pleine: (etat == EtatFoyer.allume && !mur) || etat == EtatFoyer.session;
+    property <bool> lueur-faible: etat == EtatFoyer.progression || (etat == EtatFoyer.allume && mur);
+    property <bool> anime: Mouvement.vivant && !Mouvement.reduit && allumee && etat != EtatFoyer.non-associe;
+    property <float> t-flamme: anime ? Math.mod(animation-tick() / 1ms, 1600) / 1600 : 0;
+    property <float> t-lueur: anime ? Math.mod(animation-tick() / 1ms, 2200) / 2200 : 0;
+    property <float> vacillement: anime ? 1 + 0.03 * Math.sin(360deg * t-flamme) + 0.012 * Math.sin(1080deg * t-flamme + 60deg) : 1;
+    property <float> sx: echelle;
+    property <float> sy: echelle * vacillement;
+
+    Rectangle {
+        property <float> facteur: lueur-pleine ? 4 : 3;
+        width: taille * facteur;
+        height: taille * facteur;
+        x: (taille - self.width) / 2;
+        y: taille * 0.56 - self.height / 2;
+        opacity: lueur-pleine ? (anime ? 0.86 + 0.14 * Math.cos(360deg * t-lueur) : 1) : lueur-faible ? 1 : 0;
+        animate opacity { duration: Mouvement.moyenne; }
+        background: lueur-pleine ? @radial-gradient(circle, Palette.lueur 0%, Palette.lueur2 34%, transparent 66%) : @radial-gradient(circle, Palette.lueur2 0%, transparent 60%);
+    }
+    if mur: Path {
+        width: taille;
+        height: taille;
+        viewbox-x: 0;
+        viewbox-y: 20;
+        viewbox-width: 1024;
+        viewbox-height: 1024;
+        commands: Formes.mur;
+        fill: Palette.pierre;
+        stroke: Palette.pierre;
+        stroke-width: taille * 8 / 1024;
+    }
+    Path {
+        width: taille;
+        height: taille;
+        viewbox-x: 0;
+        viewbox-y: 20;
+        viewbox-width: 1024;
+        viewbox-height: 1024;
+        commands: mur ? Formes.arche-mur : Formes.arche;
+        stroke: Palette.pierre;
+        stroke-width: taille * 56 / 1024;
+        stroke-line-cap: round;
+    }
+    if braise-seule: Path {
+        width: taille;
+        height: taille;
+        viewbox-x: 0;
+        viewbox-y: 20;
+        viewbox-width: 1024;
+        viewbox-height: 1024;
+        commands: Formes.braise;
+        fill: couleur-braise;
+    }
+    if allumee: Path {
+        width: taille;
+        height: taille;
+        viewbox-x: 512 - 512 / sx;
+        viewbox-y: 740 - 720 / sy;
+        viewbox-width: 1024 / sx;
+        viewbox-height: 1024 / sy;
+        commands: Formes.flamme;
+        fill: couleur-flamme;
+    }
+    if allumee && avec-coeur: Path {
+        width: taille;
+        height: taille;
+        viewbox-x: 512 - 512 / sx;
+        viewbox-y: 740 - 720 / sy;
+        viewbox-width: 1024 / sx;
+        viewbox-height: 1024 / sy;
+        commands: Formes.coeur;
+        fill: Palette.coeur;
+    }
+}

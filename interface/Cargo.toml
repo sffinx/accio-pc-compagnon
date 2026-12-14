@@ -1,0 +1,47 @@
+[package]
+name = "accio-pc-interface"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.91"
+license-file = "../LICENSE"
+description = "Interface d'Accio PC : installateur, fenêtre, icône de notification"
+publish = false
+
+# Slint 1.16 : dernière version compatible avec Rust 1.91.1 (1.17 demande 1.92).
+# Rendu logiciel : marche sur tout PC, VM sans carte graphique comprise, et sert aux images de contrôle.
+[dependencies]
+slint = { version = "=1.16.1", default-features = false, features = [
+    "std",
+    "compat-1-2",
+    "backend-winit",
+    "renderer-software",
+    "software-renderer-systemfonts",
+    "software-renderer-path",
+    "accessibility",
+    "raw-window-handle-06",
+] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+png = "0.18"
+raw-window-handle = "0.6"
+
+[target.'cfg(windows)'.dependencies]
+accio-pc = { path = ".." }
+accio-pc-protocole = { path = "../protocole" }
+
+[target.'cfg(windows)'.dependencies.windows]
+version = "0.101"
+features = [
+    "Win32_Foundation",
+    "Win32_Graphics_Dwm",
+    "Win32_Graphics_Gdi",
+    "Win32_System_LibraryLoader",
+    "Win32_System_Registry",
+    "Win32_System_Time",
+    "Win32_UI_Accessibility",
+    "Win32_UI_Shell",
+    "Win32_UI_WindowsAndMessaging",
+]
+
+[build-dependencies]
+slint-build = "=1.16.1"

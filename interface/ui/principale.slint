@@ -1,0 +1,1206 @@
+// Fenêtre principale d'Accio PC : accueil (le PC, ses appareils, l'accès partout), association,
+// réglages, licences, mise à jour obligatoire. L'état complet arrive du moteur ; l'interface l'affiche.
+
+import { Palette, Police, Mouvement } from "theme.slint";
+import { Foyer, EtatFoyer, PetiteFlamme } from "foyer.slint";
+import { Icone, Icones } from "icones.slint";
+import { Bouton, BoutonIcone, StyleBouton, Ton, Carte, Ligne, LigneInterrupteur, TitreSection, Selecteur, MenuActions, ElementMenu, EnTete, Defilement, ChampTexte, Dialogue, Bref, Pastille } from "composants.slint";
+import { Scene, BarreTitre } from "scene.slint";
+
+export enum Page { accueil, association, reglages, licences }
+export enum EtatPc { demarrage, pret, session, pause, indisponible, reparation, echec-reparation, hors-ligne }
+export enum EtatAcces { actif, bientot, expire, desactive, connexion, sans-internet, a-reconnecter }
+export enum EtatAppareil { connecte, session, absent, jamais, trop-ancien }
+export enum TypeAppareil { telephone, tablette }
+export enum EtapeAssociation { preparation, attente, connexion, reussie, expiree, bloquee, trop-ancienne, impossible }
+export enum EtatMaj { a-jour, recherche, disponible, telechargement, installation, apres-session, erreur, hors-ligne }
+export enum Reglage { demarrer-avec-windows, icone-notification, apparence, ecran, qualite, maj-auto, protection }
+export enum Confirmation { aucune, retirer, renommer-appareil, renommer-pc, reinitialiser, deconnecter, rapport, protection }
+
+export struct Appareil {
+    id: string,
+    nom: string,
+    type: TypeAppareil,
+    etat: EtatAppareil,
+    // Dernière connexion déjà mise en mots : « Aujourd'hui à 14:02 », « Il y a 3 jours »
+    vu: string,
+}
+
+export struct VuePc {
+    etat: EtatPc,
+    nom: string,
+    // Appareil en session
+    session: string,
+}
+
+export struct VueAcces {
+    etat: EtatAcces,
+    // « 25 mai 2027 » et « 25 mai »
+    echeance: string,
+    echeance-courte: string,
+    compte: string,
+}
+
+export struct VueAssociation {
+    etape: EtapeAssociation,
+    qr: image,
+    // « K7F2 9QXM 4TRD »
+    code: string,
+    // « 4:32 »
+    restant: string,
+    // Appareil qui vient d'être associé
+    appareil: string,
+    // « 30 s » avant un nouveau code, après trop d'essais
+    attente: string,
+}
+
+export struct VueMaj {
+    etat: EtatMaj,
+    // Version installée et version proposée
+    version: string,
+    nouvelle: string,
+    progression: float,
+    // Obligatoire : rien d'autre n'est utilisable avant de l'avoir installée
+    obligatoire: bool,
+}
+
+export struct VueReglages {
+    demarrer-avec-windows: bool,
+    icone-notification: bool,
+    apparence: int,
+    ecran-options: [string],
+    ecran: int,
+    qualite-options: [string],
+    qualite: int,
+    maj-auto: bool,
+    protection: bool,
+}
+
+export global TextesPrincipale {
+    public pure function statut(e: EtatPc) -> string {
+        return e == EtatPc.demarrage ? @tr("Démarrage…") : e == EtatPc.pret ? @tr("Prêt") : e == EtatPc.session ? @tr("En session") : e == EtatPc.pause ? @tr("En pause") : e == EtatPc.reparation ? @tr("Réparation…") : e == EtatPc.hors-ligne ? @tr("Hors ligne") : @tr("Indisponible");
+    }
+    public pure function appareil(a: Appareil) -> string {
+        return a.etat == EtatAppareil.connecte ? @tr("Connecté") : a.etat == EtatAppareil.session ? @tr("En session") : a.etat == EtatAppareil.jamais ? @tr("Associé, jamais connecté") : a.etat == EtatAppareil.trop-ancien ? @tr("Appli à mettre à jour") : a.vu;
+    }
+    public pure function ton-appareil(a: Appareil) -> Ton {
+        return a.etat == EtatAppareil.connecte || a.etat == EtatAppareil.session ? Ton.accent : a.etat == EtatAppareil.trop-ancien ? Ton.rouge : Ton.normal;
+    }
+    public pure function acces(a: VueAcces) -> string {
+        return a.etat == EtatAcces.actif ? (a.echeance == "" ? @tr("Actif") : @tr("Jusqu'au {}", a.echeance)) : a.etat == EtatAcces.bientot ? @tr("S'arrête le {}", a.echeance-courte) : a.etat == EtatAcces.expire ? @tr("Arrêté le {}", a.echeance-courte) : a.etat == EtatAcces.connexion ? @tr("Connexion…") : a.etat == EtatAcces.sans-internet ? @tr("En attente d'Internet") : a.etat == EtatAcces.a-reconnecter ? @tr("Compte à reconnecter") : @tr("Désactivé");
+    }
+    public pure function ton-acces(a: VueAcces) -> Ton {
+        return a.etat == EtatAcces.bientot || a.etat == EtatAcces.expire || a.etat == EtatAcces.a-reconnecter ? Ton.rouge : Ton.normal;
+    }
+    public pure function maj(m: VueMaj) -> string {
+        return m.etat == EtatMaj.recherche ? @tr("Recherche…") : m.etat == EtatMaj.disponible ? @tr("Version {} disponible", m.nouvelle) : m.etat == EtatMaj.telechargement ? @tr("Téléchargement… {} %", round(m.progression * 100)) : m.etat == EtatMaj.installation ? @tr("Installation…") : m.etat == EtatMaj.apres-session ? @tr("Après la session") : m.etat == EtatMaj.erreur ? @tr("Mise à jour impossible") : m.etat == EtatMaj.hors-ligne ? @tr("Pas de connexion à Internet") : @tr("À jour");
+    }
+}
+
+// Colonne du foyer : nom du PC, état, conséquence, action
+component Heros inherits VerticalLayout {
+    in property <VuePc> pc;
+    in property <VueAcces> acces;
+    in property <VueMaj> maj;
+    in property <bool> aucun-appareil;
+    in property <length> taille-foyer: 132px;
+    callback associer();
+    callback terminer-session();
+    callback reprendre();
+    callback reparer();
+    callback envoyer-rapport();
+
+    property <bool> partout: acces.etat == EtatAcces.actif || acces.etat == EtatAcces.bientot;
+    property <EtatFoyer> foyer: pc.etat == EtatPc.pret ? (aucun-appareil ? EtatFoyer.non-associe : EtatFoyer.allume) : pc.etat == EtatPc.session ? EtatFoyer.session : pc.etat == EtatPc.pause ? EtatFoyer.dormant : pc.etat == EtatPc.demarrage || pc.etat == EtatPc.reparation ? EtatFoyer.recherche : EtatFoyer.eteint;
+    property <string> detail: pc.etat == EtatPc.pret ? (partout ? @tr("Accessible partout") : acces.etat == EtatAcces.sans-internet ? @tr("Sur le même réseau seulement, pour l'instant") : @tr("Accessible seulement sur le même réseau")) : pc.etat == EtatPc.session ? pc.session : pc.etat == EtatPc.pause ? @tr("Aucun appareil ne peut se connecter.") : pc.etat == EtatPc.indisponible ? @tr("Tes appareils ne peuvent pas se connecter.") : pc.etat == EtatPc.echec-reparation ? @tr("La réparation n'a pas suffi.") : pc.etat == EtatPc.hors-ligne ? @tr("Ce PC n'est connecté à aucun réseau.") : "";
+    property <string> action1: pc.etat == EtatPc.pret && aucun-appareil ? @tr("Associer un appareil") : pc.etat == EtatPc.session ? @tr("Terminer la session") : pc.etat == EtatPc.pause ? @tr("Reprendre") : pc.etat == EtatPc.indisponible ? @tr("Réparer") : pc.etat == EtatPc.echec-reparation ? @tr("Réessayer") : "";
+    property <Ton> ton: pc.etat == EtatPc.pret || pc.etat == EtatPc.session ? Ton.accent : pc.etat == EtatPc.indisponible || pc.etat == EtatPc.echec-reparation ? Ton.rouge : Ton.normal;
+
+    alignment: center;
+    padding-left: 30px;
+    padding-right: 30px;
+    padding-bottom: 40px;
+    HorizontalLayout {
+        alignment: center;
+        Foyer {
+            etat: foyer;
+            mur: !partout && pc.etat == EtatPc.pret;
+            taille: taille-foyer;
+        }
+    }
+    Rectangle {
+        height: 12px;
+    }
+    Text {
+        text: pc.nom;
+        font-family: Police.titre;
+        font-size: 28px;
+        font-weight: 600;
+        color: Palette.texte;
+        horizontal-alignment: center;
+        overflow: elide;
+        accessible-role: text;
+    }
+    Text {
+        text: TextesPrincipale.statut(pc.etat);
+        font-family: Police.texte;
+        font-size: 15px;
+        color: ton == Ton.accent ? Palette.accent : ton == Ton.rouge ? Palette.rouge : Palette.second;
+        horizontal-alignment: center;
+        accessible-role: text;
+    }
+    if detail != "": VerticalLayout {
+        padding-top: 4px;
+        HorizontalLayout {
+            alignment: center;
+            Text {
+                text: detail;
+                font-family: Police.texte;
+                font-size: 14px;
+                color: Palette.second;
+                horizontal-alignment: center;
+                wrap: word-wrap;
+                max-width: 300px;
+            }
+        }
+    }
+    if pc.etat == EtatPc.session && maj.etat == EtatMaj.apres-session: Text {
+        text: @tr("Mise à jour après la session");
+        font-family: Police.texte;
+        font-size: 13px;
+        color: Palette.tertiaire;
+        horizontal-alignment: center;
+    }
+    if action1 != "": VerticalLayout {
+        padding-top: 22px;
+        HorizontalLayout {
+            alignment: center;
+            spacing: 10px;
+            Bouton {
+                texte: action1;
+                style: pc.etat == EtatPc.session ? StyleBouton.simple : StyleBouton.principal;
+                clic => {
+                    if pc.etat == EtatPc.session {
+                        terminer-session();
+                    } else if pc.etat == EtatPc.pause {
+                        reprendre();
+                    } else if pc.etat == EtatPc.indisponible || pc.etat == EtatPc.echec-reparation {
+                        reparer();
+                    } else {
+                        associer();
+                    }
+                }
+            }
+            if pc.etat == EtatPc.echec-reparation: Bouton {
+                texte: @tr("Créer un rapport");
+                style: StyleBouton.simple;
+                clic => {
+                    envoyer-rapport();
+                }
+            }
+        }
+    }
+}
+
+// Mise à jour facultative et réglages, en haut à droite
+component Actions inherits HorizontalLayout {
+    in property <VueMaj> maj;
+    callback reglages();
+    callback installer-maj();
+
+    alignment: end;
+    spacing: 10px;
+    padding-bottom: 6px;
+    height: 42px;
+    if !maj.obligatoire && maj.etat == EtatMaj.disponible: VerticalLayout {
+        alignment: center;
+        Bouton {
+            texte: @tr("Mettre à jour");
+            style: StyleBouton.secondaire;
+            petit: true;
+            icone: Icones.fleche-haut;
+            clic => {
+                installer-maj();
+            }
+        }
+    }
+    if !maj.obligatoire && (maj.etat == EtatMaj.telechargement || maj.etat == EtatMaj.installation): Text {
+        text: maj.etat == EtatMaj.installation ? @tr("Mise à jour…") : @tr("Mise à jour… {} %", round(maj.progression * 100));
+        font-family: Police.texte;
+        font-size: 13px;
+        color: Palette.second;
+        vertical-alignment: center;
+    }
+    BoutonIcone {
+        chemin: Icones.reglages;
+        nom: @tr("Réglages");
+        clic => {
+            reglages();
+        }
+    }
+}
+
+// Colonne de droite : appareils, accès partout (et les actions en deux colonnes)
+component Cote inherits VerticalLayout {
+    in property <[Appareil]> appareils;
+    in property <VueAcces> acces;
+    in property <VueMaj> maj;
+    in property <bool> avec-actions: true;
+    callback reglages();
+    callback associer();
+    callback installer-maj();
+    callback activer-acces();
+    callback prolonger-acces();
+    callback action-appareil(int, int);
+
+    if avec-actions: Actions {
+        maj: maj;
+        reglages => {
+            reglages();
+        }
+        installer-maj => {
+            installer-maj();
+        }
+    }
+    if appareils.length > 0: HorizontalLayout {
+        padding-left: 4px;
+        TitreSection {
+            text: @tr("Appareils");
+            height: 28px;
+            vertical-alignment: top;
+        }
+    }
+    if appareils.length > 0: Carte {
+        for a[i] in appareils: Ligne {
+            icone: a.type == TypeAppareil.tablette ? Icones.tablette : Icones.telephone;
+            titre: a.nom;
+            sous-titre: TextesPrincipale.appareil(a);
+            ton-sous-titre: TextesPrincipale.ton-appareil(a);
+            premiere: i == 0;
+            MenuActions {
+                nom: @tr("Actions pour {}", a.nom);
+                elements: [{ texte: @tr("Renommer…"), rouge: false }, { texte: @tr("Retirer…"), rouge: true }];
+                choisi(n) => {
+                    action-appareil(i, n);
+                }
+            }
+        }
+        Ligne {
+            icone: Icones.plus;
+            titre: @tr("Associer un appareil");
+            ton-titre: Ton.accent;
+            premiere: false;
+            cliquable: true;
+            clic => {
+                associer();
+            }
+        }
+    }
+    Rectangle {
+        height: 22px;
+    }
+    Carte {
+        Ligne {
+            icone: Icones.globe;
+            titre: @tr("Accès partout");
+            sous-titre: TextesPrincipale.acces(acces);
+            ton-sous-titre: TextesPrincipale.ton-acces(acces);
+            valeur: acces.etat == EtatAcces.actif ? @tr("Actif") : "";
+            ton-valeur: Ton.accent;
+            chevron: acces.etat == EtatAcces.actif || acces.etat == EtatAcces.sans-internet;
+            clic => {
+                reglages();
+            }
+            if acces.etat == EtatAcces.bientot || acces.etat == EtatAcces.expire || acces.etat == EtatAcces.desactive || acces.etat == EtatAcces.a-reconnecter: Bouton {
+                texte: acces.etat == EtatAcces.desactive ? @tr("Activer") : acces.etat == EtatAcces.a-reconnecter ? @tr("Reconnecter") : @tr("Prolonger");
+                style: StyleBouton.secondaire;
+                petit: true;
+                clic => {
+                    if acces.etat == EtatAcces.bientot || acces.etat == EtatAcces.expire {
+                        prolonger-acces();
+                    } else {
+                        activer-acces();
+                    }
+                }
+            }
+        }
+    }
+}
+
+component Tuile inherits Rectangle {
+    in property <VueAssociation> association;
+    in property <bool> voilee;
+    callback nouveau-code();
+    width: 320px;
+    height: self.width;
+    border-radius: 22px * self.width / 320px;
+    background: Palette.tuile;
+    border-width: Palette.sombre ? 0px : 1px;
+    border-color: #000000.with-alpha(0.06);
+    accessible-role: image;
+    accessible-label: @tr("QR code d'association");
+    if association.etape != EtapeAssociation.preparation: Image {
+        width: parent.width * 0.9;
+        height: self.width;
+        source: association.qr;
+        opacity: voilee ? 0.14 : 1;
+        animate opacity { duration: Mouvement.moyenne; }
+    }
+    // Plaque opaque : le centre du QR (sa flamme) ne transparaît pas sous le texte
+    if voilee: Rectangle {
+        width: parent.width * 0.8;
+        height: contenu.preferred-height;
+        border-radius: 14px;
+        background: Palette.tuile;
+        contenu := VerticalLayout {
+        alignment: center;
+        spacing: 14px;
+        padding: 20px;
+        if association.etape == EtapeAssociation.connexion || association.etape == EtapeAssociation.preparation: HorizontalLayout {
+            alignment: center;
+            PetiteFlamme {
+                hauteur: 28px;
+                couleur: association.etape == EtapeAssociation.connexion ? #02985F : #67A17F;
+                couleur-coeur: #B5EECB;
+                avec-coeur: association.etape == EtapeAssociation.connexion;
+            }
+        }
+        Text {
+            text: association.etape == EtapeAssociation.preparation ? @tr("Préparation…") : association.etape == EtapeAssociation.connexion ? @tr("Association…") : association.etape == EtapeAssociation.expiree ? @tr("Code expiré") : association.etape == EtapeAssociation.bloquee ? @tr("Trop d'essais") : association.etape == EtapeAssociation.trop-ancienne ? @tr("Mets à jour l'appli iPhone") : @tr("Association impossible");
+            font-family: Police.texte;
+            font-size: 16px;
+            font-weight: 600;
+            color: Palette.qr-texte;
+            horizontal-alignment: center;
+            wrap: word-wrap;
+        }
+        if association.etape == EtapeAssociation.bloquee: Text {
+            text: @tr("Nouveau code dans {}", association.attente);
+            font-family: Police.texte;
+            font-size: 13px;
+            color: Palette.qr-texte.with-alpha(0.6);
+            horizontal-alignment: center;
+        }
+        if association.etape == EtapeAssociation.expiree || association.etape == EtapeAssociation.trop-ancienne || association.etape == EtapeAssociation.impossible: HorizontalLayout {
+            alignment: center;
+            Bouton {
+                texte: association.etape == EtapeAssociation.expiree ? @tr("Nouveau code") : association.etape == EtapeAssociation.trop-ancienne ? @tr("OK") : @tr("Réessayer");
+                petit: true;
+                sur-tuile: true;
+                clic => {
+                    nouveau-code();
+                }
+            }
+        }
+        }
+    }
+}
+
+component Etapes inherits VerticalLayout {
+    in property <VueAssociation> association;
+    in property <bool> code-visible;
+    spacing: 0px;
+    Text {
+        text: @tr("Associe ton iPhone");
+        font-family: Police.titre;
+        font-size: 28px;
+        font-weight: 600;
+        color: Palette.texte;
+        wrap: word-wrap;
+        accessible-role: text;
+    }
+    Rectangle {
+        height: 14px;
+    }
+    for e[i] in [@tr("Ouvre Accio PC sur l'iPhone."), @tr("Touche « Ajouter un PC »."), @tr("Vise ce code.")]: HorizontalLayout {
+        spacing: 12px;
+        padding-bottom: 10px;
+        Pastille {
+            numero: i + 1;
+        }
+        Text {
+            text: e;
+            font-family: Police.texte;
+            font-size: 15px;
+            color: Palette.texte;
+            vertical-alignment: center;
+            wrap: word-wrap;
+            horizontal-stretch: 1;
+        }
+    }
+    Rectangle {
+        height: 16px;
+    }
+    Rectangle {
+        height: 1px;
+        background: Palette.separateur;
+    }
+    Rectangle {
+        height: 18px;
+    }
+    Text {
+        text: @tr("Sans appareil photo, saisis ce code :");
+        font-family: Police.texte;
+        font-size: 13px;
+        color: Palette.second;
+    }
+    Rectangle {
+        height: 6px;
+    }
+    Text {
+        text: code-visible ? association.code : "–––– –––– ––––";
+        font-family: Police.code;
+        font-size: 26px;
+        font-weight: 600;
+        letter-spacing: 2px;
+        color: code-visible ? Palette.texte : Palette.tertiaire;
+        accessible-role: text;
+        accessible-label: code-visible ? @tr("Code : {}", association.code) : @tr("Aucun code");
+    }
+}
+
+component PageAssociation inherits Rectangle {
+    in property <VueAssociation> association;
+    in property <bool> etroit;
+    callback nouveau-code();
+    callback termine();
+
+    property <bool> voilee: association.etape != EtapeAssociation.attente;
+    property <length> cote-tuile: min(320px, etroit ? root.width - 48px : (root.width - 160px) / 2);
+
+    if association.etape == EtapeAssociation.reussie: VerticalLayout {
+        Scene {
+            foyer: EtatFoyer.allume;
+            taille-foyer: 132px;
+            titre: @tr("{} associé", association.appareil);
+            action1: @tr("Terminé");
+            clic1 => {
+                termine();
+            }
+        }
+    }
+    if association.etape != EtapeAssociation.reussie && !etroit: HorizontalLayout {
+        padding-left: 60px;
+        padding-right: 60px;
+        padding-bottom: 30px;
+        spacing: 40px;
+        VerticalLayout {
+            alignment: center;
+            width: (root.width - 160px) / 2;
+            HorizontalLayout {
+                alignment: center;
+                Tuile {
+                    width: cote-tuile;
+                    association: association;
+                    voilee: voilee;
+                    nouveau-code => {
+                        root.nouveau-code();
+                    }
+                }
+            }
+            Text {
+                height: 32px;
+                text: association.etape == EtapeAssociation.attente ? @tr("Valable encore {}", association.restant) : "";
+                font-family: Police.texte;
+                font-size: 13px;
+                color: Palette.second;
+                horizontal-alignment: center;
+                vertical-alignment: bottom;
+            }
+        }
+        VerticalLayout {
+            alignment: center;
+            Etapes {
+                association: association;
+                code-visible: association.etape == EtapeAssociation.attente || association.etape == EtapeAssociation.connexion;
+            }
+        }
+    }
+    if association.etape != EtapeAssociation.reussie && etroit: Defilement {
+        largeur-max: 420px;
+        marge-haut: 0px;
+        HorizontalLayout {
+            alignment: center;
+            Tuile {
+                width: cote-tuile;
+                association: association;
+                voilee: voilee;
+                nouveau-code => {
+                    root.nouveau-code();
+                }
+            }
+        }
+        Text {
+            height: 40px;
+            text: association.etape == EtapeAssociation.attente ? @tr("Valable encore {}", association.restant) : "";
+            font-family: Police.texte;
+            font-size: 13px;
+            color: Palette.second;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+        }
+        Etapes {
+            association: association;
+            code-visible: association.etape == EtapeAssociation.attente || association.etape == EtapeAssociation.connexion;
+        }
+    }
+}
+
+component Section inherits VerticalLayout {
+    in property <string> titre;
+    in property <bool> premiere: false;
+    padding-top: premiere ? 0px : 22px;
+    HorizontalLayout {
+        padding-left: 4px;
+        TitreSection {
+            text: titre;
+            height: 28px;
+            vertical-alignment: top;
+        }
+    }
+    Carte {
+        @children
+    }
+}
+
+component PageReglages inherits Defilement {
+    in property <VuePc> pc;
+    in property <VueAcces> acces;
+    in property <VueMaj> maj;
+    in property <VueReglages> reglages;
+    callback reglage-bool(Reglage, bool);
+    callback reglage-choix(Reglage, int);
+    callback confirmer(Confirmation);
+    callback activer-acces();
+    callback prolonger-acces();
+    callback rechercher-maj();
+    callback installer-maj();
+    callback reparer();
+    callback licences();
+    callback desinstaller();
+
+    property <bool> compte: acces.etat != EtatAcces.desactive && acces.etat != EtatAcces.connexion;
+
+    Section {
+        titre: @tr("Général");
+        premiere: true;
+        Ligne {
+            titre: @tr("Nom du PC");
+            valeur: pc.nom;
+            chevron: true;
+            clic => {
+                confirmer(Confirmation.renommer-pc);
+            }
+        }
+        LigneInterrupteur {
+            titre: @tr("Démarrer avec Windows");
+            premiere: false;
+            actif: reglages.demarrer-avec-windows;
+            change(v) => {
+                reglage-bool(Reglage.demarrer-avec-windows, v);
+            }
+        }
+        LigneInterrupteur {
+            titre: @tr("Icône dans la zone de notification");
+            premiere: false;
+            actif: reglages.icone-notification;
+            change(v) => {
+                reglage-bool(Reglage.icone-notification, v);
+            }
+        }
+        Ligne {
+            titre: @tr("Apparence");
+            premiere: false;
+            Selecteur {
+                nom: @tr("Apparence");
+                options: [@tr("Comme Windows"), @tr("Sombre"), @tr("Clair")];
+                index: reglages.apparence;
+                choisi(i) => {
+                    reglage-choix(Reglage.apparence, i);
+                }
+            }
+        }
+    }
+    if reglages.ecran-options.length > 0 && reglages.qualite-options.length > 0: Section {
+        titre: @tr("Image");
+        Ligne {
+            titre: @tr("Écran diffusé");
+            Selecteur {
+                nom: @tr("Écran diffusé");
+                options: reglages.ecran-options;
+                index: reglages.ecran;
+                choisi(i) => {
+                    reglage-choix(Reglage.ecran, i);
+                }
+            }
+        }
+        Ligne {
+            titre: @tr("Qualité maximale");
+            premiere: false;
+            Selecteur {
+                nom: @tr("Qualité maximale");
+                options: reglages.qualite-options;
+                index: reglages.qualite;
+                choisi(i) => {
+                    reglage-choix(Reglage.qualite, i);
+                }
+            }
+        }
+    }
+    Section {
+        titre: @tr("Accès partout");
+        if !compte: Ligne {
+            titre: acces.etat == EtatAcces.connexion ? @tr("Connexion…") : @tr("Désactivé");
+            titre-gras: false;
+            ton-titre: acces.etat == EtatAcces.connexion ? Ton.normal : Ton.normal;
+            if acces.etat == EtatAcces.desactive: Bouton {
+                texte: @tr("Activer");
+                style: StyleBouton.secondaire;
+                petit: true;
+                clic => {
+                    activer-acces();
+                }
+            }
+        }
+        if compte: Ligne {
+            titre: @tr("Compte");
+            valeur: acces.compte;
+            sous-titre: acces.etat == EtatAcces.a-reconnecter ? @tr("À reconnecter") : "";
+            ton-sous-titre: Ton.rouge;
+            if acces.etat == EtatAcces.a-reconnecter: Bouton {
+                texte: @tr("Reconnecter");
+                style: StyleBouton.secondaire;
+                petit: true;
+                clic => {
+                    activer-acces();
+                }
+            }
+        }
+        if compte && acces.etat != EtatAcces.a-reconnecter && acces.echeance != "": Ligne {
+            premiere: false;
+            titre: acces.etat == EtatAcces.expire ? @tr("Arrêté le") : @tr("Valable jusqu'au");
+            sous-titre: acces.echeance;
+            ton-sous-titre: acces.etat == EtatAcces.bientot || acces.etat == EtatAcces.expire ? Ton.rouge : Ton.normal;
+            Bouton {
+                texte: @tr("Prolonger");
+                style: StyleBouton.secondaire;
+                petit: true;
+                clic => {
+                    prolonger-acces();
+                }
+            }
+        }
+        if compte: Ligne {
+            premiere: false;
+            titre: @tr("Se déconnecter");
+            ton-titre: Ton.rouge;
+            cliquable: true;
+            clic => {
+                confirmer(Confirmation.deconnecter);
+            }
+        }
+    }
+    Section {
+        titre: @tr("Mises à jour");
+        LigneInterrupteur {
+            titre: @tr("Mises à jour automatiques");
+            actif: reglages.maj-auto;
+            change(v) => {
+                reglage-bool(Reglage.maj-auto, v);
+            }
+        }
+        Ligne {
+            premiere: false;
+            titre: @tr("Version {}", maj.version);
+            sous-titre: TextesPrincipale.maj(maj);
+            ton-sous-titre: maj.etat == EtatMaj.disponible ? Ton.accent : maj.etat == EtatMaj.erreur ? Ton.rouge : Ton.normal;
+            if maj.etat == EtatMaj.a-jour || maj.etat == EtatMaj.disponible || maj.etat == EtatMaj.erreur: Bouton {
+                texte: maj.etat == EtatMaj.disponible ? @tr("Installer") : maj.etat == EtatMaj.erreur ? @tr("Réessayer") : @tr("Rechercher");
+                style: StyleBouton.secondaire;
+                petit: true;
+                clic => {
+                    if maj.etat == EtatMaj.a-jour {
+                        rechercher-maj();
+                    } else {
+                        installer-maj();
+                    }
+                }
+            }
+        }
+    }
+    Section {
+        titre: @tr("Avancé");
+        LigneInterrupteur {
+            titre: @tr("App Control");
+            actif: reglages.protection;
+            change(v) => {
+                self.actif = reglages.protection;
+                confirmer(Confirmation.protection);
+            }
+        }
+    }
+    Section {
+        titre: @tr("Dépannage");
+        Ligne {
+            titre: @tr("Créer un rapport…");
+            chevron: true;
+            clic => {
+                confirmer(Confirmation.rapport);
+            }
+        }
+        Ligne {
+            titre: @tr("Réparer");
+            premiere: false;
+            chevron: true;
+            clic => {
+                reparer();
+            }
+        }
+        Ligne {
+            titre: @tr("Réinitialiser…");
+            premiere: false;
+            ton-titre: Ton.rouge;
+            cliquable: true;
+            clic => {
+                confirmer(Confirmation.reinitialiser);
+            }
+        }
+    }
+    Section {
+        titre: @tr("À propos");
+        Ligne {
+            titre: @tr("Conditions et licences");
+            chevron: true;
+            clic => {
+                licences();
+            }
+        }
+        Ligne {
+            premiere: false;
+            titre: "Accio PC " + maj.version;
+        }
+    }
+    VerticalLayout {
+        padding-top: 22px;
+        Carte {
+            Ligne {
+                titre: @tr("Désinstaller Accio PC…");
+                chevron: true;
+                clic => {
+                    desinstaller();
+                }
+            }
+        }
+    }
+}
+
+export component FenetrePrincipale inherits Window {
+    in-out property <Page> page: Page.accueil;
+    in property <VuePc> pc: { etat: EtatPc.demarrage, nom: "PC" };
+    in property <[Appareil]> appareils;
+    in property <VueAcces> acces: { etat: EtatAcces.desactive };
+    in property <VueAssociation> association: { etape: EtapeAssociation.preparation };
+    in property <VueMaj> maj: { etat: EtatMaj.a-jour, version: "0.1.0" };
+    in property <VueReglages> reglages: { ecran-options: [""], qualite-options: [""], maj-auto: true, icone-notification: true, demarrer-avec-windows: true };
+    in property <string> texte-licences;
+    // Message bref en bas : effacé seul après 2,6 s
+    in-out property <string> bref;
+    // Confirmation ouverte ; le moteur peut aussi en ouvrir une (rapport depuis l'icône de notification)
+    in-out property <Confirmation> confirmation: Confirmation.aucune;
+    in-out property <int> cible: -1;
+    in property <bool> barre-simulee: false;
+
+    // La page a changé (l'association démarre à l'ouverture de sa page et s'annule en la quittant)
+    callback page-changee(Page);
+    callback nouveau-code();
+    callback terminer-session();
+    callback reprendre();
+    callback reparer();
+    callback envoyer-rapport();
+    callback activer-acces();
+    callback prolonger-acces();
+    callback deconnecter-acces();
+    callback renommer-pc(string);
+    callback renommer-appareil(string, string);
+    callback retirer-appareil(string);
+    callback reglage-bool(Reglage, bool);
+    callback reglage-choix(Reglage, int);
+    callback rechercher-maj();
+    callback installer-maj();
+    callback reinitialiser();
+    callback desinstaller();
+
+    title: "Accio PC";
+    preferred-width: 960px;
+    preferred-height: 600px;
+    min-width: 420px;
+    min-height: 440px;
+    background: @radial-gradient(circle, Palette.foyer2 0%, Palette.foyer 64%);
+    default-font-family: Police.texte;
+    icon: @image-url("../ressources/accio-pc-256.png");
+
+    public function aller(p: Page) {
+        if page != p {
+            page = p;
+            page-changee(p);
+        }
+    }
+    public function associer() {
+        aller(Page.association);
+    }
+
+    property <length> haut: barre-simulee ? 40px : 0px;
+    property <bool> etroit: root.width < 760px;
+    property <bool> bloque: maj.obligatoire;
+    in-out property <string> saisie;
+    property <string> dernier-bref;
+    changed bref => {
+        if bref != "" {
+            dernier-bref = bref;
+        }
+    }
+
+    if barre-simulee: BarreTitre {
+        y: 0;
+        titre: root.title;
+    }
+
+    corps := Rectangle {
+        y: haut;
+        height: root.height - haut;
+
+        // Accueil, deux colonnes
+        if !bloque && page == Page.accueil && !etroit: HorizontalLayout {
+            Heros {
+                width: 400px;
+                pc: pc;
+                acces: acces;
+                maj: maj;
+                aucun-appareil: appareils.length == 0;
+                associer => {
+                    root.associer();
+                }
+                terminer-session => {
+                    root.terminer-session();
+                }
+                reprendre => {
+                    root.reprendre();
+                }
+                reparer => {
+                    root.reparer();
+                }
+                envoyer-rapport => {
+                    confirmation = Confirmation.rapport;
+                }
+            }
+            Defilement {
+                largeur-max: 2000px;
+                marge-haut: 18px;
+                Cote {
+                    appareils: appareils;
+                    acces: acces;
+                    maj: maj;
+                    reglages => {
+                        aller(Page.reglages);
+                    }
+                    associer => {
+                        root.associer();
+                    }
+                    installer-maj => {
+                        root.installer-maj();
+                    }
+                    activer-acces => {
+                        root.activer-acces();
+                    }
+                    prolonger-acces => {
+                        root.prolonger-acces();
+                    }
+                    action-appareil(i, n) => {
+                        cible = i;
+                        saisie = appareils[i].nom;
+                        confirmation = n == 0 ? Confirmation.renommer-appareil : Confirmation.retirer;
+                    }
+                }
+            }
+        }
+        // Accueil, une colonne (fenêtre étroite ou grande échelle d'affichage)
+        if !bloque && page == Page.accueil && etroit: Defilement {
+            largeur-max: 520px;
+            marge-haut: 8px;
+            Actions {
+                maj: maj;
+                reglages => {
+                    aller(Page.reglages);
+                }
+                installer-maj => {
+                    root.installer-maj();
+                }
+            }
+            Heros {
+                pc: pc;
+                acces: acces;
+                maj: maj;
+                aucun-appareil: appareils.length == 0;
+                taille-foyer: 112px;
+                padding-bottom: 24px;
+                associer => {
+                    root.associer();
+                }
+                terminer-session => {
+                    root.terminer-session();
+                }
+                reprendre => {
+                    root.reprendre();
+                }
+                reparer => {
+                    root.reparer();
+                }
+                envoyer-rapport => {
+                    confirmation = Confirmation.rapport;
+                }
+            }
+            Cote {
+                appareils: appareils;
+                acces: acces;
+                maj: maj;
+                avec-actions: false;
+                associer => {
+                    root.associer();
+                }
+                activer-acces => {
+                    root.activer-acces();
+                }
+                prolonger-acces => {
+                    root.prolonger-acces();
+                }
+                action-appareil(i, n) => {
+                    cible = i;
+                    saisie = appareils[i].nom;
+                    confirmation = n == 0 ? Confirmation.renommer-appareil : Confirmation.retirer;
+                }
+            }
+        }
+        if !bloque && page == Page.association: VerticalLayout {
+            EnTete {
+                revenir => {
+                    aller(Page.accueil);
+                }
+            }
+            PageAssociation {
+                association: association;
+                etroit: etroit;
+                nouveau-code => {
+                    root.nouveau-code();
+                }
+                termine => {
+                    aller(Page.accueil);
+                }
+            }
+        }
+        if !bloque && page == Page.reglages: VerticalLayout {
+            EnTete {
+                titre: @tr("Réglages");
+                revenir => {
+                    aller(Page.accueil);
+                }
+            }
+            PageReglages {
+                pc: pc;
+                acces: acces;
+                maj: maj;
+                reglages: reglages;
+                reglage-bool(r, v) => {
+                    root.reglage-bool(r, v);
+                }
+                reglage-choix(r, i) => {
+                    root.reglage-choix(r, i);
+                }
+                confirmer(c) => {
+                    saisie = pc.nom;
+                    confirmation = c;
+                }
+                activer-acces => {
+                    root.activer-acces();
+                }
+                prolonger-acces => {
+                    root.prolonger-acces();
+                }
+                rechercher-maj => {
+                    root.rechercher-maj();
+                }
+                installer-maj => {
+                    root.installer-maj();
+                }
+                reparer => {
+                    aller(Page.accueil);
+                    root.reparer();
+                }
+                licences => {
+                    aller(Page.licences);
+                }
+                desinstaller => {
+                    root.desinstaller();
+                }
+            }
+        }
+        if !bloque && page == Page.licences: VerticalLayout {
+            EnTete {
+                titre: @tr("Conditions et licences");
+                revenir => {
+                    aller(Page.reglages);
+                }
+            }
+            Defilement {
+                Text {
+                    text: texte-licences;
+                    font-size: 13px;
+                    color: Palette.second;
+                    wrap: word-wrap;
+                }
+            }
+        }
+
+        // Mise à jour obligatoire : rien d'autre n'est utilisable avant de l'installer
+        if bloque: Scene {
+            property <bool> en-cours: maj.etat == EtatMaj.telechargement || maj.etat == EtatMaj.installation;
+            foyer: en-cours ? EtatFoyer.progression : maj.etat == EtatMaj.hors-ligne ? EtatFoyer.recherche : EtatFoyer.eteint;
+            avancement: maj.progression;
+            taille-foyer: 132px;
+            titre: en-cours ? @tr("Mise à jour…") : maj.etat == EtatMaj.erreur ? @tr("Mise à jour interrompue") : @tr("Mise à jour nécessaire");
+            texte: en-cours ? (maj.etat == EtatMaj.installation ? @tr("Installation") : @tr("Téléchargement")) : maj.etat == EtatMaj.erreur ? @tr("Vérifie la mise à jour avant de réessayer.") : maj.etat == EtatMaj.hors-ligne ? @tr("Elle commencera dès le retour d'Internet.") : pc.etat == EtatPc.session ? @tr("Attends la fin de la session sur {}.", pc.session) : "";
+            barre: en-cours;
+            valeur: maj.progression;
+            action1: en-cours || pc.etat == EtatPc.session || maj.etat == EtatMaj.hors-ligne || maj.etat == EtatMaj.recherche ? "" : maj.etat == EtatMaj.erreur ? @tr("Réessayer") : @tr("Mettre à jour");
+            action2: maj.etat == EtatMaj.erreur ? @tr("Créer un rapport") : "";
+            clic1 => {
+                if maj.etat == EtatMaj.erreur && maj.nouvelle == "" {
+                    root.rechercher-maj();
+                } else {
+                    root.installer-maj();
+                }
+            }
+            clic2 => {
+                confirmation = Confirmation.rapport;
+            }
+        }
+
+        // Confirmations
+        if !bloque && confirmation == Confirmation.protection: Dialogue {
+            titre: reglages.protection ? @tr("Retirer la politique Accio PC ?") : @tr("Activer App Control ?");
+            texte: reglages.protection ? @tr("Seule la politique d’Accio PC sera retirée pour tous les utilisateurs.") : @tr("Cette politique décide quels logiciels peuvent s’exécuter sur tout le PC. Elle peut bloquer d’autres applications.");
+            action: reglages.protection ? @tr("Retirer") : @tr("Activer");
+            valider => {
+                confirmation = Confirmation.aucune;
+                root.reglage-bool(Reglage.protection, !reglages.protection);
+            }
+            fermer => { confirmation = Confirmation.aucune; }
+        }
+        if confirmation == Confirmation.retirer && cible >= 0 && cible < appareils.length: Dialogue {
+            titre: @tr("Retirer {} ?", appareils[cible].nom);
+            texte: @tr("Il ne pourra plus se connecter à ce PC.");
+            action: @tr("Retirer");
+            style-action: StyleBouton.danger;
+            init => {
+                self.focus();
+            }
+            valider => {
+                retirer-appareil(appareils[cible].id);
+                confirmation = Confirmation.aucune;
+            }
+            fermer => {
+                confirmation = Confirmation.aucune;
+            }
+        }
+        if (confirmation == Confirmation.renommer-appareil && cible >= 0 && cible < appareils.length) || confirmation == Confirmation.renommer-pc: Dialogue {
+            titre: confirmation == Confirmation.renommer-pc ? @tr("Nom du PC") : @tr("Renommer {}", appareils[cible].nom);
+            action: @tr("Renommer");
+            action-active: saisie != "" && saisie != (confirmation == Confirmation.renommer-pc ? pc.nom : appareils[cible].nom);
+            valider => {
+                if confirmation == Confirmation.renommer-pc {
+                    renommer-pc(saisie);
+                } else {
+                    renommer-appareil(appareils[cible].id, saisie);
+                }
+                confirmation = Confirmation.aucune;
+            }
+            fermer => {
+                confirmation = Confirmation.aucune;
+            }
+            VerticalLayout {
+                padding-top: 12px;
+                champ := ChampTexte {
+                    texte <=> saisie;
+                    nom: @tr("Nom");
+                    init => {
+                        self.tout-choisir();
+                    }
+                }
+            }
+        }
+        if confirmation == Confirmation.reinitialiser: Dialogue {
+            titre: @tr("Réinitialiser Accio PC ?");
+            texte: @tr("Tes appareils devront être associés à nouveau.");
+            action: @tr("Réinitialiser");
+            style-action: StyleBouton.danger;
+            init => {
+                self.focus();
+            }
+            valider => {
+                confirmation = Confirmation.aucune;
+                aller(Page.accueil);
+                reinitialiser();
+            }
+            fermer => {
+                confirmation = Confirmation.aucune;
+            }
+        }
+        if confirmation == Confirmation.deconnecter: Dialogue {
+            titre: @tr("Se déconnecter ?");
+            texte: @tr("Ce PC ne sera accessible que sur le même réseau.");
+            action: @tr("Se déconnecter");
+            style-action: StyleBouton.danger;
+            init => {
+                self.focus();
+            }
+            valider => {
+                confirmation = Confirmation.aucune;
+                deconnecter-acces();
+            }
+            fermer => {
+                confirmation = Confirmation.aucune;
+            }
+        }
+        if confirmation == Confirmation.rapport: Dialogue {
+            titre: @tr("Créer un rapport ?");
+            texte: @tr("Le rapport reste sur ce PC. Il contient l’état de l’application et ses journaux.");
+            action: @tr("Créer");
+            init => {
+                self.focus();
+            }
+            valider => {
+                confirmation = Confirmation.aucune;
+                envoyer-rapport();
+            }
+            fermer => {
+                confirmation = Confirmation.aucune;
+            }
+        }
+
+        // Message bref
+        Bref {
+            x: (parent.width - self.width) / 2;
+            y: parent.height - self.height - 24px;
+            texte: dernier-bref;
+            opacity: bref == "" ? 0 : 1;
+            visible: self.opacity > 0;
+            animate opacity { duration: bref == "" ? Mouvement.rapide : Mouvement.moyenne; }
+        }
+        Timer {
+            interval: 2600ms;
+            running: bref != "";
+            triggered => {
+                bref = "";
+            }
+        }
+    }
+}

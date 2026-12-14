@@ -12,6 +12,11 @@ if (Test-Path -LiteralPath $sortie) { throw 'La destination existe déjà.' }
 & (Get-Item -LiteralPath $Verificateur).FullName verifier-paquet $racine
 if ($LASTEXITCODE) { throw 'Le paquet doit être authentifié avant compilation.' }
 $m = Get-Content -LiteralPath (Join-Path $racine 'manifeste.json') -Raw | ConvertFrom-Json
+$bureau = @($m.fichiers | Where-Object chemin -CEQ 'accio-pc-bureau.exe')
+if ($bureau.Count -ne 1 -or $bureau[0].sha256 -notmatch '^[A-Fa-f0-9]{64}$') {
+    throw 'Une interface doit être présente dans le manifeste signé.'
+}
+$taille = [long](($m.fichiers | Measure-Object -Property taille -Sum).Sum)
 $certificat = @($m.fichiers | Where-Object chemin -CEQ 'pilotes/ecran/AccioVDD.cer')
 $compagnon = @($m.fichiers | Where-Object chemin -CEQ 'accio-pc.exe')
 if ($certificat.Count -ne 1 -or $compagnon.Count -ne 1 -or $m.editeurs.ecran -notcontains $certificat[0].sha256) {
@@ -42,7 +47,10 @@ try {
         }
     } finally { $archive.Dispose() }
     $code = 'internal static class Parametres { public const string Certificat = "' + $certificat[0].sha256.ToUpperInvariant() +
-        '"; public const string Compagnon = "' + $compagnon[0].sha256.ToUpperInvariant() + '"; }'
+        '"; public const string Compagnon = "' + $compagnon[0].sha256.ToUpperInvariant() +
+        '"; public const string Interface = "' + $bureau[0].sha256.ToUpperInvariant() +
+        '"; public const string Version = "' + ($m.version -join '.') +
+        '"; public const long Taille = ' + $taille.ToString([Globalization.CultureInfo]::InvariantCulture) + 'L; }'
     [IO.File]::WriteAllText($parametres, $code)
     $csc = Join-Path $env:WINDIR 'Microsoft.NET/Framework64/v4.0.30319/csc.exe'
     $info = [Diagnostics.ProcessStartInfo]::new($csc)

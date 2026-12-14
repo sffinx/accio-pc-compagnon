@@ -9,8 +9,8 @@ repository = "https://github.com/sffinx/accio-pc-compagnon"
 publish = false
 
 [workspace]
-members = ["protocole", "securite"]
-default-members = [".", "protocole", "securite"]
+members = ["protocole", "securite", "interface"]
+default-members = [".", "protocole", "securite", "interface"]
 resolver = "3"
 
 [dependencies]

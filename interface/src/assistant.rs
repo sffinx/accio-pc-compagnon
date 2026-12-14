@@ -1,0 +1,273 @@
+//! L'assistant reste sous le compte interactif. Les deux flux sont des tubes hérités
+//! du lanceur, jamais des fichiers de commande dans le profil.
+use crate::contrat::{
+    ActionInstallation as Action, Apparence, EcranInstallation as Ecran, Etape,
+    EtatInstallation as Etat, ModeInstallation as Mode, MoteurInstallation, Probleme,
+};
+use crate::liaison::InterfaceInstallation;
+use slint::ComponentHandle;
+use std::cell::RefCell;
+use std::io::{BufRead, Write};
+use std::rc::{Rc, Weak};
+use std::sync::mpsc;
+use std::time::Duration;
+
+struct Assistant {
+    interface: RefCell<Weak<InterfaceInstallation>>,
+    etat: RefCell<Etat>,
+    proposer_politique: bool,
+}
+
+impl Assistant {
+    fn afficher(&self) {
+        if let Some(ui) = self.interface.borrow().upgrade() {
+            ui.appliquer(&self.etat.borrow());
+        }
+    }
+
+    fn publier(&self, message: &str) {
+        let mut sortie = std::io::stdout().lock();
+        if writeln!(sortie, "{message}")
+            .and_then(|_| sortie.flush())
+            .is_err()
+        {
+            self.recevoir("interrompu");
+        }
+    }
+
+    fn recevoir(&self, message: &str) {
+        let mut e = self.etat.borrow_mut();
+        let retrait = e.mode == Mode::Desinstallation;
+        e.ecran = match message {
+            "refus" => Ecran::AccordRefuse,
+            "reprise" => Ecran::Reprise,
+            "autorisation" => Ecran::AttenteAccord,
+            "socle" | "profil" => {
+                let profil = message == "profil";
+                e.progression = if profil { 0.8 } else { 0.1 };
+                e.etape = match (retrait, profil) {
+                    (true, false) => Etape::Arret,
+                    (true, true) => Etape::Nettoyage,
+                    (false, true) => Etape::Demarrage,
+                    (false, false) => Etape::Preparation,
+                };
+                Ecran::Progression
+            }
+            "termine" => {
+                if retrait {
+                    Ecran::Desinstalle
+                } else {
+                    Ecran::Termine
+                }
+            }
+            "redemarrage" => Ecran::Redemarrage,
+            "session" => Ecran::AttenteSession,
+            "paquet" => Ecran::Probleme(Probleme::FichierAbime),
+            "version" => Ecran::Probleme(Probleme::VersionPlusRecente),
+            "profil-incomplet" => Ecran::Probleme(Probleme::ProfilIncomplet),
+            "profil-incompatible" => Ecran::Probleme(Probleme::Operation {
+                message: "Le profil existant est incomplet. Restaure sa sauvegarde avant de réessayer. Tes données sont conservées.".into(),
+            }),
+            _ => Ecran::Probleme(Probleme::Operation {
+                message: "Accio PC n’a pas pu terminer l’opération. Relance l’installation.".into(),
+            }),
+        };
+        drop(e);
+        self.afficher();
+    }
+}
+
+fn choisir(etat: &mut Etat, action: Action, politique: bool) -> Option<&'static str> {
+    let retrait = etat.mode == Mode::Desinstallation;
+    let message = match (&etat.ecran, action) {
+        (Ecran::Progression | Ecran::AttenteAccord, _) => return None,
+        (_, Action::Fermer | Action::Annuler | Action::PlusTard) => return Some("fermer"),
+        (Ecran::Redemarrage, Action::Redemarrer) => return Some("redemarrer"),
+        (Ecran::Termine | Ecran::DejaInstalle, Action::Ouvrir) => return Some("ouvrir"),
+        (Ecran::Termine, Action::Associer) => return Some("associer"),
+        (Ecran::Probleme(Probleme::ProfilIncomplet), Action::Reessayer) => {
+            etat.ecran = Ecran::Progression;
+            return Some("reprendre-profil");
+        }
+        (Ecran::ConfirmerDesinstallation, Action::Desinstaller { garder_appareils }) if retrait => {
+            if garder_appareils {
+                "retirer"
+            } else {
+                "effacer"
+            }
+        }
+        (Ecran::Bienvenue | Ecran::DejaInstalle, Action::Lancer | Action::Reparer) if !retrait => {
+            etat.ecran = Ecran::AccordCertificat;
+            return None;
+        }
+        (Ecran::AccordCertificat, Action::AccepterCertificat) if !retrait => {
+            if politique {
+                etat.ecran = Ecran::AccordPolitique;
+                return None;
+            }
+            "installer"
+        }
+        (Ecran::AccordPolitique, Action::Politique(choix)) if politique && !retrait => {
+            if choix {
+                "installer-politique"
+            } else {
+                "installer"
+            }
+        }
+        (
+            Ecran::Reprise | Ecran::AttenteSession | Ecran::AccordRefuse | Ecran::Probleme(_),
+            Action::Reessayer,
+        ) => {
+            etat.ecran = if retrait {
+                Ecran::ConfirmerDesinstallation
+            } else {
+                Ecran::Bienvenue
+            };
+            return None;
+        }
+        _ => return None,
+    };
+    etat.ecran = Ecran::AttenteAccord;
+    Some(message)
+}
+
+impl MoteurInstallation for Assistant {
+    fn action(&self, a: Action) {
+        let message = choisir(&mut self.etat.borrow_mut(), a, self.proposer_politique);
+        self.afficher();
+        if let Some(ordre) = message {
+            self.publier(ordre);
+            if matches!(ordre, "ouvrir" | "associer" | "fermer" | "redemarrer") {
+                let _ = slint::quit_event_loop();
+            }
+        }
+    }
+}
+
+fn initial(mode: Mode, taille: u64) -> Etat {
+    Etat {
+        mode,
+        ecran: match mode {
+            Mode::Desinstallation => Ecran::ConfirmerDesinstallation,
+            Mode::Reparation => Ecran::DejaInstalle,
+            _ => Ecran::Bienvenue,
+        },
+        taille,
+        etape: Etape::Preparation,
+        progression: 0.0,
+        annulable: false,
+        session: None,
+        appareils_associes: false,
+        rapport_envoye: false,
+        redemarrage_requis: false,
+    }
+}
+
+pub fn ouvrir(mode: Mode, taille: u64, politique: bool, windows_11: bool) -> Result<(), String> {
+    let mut debut = initial(mode, taille);
+    if !windows_11 && mode != Mode::Desinstallation {
+        debut.ecran = Ecran::Probleme(Probleme::WindowsTropAncien {
+            version: "Windows 10".into(),
+        });
+    }
+    let assistant = Rc::new(Assistant {
+        interface: RefCell::new(Weak::new()),
+        etat: RefCell::new(debut),
+        proposer_politique: politique,
+    });
+    let ui =
+        Rc::new(InterfaceInstallation::nouvelle(assistant.clone()).map_err(|e| e.to_string())?);
+    *assistant.interface.borrow_mut() = Rc::downgrade(&ui);
+    ui.fenetre
+        .set_texte_licences(include_str!("../../LICENSE").into());
+    assistant.afficher();
+    let (envoi, reception) = mpsc::sync_channel(8);
+    std::thread::spawn(move || {
+        for ligne in std::io::stdin().lock().lines().map_while(Result::ok) {
+            if ligne.len() > 64 || envoi.send(ligne).is_err() {
+                break;
+            }
+        }
+        let _ = envoi.send("fin".to_string());
+    });
+    let suivi = slint::Timer::default();
+    suivi.start(
+        slint::TimerMode::Repeated,
+        Duration::from_millis(50),
+        move || {
+            while let Ok(message) = reception.try_recv() {
+                if message == "fin" {
+                    let _ = slint::quit_event_loop();
+                    return;
+                }
+                assistant.recevoir(&message);
+            }
+        },
+    );
+    ui.fenetre.show().map_err(|e| e.to_string())?;
+    let _theme = crate::systeme::suivre_installateur(&ui.fenetre, || Apparence::Systeme);
+    slint::run_event_loop().map_err(|e| e.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn redemarrage_seulement_si_windows_le_demande_et_apres_un_clic() {
+        let mut e = initial(Mode::Desinstallation, 0);
+        assert_eq!(choisir(&mut e, Action::Redemarrer, false), None);
+        e.ecran = Ecran::Redemarrage;
+        assert_eq!(choisir(&mut e, Action::PlusTard, false), Some("fermer"));
+        assert_eq!(
+            choisir(&mut e, Action::Redemarrer, false),
+            Some("redemarrer")
+        );
+    }
+
+    #[test]
+    fn reprise_du_profil_sans_deuxieme_elevation() {
+        for mode in [Mode::Installation, Mode::MiseAJour, Mode::Desinstallation] {
+            let mut e = initial(mode, 1);
+            e.ecran = Ecran::Probleme(Probleme::ProfilIncomplet);
+            assert_eq!(
+                choisir(&mut e, Action::Reessayer, true),
+                Some("reprendre-profil")
+            );
+            assert_eq!(choisir(&mut e, Action::Reessayer, true), None);
+            assert_eq!(e.ecran, Ecran::Progression);
+        }
+    }
+
+    #[test]
+    fn pas_delevation_sans_accord_et_pas_de_double_demande() {
+        let mut e = initial(Mode::Installation, 1);
+        assert_eq!(choisir(&mut e, Action::Politique(true), true), None);
+        assert_eq!(choisir(&mut e, Action::Lancer, true), None);
+        assert_eq!(e.ecran, Ecran::AccordCertificat);
+        assert_eq!(choisir(&mut e, Action::AccepterCertificat, true), None);
+        assert_eq!(e.ecran, Ecran::AccordPolitique);
+        assert_eq!(
+            choisir(&mut e, Action::Politique(false), true),
+            Some("installer")
+        );
+        assert_eq!(choisir(&mut e, Action::Politique(true), true), None);
+        assert_eq!(choisir(&mut e, Action::Fermer, true), None);
+    }
+    #[test]
+    fn retrait_garde_ou_supprime_sur_confirmation_uniquement() {
+        for (garder, ordre) in [(true, "retirer"), (false, "effacer")] {
+            let mut e = initial(Mode::Desinstallation, 0);
+            assert_eq!(choisir(&mut e, Action::Lancer, false), None);
+            assert_eq!(
+                choisir(
+                    &mut e,
+                    Action::Desinstaller {
+                        garder_appareils: garder
+                    },
+                    false
+                ),
+                Some(ordre)
+            );
+        }
+    }
+}

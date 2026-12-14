@@ -189,10 +189,9 @@ impl Composant for PiloteManette {
     }
     fn present(&self) -> Result<bool, String> {
         match produit_installe()? {
-            Some(p) if p.version == "1.22.0" => Ok(true),
-            Some(_) => {
-                Err("Autre version du bus de manette déjà installée : elle est conservée.".into())
-            }
+            // Un produit préexistant ne donne aucun droit de retrait au compagnon.
+            Some(_) if service_present()? => Ok(true),
+            Some(_) => Err("Le bus de manette est enregistré mais son service est absent.".into()),
             None if service_present()? => {
                 Err("Bus de manette présent sans produit MSI : installation conservée.".into())
             }

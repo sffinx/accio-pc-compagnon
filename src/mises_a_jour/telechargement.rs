@@ -37,7 +37,7 @@ pub(crate) fn adresse_base(adresse: &str) -> Result<&str, String> {
 }
 
 // Le verrou du socle couvre le contrôle, le remplacement du reçu et la réception du contenu.
-fn memoriser(
+pub(crate) fn memoriser(
     cache: &Path,
     paquet: &super::PaquetVerifie,
     cles: ClesPublication<'_>,

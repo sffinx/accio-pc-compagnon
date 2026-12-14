@@ -31,6 +31,12 @@ pub enum Commande {
     Reglage,
     #[serde(rename = "diagnostic.creer")]
     Diagnostic,
+    #[serde(rename = "session.terminer")]
+    Terminer,
+    #[serde(rename = "mise_a_jour.rechercher")]
+    RechercherMaj,
+    #[serde(rename = "mise_a_jour.installer")]
+    InstallerMaj,
     #[serde(rename = "reparer")]
     Reparer,
 }
@@ -52,6 +58,8 @@ impl Commande {
             Self::RetirerAppareil => "appareils",
             Self::Reglage => "reglages",
             Self::Diagnostic => "diagnostic",
+            Self::Terminer => "fin_session",
+            Self::RechercherMaj | Self::InstallerMaj => "maj_signee",
             Self::Reparer => "reparation",
         }
     }

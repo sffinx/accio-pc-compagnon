@@ -1,0 +1,210 @@
+// Scène centrée : foyer, titre, textes, progression, boutons.
+// Sert à l'installateur, à l'association réussie et à la mise à jour obligatoire.
+
+import { Palette, Police } from "theme.slint";
+import { Foyer, EtatFoyer, PetiteFlamme } from "foyer.slint";
+import { Icone } from "icones.slint";
+import { Bouton, StyleBouton, Barre } from "composants.slint";
+
+export component Scene inherits Rectangle {
+    in property <EtatFoyer> foyer: EtatFoyer.eteint;
+    in property <float> avancement: 0;
+    in property <bool> mur: false;
+    in property <length> taille-foyer: 112px;
+    in property <string> titre;
+    in property <string> texte;
+    in property <string> texte2;
+    // Code technique, à la fin entre parenthèses (charte des messages)
+    in property <string> code;
+    in property <bool> barre: false;
+    in property <float> valeur: 0;
+    in property <string> action1;
+    in property <StyleBouton> style1: StyleBouton.principal;
+    in property <bool> actif1: true;
+    in property <string> action2;
+    in property <StyleBouton> style2: StyleBouton.simple;
+    in property <bool> actif2: true;
+    in property <bool> petits-boutons: false;
+    // Bienvenue : la phrase d'accord passe sous le bouton
+    in property <string> note;
+    callback clic1();
+    callback clic2();
+
+    VerticalLayout {
+        alignment: center;
+        padding-left: 40px;
+        padding-right: 40px;
+        padding-bottom: 30px;
+        HorizontalLayout {
+            alignment: center;
+            Foyer {
+                etat: foyer;
+                progression: avancement;
+                mur: mur;
+                taille: taille-foyer;
+            }
+        }
+        Rectangle {
+            height: 16px;
+        }
+        Text {
+            text: titre;
+            font-family: Police.titre;
+            font-size: 28px;
+            font-weight: 600;
+            color: Palette.texte;
+            horizontal-alignment: center;
+            wrap: word-wrap;
+            accessible-role: text;
+        }
+        if texte != "": VerticalLayout {
+            padding-top: 6px;
+            HorizontalLayout {
+                alignment: center;
+                Text {
+                    text: texte;
+                    font-family: Police.texte;
+                    font-size: 14px;
+                    color: Palette.second;
+                    horizontal-alignment: center;
+                    wrap: word-wrap;
+                    max-width: 420px;
+                }
+            }
+        }
+        if texte2 != "": VerticalLayout {
+            padding-top: 2px;
+            HorizontalLayout {
+                alignment: center;
+                Text {
+                    text: texte2;
+                    font-family: Police.texte;
+                    font-size: 14px;
+                    color: Palette.second;
+                    horizontal-alignment: center;
+                    wrap: word-wrap;
+                    max-width: 420px;
+                }
+            }
+        }
+        if code != "": VerticalLayout {
+            padding-top: 4px;
+            Text {
+                text: "(" + code + ")";
+                font-family: Police.texte;
+                font-size: 12px;
+                color: Palette.tertiaire;
+                horizontal-alignment: center;
+            }
+        }
+        if barre: VerticalLayout {
+            padding-top: 22px;
+            spacing: 8px;
+            HorizontalLayout {
+                alignment: center;
+                Barre {
+                    valeur: valeur;
+                    nom: titre;
+                    width: min(320px, root.width - 80px);
+                }
+            }
+            Text {
+                text: round(max(0, min(1, valeur)) * 100) + " %";
+                font-family: Police.texte;
+                font-size: 13px;
+                color: Palette.second;
+                horizontal-alignment: center;
+            }
+        }
+        @children
+        if action1 != "" || action2 != "": VerticalLayout {
+            padding-top: barre ? 18px : 24px;
+            HorizontalLayout {
+                alignment: center;
+                spacing: 10px;
+                if action1 != "": Bouton {
+                    texte: action1;
+                    style: style1;
+                    actif: actif1;
+                    petit: petits-boutons;
+                    clic => {
+                        clic1();
+                    }
+                }
+                if action2 != "": Bouton {
+                    texte: action2;
+                    style: style2;
+                    actif: actif2;
+                    petit: petits-boutons;
+                    clic => {
+                        clic2();
+                    }
+                }
+            }
+        }
+        if note != "": VerticalLayout {
+            padding-top: 12px;
+            Text {
+                text: note;
+                font-family: Police.texte;
+                font-size: 13px;
+                color: Palette.second;
+                horizontal-alignment: center;
+                wrap: word-wrap;
+            }
+        }
+    }
+}
+
+// Barre de titre dessinée, seulement pour les images de contrôle (la vraie fenêtre a celle de Windows)
+export component BarreTitre inherits Rectangle {
+    in property <string> titre;
+    in property <bool> agrandir: true;
+    height: 40px;
+    HorizontalLayout {
+        padding-left: 14px;
+        spacing: 10px;
+        VerticalLayout {
+            alignment: center;
+            PetiteFlamme {
+                hauteur: 16px;
+            }
+        }
+        Text {
+            text: titre;
+            font-family: Police.texte;
+            font-size: 12px;
+            color: Palette.second;
+            vertical-alignment: center;
+        }
+        Rectangle {
+            horizontal-stretch: 1;
+        }
+        Rectangle {
+            width: 46px;
+            Rectangle {
+                width: 10px;
+                height: 1px;
+                background: Palette.texte;
+            }
+        }
+        if agrandir: Rectangle {
+            width: 46px;
+            Rectangle {
+                width: 10px;
+                height: 10px;
+                border-radius: 1.5px;
+                border-width: 1px;
+                border-color: Palette.texte;
+            }
+        }
+        Rectangle {
+            width: 46px;
+            Icone {
+                chemin: "M6 6l12 12M18 6L6 18";
+                taille: 14px;
+                epaisseur: 1.5;
+            }
+        }
+    }
+}

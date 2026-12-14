@@ -135,7 +135,7 @@ pub(crate) fn cache_telechargement(versions: &Path) -> Result<PathBuf, String> {
     Ok(cache)
 }
 
-fn existe(chemin: &Path) -> Result<bool, String> {
+pub(super) fn existe(chemin: &Path) -> Result<bool, String> {
     match std::fs::symlink_metadata(chemin) {
         Ok(_) => Ok(true),
         Err(e) if e.kind() == ErrorKind::NotFound => Ok(false),
@@ -494,6 +494,31 @@ pub fn installer_avec_consentement(
     )
 }
 
+// Le service peut démarrer avant la première connexion Windows. Contrôler le
+// profil conservé avant les pilotes, même si aucun moteur n’est encore lancé.
+fn verifier_profil(donnees: &Path) -> Result<(), String> {
+    let socle = donnees.join("Socle");
+    let moteur = socle.join("Moteur");
+    for dossier in [donnees, socle.as_path(), moteur.as_path()] {
+        if !existe(dossier)? {
+            return Ok(());
+        }
+        fichiers::ordinaire(dossier, true)?;
+    }
+    let recu = socle.join("propriete");
+    fichiers::ordinaire(&recu, false)?;
+    if lire_borne(&recu, 128)? != MARQUE {
+        return Err("Dossier de données étranger.".into());
+    }
+    let profil = moteur.join("Punktfunk");
+    if existe(&profil)? {
+        return fichiers::ordinaire(&profil, true);
+    }
+    crate::service::source_du_profil(&moteur)
+        .and_then(|source| crate::moteur::migration_native::verifier_source(&source))
+        .map_err(|e| format!("Reprise du profil impossible : {e}"))
+}
+
 pub(crate) fn installer_verifie(
     source: &Path,
     paquet: &PaquetVerifie,
@@ -507,6 +532,9 @@ pub(crate) fn installer_verifie(
     let _verrou = verrou(lieux)?;
     let versions = lieux.programmes.join("Versions");
     let inventaire = versions.join("installation.json");
+    if paquet.manifeste().moteur_natif {
+        verifier_profil(&lieux.donnees)?;
+    }
     let programmes_crees = !existe(&lieux.programmes)?;
     crate::dossiers::proteger(&lieux.programmes, dossiers::PROGRAMMES)?;
     let versions_creees = !existe(&versions)?;
@@ -531,9 +559,6 @@ pub(crate) fn installer_verifie(
     } else {
         Etat::lire(&inventaire)?
     };
-    if etat.sequence != sequence || etat.retrait_version || etat.transition.is_some() {
-        return Err("Une autre version est installée ou son retrait est en cours.".into());
-    }
     if let Some(empreinte) = consentement
         && !etat
             .certificat_alpha
@@ -541,6 +566,13 @@ pub(crate) fn installer_verifie(
             .is_some_and(|c| c.eq_ignore_ascii_case(empreinte))
     {
         return Err("Le consentement ne correspond pas à cette installation.".into());
+    }
+    if etat.sequence != sequence {
+        actualisation::depuis_installateur(lieux, source, paquet, &etat)?;
+        return Ok(());
+    }
+    if etat.retrait_version || etat.transition.is_some() {
+        return Err("Une opération précédente doit être terminée avant la réparation.".into());
     }
     let resultat = paquet
         .preparer_version(source, &versions)
@@ -599,6 +631,34 @@ pub fn retirer(supprimer_donnees: bool, suivre: &mut dyn FnMut(Progression)) -> 
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn profil_sans_registre_preserve_avant_les_pilotes() -> Result<(), String> {
+        let racine =
+            std::env::temp_dir().join(format!("accio-reprise-profil-{}", std::process::id()));
+        std::fs::create_dir(&racine).expect("dossier neuf");
+        let socle = racine.join("Socle");
+        let moteur = socle.join("Moteur");
+        std::fs::create_dir_all(&moteur).expect("profil");
+        std::fs::write(socle.join("propriete"), MARQUE).expect("reçu");
+        verifier_profil(&racine)?;
+        let certificat = moteur.join(crate::config_moteur::CERTIFICAT);
+        std::fs::write(&certificat, b"temoin").expect("identité");
+        assert!(
+            verifier_profil(&racine)
+                .expect_err("identité orpheline")
+                .contains("sans registre")
+        );
+        assert!(!moteur.join("Punktfunk").exists());
+        assert_eq!(std::fs::read(&certificat).expect("conservé"), b"temoin");
+        let etat = moteur.join(crate::config_moteur::FICHIER_ETAT);
+        std::fs::write(&etat, b"{}").expect("registre incomplet");
+        assert!(verifier_profil(&racine).is_err());
+        std::fs::write(etat, br#"{"root":{"named_devices":[]}}"#).expect("registre vide");
+        verifier_profil(&racine)?;
+        std::fs::remove_dir_all(&racine).expect("nettoyage");
+        Ok(())
+    }
+
     #[test]
     fn reprendre_un_retrait_interrompu_et_conserver_une_version_preparee_a_part() {
         let racine = std::env::temp_dir().join(format!("accio-fin-retrait-{}", std::process::id()));

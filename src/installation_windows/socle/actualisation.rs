@@ -7,6 +7,68 @@ use crate::mises_a_jour::{Manifeste, Origine};
 use accio_pc_securite::publication::ClesPublication;
 use std::path::Path;
 
+#[derive(Clone, Debug, PartialEq, serde::Serialize)]
+pub struct Offre {
+    pub version: String,
+    pub nouvelle: Option<String>,
+    pub obligatoire: bool,
+    pub erreur: bool,
+    pub installation: bool,
+}
+
+fn numero(Version(a, b, c): Version) -> String {
+    format!("{a}.{b}.{c}")
+}
+
+/// Uniquement le socle installé. Aucune adresse, clé ni donnée personnelle sur le tube.
+pub fn offre_installee() -> Result<Option<Offre>, String> {
+    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+    let version = exe.parent().ok_or("Emplacement du service inconnu.")?;
+    let versions = dossiers::Emplacements::systeme(false)?
+        .programmes
+        .join("Versions");
+    if version.parent() != Some(&versions) {
+        return Ok(None);
+    }
+    let windows = crate::materiel::version_windows()?.build;
+    let cles = crate::mises_a_jour::CLES;
+    let actif = crate::mises_a_jour::lire_manifeste_depuis(
+        version,
+        cles,
+        Origine::Installe,
+        0,
+        Version::default(),
+        windows,
+    )?;
+    let m = actif.manifeste();
+    if version != versions.join(m.sequence.to_string()) {
+        return Err("Séquence du service incorrecte.".into());
+    }
+    let cache = versions.join("Telechargements");
+    let mut offre = Offre {
+        version: numero(m.version),
+        nouvelle: None,
+        obligatoire: false,
+        erreur: false,
+        installation: false,
+    };
+    if existe(&cache)? {
+        fichiers::ordinaire(&cache, true)?;
+        if existe(&cache.join("dernier-manifeste"))? {
+            let paquet = PaquetVerifie::lire_recu(&cache, cles, windows)?;
+            if !paquet.ancien_format() && paquet.manifeste().sequence > m.sequence {
+                let nouveau = paquet.manifeste();
+                if nouveau.version < m.version {
+                    return Err("Version antérieure dans le cache.".into());
+                }
+                offre.nouvelle = Some(numero(nouveau.version));
+                offre.obligatoire = nouveau.obligatoire_pour(m.version);
+            }
+        }
+    }
+    Ok(Some(offre))
+}
+
 fn pilotes_compatibles(actif: &Manifeste, futur: &Manifeste) -> bool {
     let pilotes = |m: &Manifeste| {
         m.fichiers
@@ -15,8 +77,7 @@ fn pilotes_compatibles(actif: &Manifeste, futur: &Manifeste) -> bool {
             .map(|f| (f.chemin.to_ascii_lowercase(), f.sha256.to_ascii_lowercase()))
             .collect::<std::collections::BTreeMap<_, _>>()
     };
-    actif.coordination_diffusion
-        && futur.coordination_diffusion
+    (actif.moteur_natif || (actif.coordination_diffusion && futur.coordination_diffusion))
         && actif.moteur_natif == futur.moteur_natif
         && actif.source_mise_a_jour.is_some() == futur.source_mise_a_jour.is_some()
         && actif.profil_nvidia == futur.profil_nvidia
@@ -79,7 +140,34 @@ pub fn activer() -> Result<&'static str, String> {
     activer_dans(&lieux, crate::mises_a_jour::CLES)
 }
 
+/// La bascule doit survivre à l'arrêt du service. Aucun chemin ou argument
+/// fourni par l'interface n'est transmis au processus système.
+pub(crate) fn lancer_activation() -> Result<std::process::Child, String> {
+    use std::os::windows::process::CommandExt;
+    use std::process::{Command, Stdio};
+    let offre = offre_installee()?.ok_or("Socle non installé.")?;
+    if offre.nouvelle.is_none() {
+        return Err("Aucun paquet disponible.".into());
+    }
+    Command::new(std::env::current_exe().map_err(|e| e.to_string())?)
+        .args(["socle", "activer"])
+        .creation_flags(0x0800_0000)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .map_err(|e| format!("Activation de la version : {e}"))
+}
+
+pub(crate) fn rechercher() -> Result<&'static str, String> {
+    recevoir(false, false)
+}
+
 pub fn synchroniser(essai: bool) -> Result<&'static str, String> {
+    recevoir(essai, true)
+}
+
+fn recevoir(essai: bool, automatique: bool) -> Result<&'static str, String> {
     let lieux = dossiers::Emplacements::systeme(essai)?;
     let _installation = verrou(&lieux)?;
     let versions = lieux.programmes.join("Versions");
@@ -87,6 +175,10 @@ pub fn synchroniser(essai: bool) -> Result<&'static str, String> {
     let mut etat = Etat::lire(&inventaire)?;
     let cles = crate::mises_a_jour::CLES;
     if etat.transition.is_some() {
+        // Une simple recherche du bureau ne doit jamais arrêter son propre service.
+        if !automatique {
+            return Ok("Reprise disponible.");
+        }
         return activer_sous_verrou(&lieux, cles);
     }
     let windows = crate::materiel::version_windows()?.build;
@@ -116,6 +208,15 @@ pub fn synchroniser(essai: bool) -> Result<&'static str, String> {
     if obtenu == dossier {
         return Ok("Version déjà active.");
     }
+    let recu = PaquetVerifie::lire_recu(&cache, cles, windows)?;
+    if !automatique {
+        return Ok("Mise à jour vérifiée.");
+    }
+    if !recu.manifeste().obligatoire_pour(numero)
+        && !crate::coeur::mises_automatiques(&espace.join("Moteur"))?
+    {
+        return Ok("Mise à jour facultative disponible.");
+    }
     activer_sous_verrou(&lieux, cles)
 }
 
@@ -125,6 +226,49 @@ fn activer_dans(
 ) -> Result<&'static str, String> {
     let _installation = verrou(lieux)?;
     activer_sous_verrou(lieux, cles)
+}
+
+/// Même reçu et même transaction que le téléchargement. L'appelant détient le verrou du socle.
+pub(super) fn depuis_installateur(
+    lieux: &dossiers::Emplacements,
+    source: &Path,
+    paquet: &PaquetVerifie,
+    etat: &Etat,
+) -> Result<(), String> {
+    let versions = lieux.programmes.join("Versions");
+    let windows = crate::materiel::version_windows()?.build;
+    let cles = crate::mises_a_jour::CLES;
+    let courant = version(&versions, etat.sequence, windows, cles)?;
+    let m = paquet.manifeste();
+    if paquet.ancien_format()
+        || m.sequence <= etat.sequence.max(etat.refusee)
+        || m.version < courant.manifeste().version
+    {
+        return Err("Mise à niveau ancienne ou déjà refusée.".into());
+    }
+    if !pilotes_compatibles(courant.manifeste(), m) {
+        return Err("Changement de pilote ou d’éditeur. Renouvellement séparé requis.".into());
+    }
+    if let Some(t) = &etat.transition {
+        if t.sequence != m.sequence {
+            return Err("Une autre mise à jour est en cours.".into());
+        }
+        let recu = PaquetVerifie::lire_recu(&versions.join("Telechargements"), cles, windows)?;
+        if recu.recu() != paquet.recu() {
+            return Err("Le paquet de reprise diffère du reçu.".into());
+        }
+    } else {
+        etat.verifier_installation_complete()?;
+        let cache = super::cache_telechargement(&versions)?;
+        crate::mises_a_jour::telechargement::memoriser(&cache, paquet, cles, windows)?;
+        paquet.preparer_version(source, &cache)?;
+    }
+    let resultat = activer_sous_verrou(lieux, cles)?;
+    let apres = Etat::lire(&versions.join("installation.json"))?;
+    if apres.sequence != m.sequence || apres.transition.is_some() {
+        return Err(resultat.into());
+    }
+    Ok(())
 }
 
 fn activer_sous_verrou(
@@ -213,9 +357,13 @@ fn activer_sous_verrou(
         nouvelle.preparer_version(&source, &versions)?;
         crate::dossiers::appliquer(&cible, dossiers::PROGRAMMES)?;
     }
-    let Some(reservation) =
-        crate::installation_windows::maintenance::reserver(&espace.join("Moteur"))?
-    else {
+    let moteur = espace.join("Moteur");
+    let reservation = if ancienne.manifeste().moteur_natif {
+        crate::installation_windows::maintenance::reserver_natif(&moteur)?
+    } else {
+        crate::installation_windows::maintenance::reserver(&moteur)?
+    };
+    let Some(reservation) = reservation else {
         return Ok("Diffusion en cours. Version en attente.");
     };
     if !transition.bascule_commencee {
@@ -288,6 +436,12 @@ mod tests {
         let mut a = crate::mises_a_jour::tests::paquet_test(&racine, b"socle");
         std::fs::remove_dir_all(racine).unwrap();
         assert!(!pilotes_compatibles(&a, &a));
+        a.moteur_natif = true;
+        assert!(pilotes_compatibles(&a, &a));
+        let mut autre = a.clone();
+        autre.moteur_natif = false;
+        assert!(!pilotes_compatibles(&a, &autre));
+        a.moteur_natif = false;
         a.coordination_diffusion = true;
         let mut b = a.clone();
         b.fichiers[0].sha256 = "11".repeat(32);

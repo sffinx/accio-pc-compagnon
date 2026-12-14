@@ -94,7 +94,9 @@ jobs:
 
       - name: Licences des bibliothèques (logiciel propriétaire)
         shell: pwsh
-        run: ./outils/verifier-licences.ps1
+        run: |
+          ./outils/verifier-licences.ps1
+          ./outils/verifier-interface.ps1
 
       - name: Mise en forme (rustfmt)
         run: cargo fmt --check
@@ -116,12 +118,14 @@ jobs:
 
       - name: Vérifier les noms du produit dans l’exécutable
         shell: pwsh
-        run: ./outils/verifier-noms.ps1 -Chemins target/release/accio-pc.exe
+        run: ./outils/verifier-noms.ps1 -Chemins target/release/accio-pc.exe,target/release/accio-pc-bureau.exe
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: accio-pc
-          path: target/release/accio-pc.exe
+          path: |
+            target/release/accio-pc.exe
+            target/release/accio-pc-bureau.exe
           retention-days: 14
 
   pilote:

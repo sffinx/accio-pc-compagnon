@@ -1,0 +1,42 @@
+// Icônes de la maquette, en chemins (grille de 24). Trait ou plein, couleur au choix.
+
+import { Palette } from "theme.slint";
+
+export global Icones {
+    out property <string> reglages: "M15 12A3 3 0 1 1 9 12A3 3 0 1 1 15 12ZM19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z";
+    out property <string> plus: "M12 5v14M5 12h14";
+    out property <string> points: "M6.7 12A1.7 1.7 0 1 1 3.3 12A1.7 1.7 0 1 1 6.7 12ZM13.7 12A1.7 1.7 0 1 1 10.3 12A1.7 1.7 0 1 1 13.7 12ZM20.7 12A1.7 1.7 0 1 1 17.3 12A1.7 1.7 0 1 1 20.7 12Z";
+    out property <string> retour: "M15 5l-7 7 7 7";
+    out property <string> chevron: "M9 5l7 7-7 7";
+    out property <string> haut-bas: "M9.6 8.6l2.4-2.4 2.4 2.4M9.6 15.4l2.4 2.4 2.4-2.4";
+    out property <string> telephone: "M8.7 1.5H15.3A3.2 3.2 0 0 1 18.5 4.7V19.3A3.2 3.2 0 0 1 15.3 22.5H8.7A3.2 3.2 0 0 1 5.5 19.3V4.7A3.2 3.2 0 0 1 8.7 1.5ZM10 4.6H14";
+    out property <string> tablette: "M5.7 1.5H18.3A3.2 3.2 0 0 1 21.5 4.7V19.3A3.2 3.2 0 0 1 18.3 22.5H5.7A3.2 3.2 0 0 1 2.5 19.3V4.7A3.2 3.2 0 0 1 5.7 1.5ZM10 19.2H14";
+    out property <string> globe: "M21 12A9 9 0 1 1 3 12A9 9 0 1 1 21 12ZM3 12h18M12 3c2.6 2.6 3.8 5.6 3.8 9s-1.2 6.4-3.8 9c-2.6-2.6-3.8-5.6-3.8-9s1.2-6.4 3.8-9z";
+    out property <string> coche: "M5 12.5l4.5 4.5L19 7.5";
+    out property <string> fleche-haut: "M12 19V5M6 11l6-6 6 6";
+    out property <string> fermer: "M6 6l12 12M18 6L6 18";
+}
+
+// Icône en trait (épaisseur dans la grille de 24) ou pleine.
+export component Icone inherits Rectangle {
+    in property <string> chemin;
+    in property <color> couleur: Palette.texte;
+    in property <float> epaisseur: 1.8;
+    in property <bool> pleine: false;
+    in property <length> taille: 18px;
+    width: taille;
+    height: taille;
+    Path {
+        width: parent.width;
+        height: parent.height;
+        viewbox-x: 0;
+        viewbox-y: 0;
+        viewbox-width: 24;
+        viewbox-height: 24;
+        commands: chemin;
+        fill: pleine ? couleur : transparent;
+        stroke: pleine ? transparent : couleur;
+        stroke-width: pleine ? 0px : epaisseur * parent.width / 24;
+        stroke-line-cap: round;
+    }
+}

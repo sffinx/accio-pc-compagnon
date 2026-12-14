@@ -1,0 +1,36 @@
+// Point d'entrée de l'interface : tout ce que le Rust voit.
+
+import { Palette, Police, Mouvement, Apparence } from "theme.slint";
+import { PetiteFlamme } from "foyer.slint";
+import { FenetreInstallateur, VueInstallation, EcranInstallation, ModeInstallation, ActionInstallation } from "installateur.slint";
+import { FenetrePrincipale, Page, EtatPc, EtatAcces, EtatAppareil, TypeAppareil, EtapeAssociation, EtatMaj, Reglage, Confirmation, Appareil, VuePc, VueAcces, VueAssociation, VueMaj, VueReglages } from "principale.slint";
+
+export { Palette, Police, Mouvement, Apparence }
+export { FenetreInstallateur, VueInstallation, EcranInstallation, ModeInstallation, ActionInstallation }
+export { FenetrePrincipale, Page, EtatPc, EtatAcces, EtatAppareil, TypeAppareil, EtapeAssociation, EtatMaj, Reglage, Confirmation, Appareil, VuePc, VueAcces, VueAssociation, VueMaj, VueReglages }
+
+// Icône de la zone de notification, dessinée à chaque taille pour les fichiers .ico
+export enum EtatIcone { pret, session, pause, probleme }
+
+export component IconeNotification inherits Window {
+    in property <EtatIcone> etat;
+    in property <bool> barre-claire;
+    background: transparent;
+    property <color> flamme: etat == EtatIcone.pret || etat == EtatIcone.session ? (barre-claire ? #02985F : #25D086) : (barre-claire ? #858F88 : #6D7771);
+    PetiteFlamme {
+        hauteur: etat == EtatIcone.session ? root.height : root.height * 0.84;
+        couleur: flamme;
+        couleur-coeur: barre-claire ? #B5EECB : #C5FADA;
+        avec-coeur: etat == EtatIcone.pret || etat == EtatIcone.session;
+    }
+    if etat == EtatIcone.probleme: Rectangle {
+        x: root.width * 0.56;
+        y: root.height * 0.56;
+        width: root.width * 0.44;
+        height: self.width;
+        border-radius: self.width / 2;
+        background: barre-claire ? #D70015 : #FF6961;
+        border-width: max(1px, root.width * 0.08);
+        border-color: barre-claire ? #F3F3F3 : #202020;
+    }
+}

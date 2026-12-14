@@ -139,8 +139,18 @@ impl Composant for PiloteEcran {
             if recu.creation_peripherique {
                 crate::ecran_virtuel::retirer_peripheriques_du_paquet(&nom)?;
             }
-            if recu.paquet_avant.is_none() {
-                self.pnputil(&[OsStr::new("/delete-driver"), OsStr::new(&nom)])?;
+            // Windows peut avoir retiré l’INF avec le dernier périphérique.
+            // Reprendre l’inventaire par empreinte avant de viser un nom OEM.
+            if recu.paquet_avant.is_none()
+                && let Some(encore) = paquet_publie(&self.inf)?
+            {
+                if encore != nom {
+                    return Err("Le paquet du pilote a changé pendant le retrait.".into());
+                }
+                self.pnputil(&[OsStr::new("/delete-driver"), OsStr::new(&encore)])?;
+                if paquet_publie(&self.inf)?.is_some() {
+                    return Err("Paquet du pilote encore présent après retrait.".into());
+                }
             }
         } else if crate::ecran_virtuel::nombre_peripheriques()? != 0 {
             return Err(
