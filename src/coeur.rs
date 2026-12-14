@@ -114,6 +114,7 @@ struct EtatAssociation {
 #[derive(Serialize, Deserialize, Clone, PartialEq)]
 #[serde(default)]
 pub struct Reglages {
+    pub pause: bool,
     pub demarrage_avec_windows: bool,
     pub mises_a_jour_auto: bool,
 }
@@ -121,6 +122,7 @@ pub struct Reglages {
 impl Default for Reglages {
     fn default() -> Self {
         Self {
+            pause: false,
             demarrage_avec_windows: true,
             mises_a_jour_auto: true,
         }
@@ -218,21 +220,26 @@ impl Etat {
 
 // --- Cœur ---
 
+/// Le QR et le code manuel ont un seul cycle de vie, même pendant leur remplacement.
+struct AssociationActive {
+    preuve: Arc<EnCours>,
+    code: Arc<CodeManuel>,
+}
+
 pub struct Coeur {
     moi: Weak<Coeur>,
     config: Config,
     service: Box<dyn Service>,
     etat: Mutex<Etat>,
     enregistrement: Mutex<()>,
+    // Réserve les deux verrous natifs jusqu’à la fermeture des entrées réseau.
+    suspension: Mutex<Option<crate::installation_windows::maintenance::Reservation>>,
     abonnes: Mutex<Vec<Arc<Sortie>>>,
     /// Pont réseau en marche (le fil du service l'y met et l'en retire)
     pub pont: Mutex<Option<Pont>>,
     moteur: Mutex<Option<ControleMoteur>>,
     generation_moteur: AtomicU64,
-    /// Association en cours : sa clé, partagée avec le canal qui reçoit la preuve de l'appareil
-    association: Mutex<Option<Arc<EnCours>>>,
-    /// Code manuel de l'association en cours (`code_manuel`, servi par `collage`)
-    code_manuel: Mutex<Option<Arc<CodeManuel>>>,
+    association: Mutex<Option<AssociationActive>>,
     /// Clés de propriétaire connues de ce PC (`<racine>\proprietaires.json`)
     proprietaires: crate::proprietaires::Registre,
     releve_en_cours: AtomicBool,
@@ -285,7 +292,10 @@ impl Coeur {
     pub fn nouveau(config: Config, service: Box<dyn Service>) -> Arc<Coeur> {
         let persistant = lire_preferences(&config.racine).unwrap_or_else(|_| {
             service.journal("Réglages illisibles. Les modifications restent bloquées tant que le fichier est invalide.");
-            Persistant::default()
+            let mut defaut = Persistant::default();
+            // Un fichier illisible ne doit pas rouvrir des connexions suspendues.
+            defaut.reglages.pause = !config.autonome && config.moteur_natif;
+            defaut
         });
         let etat = Etat {
             mode: if config.autonome {
@@ -306,7 +316,13 @@ impl Coeur {
                     .unwrap_or_else(|| std::env::var("COMPUTERNAME").unwrap_or_default()),
             },
             noms: persistant.noms,
-            moteur: EtatMoteur { etat: "demarrage" },
+            moteur: EtatMoteur {
+                etat: if persistant.reglages.pause {
+                    "pause"
+                } else {
+                    "demarrage"
+                },
+            },
             session: EtatSession::default(),
             acces: Acces {
                 etat: if config.reseau {
@@ -341,12 +357,12 @@ impl Coeur {
             service,
             etat: Mutex::new(etat),
             enregistrement: Mutex::new(()),
+            suspension: Mutex::new(None),
             abonnes: Mutex::new(Vec::new()),
             pont: Mutex::new(None),
             moteur: Mutex::new(None),
             generation_moteur: AtomicU64::new(0),
             association: Mutex::new(None),
-            code_manuel: Mutex::new(None),
             proprietaires,
             releve_en_cours: AtomicBool::new(false),
         });
@@ -442,6 +458,13 @@ impl Coeur {
         ecran_session::ecrire_json(&self.config.racine.join("compagnon.json"), &p)
             .map_err(|_| "Enregistrement des réglages impossible.")?;
         self.modifier(|e| {
+            if p.reglages.pause != e.reglages.pause {
+                e.moteur.etat = if p.reglages.pause {
+                    "suspension"
+                } else {
+                    "demarrage"
+                };
+            }
             e.reglages = p.reglages;
             e.acces.appareil_reste_liste = p.appareil_reste_liste;
             if let Some(nom) = &p.noms.pc {
@@ -560,6 +583,61 @@ impl Coeur {
         Ok(())
     }
 
+    /// État de pause persistant, y compris au redémarrage du service.
+    pub fn en_pause(&self) -> bool {
+        self.etat.lock().map_or(true, |e| e.reglages.pause)
+    }
+
+    fn changer_pause(&self, pause: bool) -> Result<Value, String> {
+        if self.autonome() || !self.config.moteur_natif {
+            return Err("Le service natif est requis.".into());
+        }
+        let mut garde = self
+            .suspension
+            .lock()
+            .map_err(|_| "État de pause inaccessible.")?;
+        if garde.is_some() {
+            return Err("Mise en pause en cours.".into());
+        }
+        let reservation = if pause {
+            if !self.config.racine.join("Punktfunk").is_dir() {
+                return Err("Profil natif indisponible.".into());
+            }
+            let verrou =
+                crate::installation_windows::maintenance::reserver_natif(&self.config.racine)?;
+            Some(verrou.ok_or("Une session ou une mise à jour est en cours.")?)
+        } else {
+            None
+        };
+        self.enregistrer(|e, p| {
+            let attendu = if pause { "pret" } else { "pause" };
+            if e.session.active
+                || e.moteur.etat != attendu
+                || e.reglages.pause == pause
+                || e.mise_a_jour
+                    .as_ref()
+                    .is_some_and(|o| o.obligatoire || o.installation)
+            {
+                return Err("Changement de pause indisponible.".into());
+            }
+            p.reglages.pause = pause;
+            Ok(())
+        })?;
+        *garde = reservation;
+        drop(garde);
+        if pause {
+            self.annuler_association();
+            self.modifier(|e| {
+                e.association = EtatAssociation {
+                    etat: "aucune",
+                    appareil: None,
+                }
+            });
+        }
+        self.service.relancer_moteur();
+        Ok(json!({}))
+    }
+
     /// Moteur arrêté (il sera relancé), ou lancement impossible
     pub fn moteur_arrete(&self, erreur: bool) {
         let Ok(mut place) = self.moteur.lock() else {
@@ -568,7 +646,18 @@ impl Coeur {
         };
         self.generation_moteur.fetch_add(1, Ordering::AcqRel);
         *place = None;
-        self.modifier(|e| e.moteur.etat = if erreur { "erreur" } else { "arrete" });
+        if let Ok(mut garde) = self.suspension.lock() {
+            *garde = None;
+        }
+        self.modifier(|e| {
+            e.moteur.etat = if e.reglages.pause {
+                "pause"
+            } else if erreur {
+                "erreur"
+            } else {
+                "arrete"
+            }
+        });
     }
 
     /// Nouvel état du pont réseau
@@ -888,30 +977,41 @@ impl Coeur {
     }
 
     fn annuler_association(&self) {
-        if let Ok(mut a) = self.association.lock()
-            && let Some(en_cours) = a.take()
+        if let Ok(mut place) = self.association.lock()
+            && let Some(active) = place.take()
         {
-            en_cours.annuler();
-        }
-        if let Ok(mut c) = self.code_manuel.lock() {
-            *c = None;
+            active.preuve.annuler();
         }
     }
 
-    /// Code manuel de l'association en cours, s'il y en a une
     pub fn code_manuel(&self) -> Option<Arc<CodeManuel>> {
-        self.code_manuel.lock().ok().and_then(|c| c.clone())
+        self.association
+            .lock()
+            .ok()?
+            .as_ref()
+            .map(|a| Arc::clone(&a.code))
     }
 
-    /// Code manuel annulé après trop d'échanges sans succès : l'association s'arrête
-    pub fn code_annule(&self) {
-        self.annuler_association();
-        self.modifier(|e| {
-            e.association = EtatAssociation {
-                etat: "bloquee",
-                appareil: None,
-            }
-        });
+    pub fn code_annule(&self, code: &Arc<CodeManuel>) {
+        self.bloquer_association(|a| Arc::ptr_eq(&a.code, code));
+    }
+
+    fn bloquer_association(&self, cible: impl FnOnce(&AssociationActive) -> bool) {
+        let Ok(mut place) = self.association.lock() else {
+            return;
+        };
+        if !place.as_ref().is_some_and(cible) {
+            return;
+        }
+        if let Some(active) = place.take() {
+            active.preuve.annuler();
+            self.modifier(|e| {
+                e.association = EtatAssociation {
+                    etat: "bloquee",
+                    appareil: None,
+                };
+            });
+        }
     }
 
     /// État du PC pour l'appli Accio PC (`collage`, message `pc.etat`) : ni lien, ni compte, ni
@@ -960,6 +1060,9 @@ impl Coeur {
     }
 
     fn demarrer_association(&self) -> Result<Value, String> {
+        if self.en_pause() {
+            return Err("PC en pause.".into());
+        }
         let (moteur, generation) = {
             let place = self.moteur.lock().map_err(|_| "verrou du moteur")?;
             (
@@ -1008,13 +1111,19 @@ impl Coeur {
             "Association impossible pour le moment.".to_owned()
         })?;
         let affichage = code.affichage();
-        self.annuler_association();
         let en_cours = a.en_cours();
-        if let Ok(mut place) = self.association.lock() {
-            *place = Some(Arc::clone(&en_cours));
+        let mut place = self
+            .association
+            .lock()
+            .map_err(|_| "verrou de l'association")?;
+        if self.en_pause() || self.generation_moteur.load(Ordering::Acquire) != generation {
+            return Err("Le PC se prépare. Réessayez dans un instant.".into());
         }
-        if let Ok(mut place) = self.code_manuel.lock() {
-            *place = Some(Arc::new(code));
+        if let Some(ancienne) = place.replace(AssociationActive {
+            preuve: Arc::clone(&en_cours),
+            code: Arc::new(code),
+        }) {
+            ancienne.preuve.annuler();
         }
         let expire_a = ecran_session::maintenant() + DUREE_ASSOCIATION.as_secs() as i64;
         let donnees = json!({"qr_svg": qr, "code": affichage, "expire_a": expire_a});
@@ -1024,6 +1133,7 @@ impl Coeur {
                 appareil: None,
             }
         });
+        drop(place);
         self.journal("Association : en attente de l'appareil");
         let moi = self.moi.upgrade().ok_or("service en cours d'arrêt")?;
         std::thread::spawn(move || moi.surveiller_association(&en_cours, generation));
@@ -1036,10 +1146,14 @@ impl Coeur {
         let fin = Instant::now() + DUREE_ASSOCIATION;
         loop {
             {
-                let Ok(place) = self.association.lock() else {
+                let Ok(mut place) = self.association.lock() else {
                     return;
                 };
-                if en_cours.annulee() || !place.as_ref().is_some_and(|x| Arc::ptr_eq(x, en_cours)) {
+                if en_cours.annulee()
+                    || !place
+                        .as_ref()
+                        .is_some_and(|x| Arc::ptr_eq(&x.preuve, en_cours))
+                {
                     return;
                 }
                 if Instant::now() >= fin
@@ -1051,8 +1165,7 @@ impl Coeur {
                             appareil: None,
                         }
                     });
-                    drop(place);
-                    self.liberer_association(en_cours);
+                    *place = None;
                     return;
                 }
             }
@@ -1065,7 +1178,7 @@ impl Coeur {
         self.association
             .lock()
             .ok()
-            .and_then(|a| a.clone())
+            .and_then(|a| a.as_ref().map(|active| Arc::clone(&active.preuve)))
             .filter(|a| !a.annulee())
     }
 
@@ -1078,11 +1191,15 @@ impl Coeur {
         en_cours: &Arc<EnCours>,
         empreinte: &[u8; 32],
     ) -> Result<Option<String>, String> {
-        let place = self
+        let mut place = self
             .association
             .lock()
             .map_err(|_| "verrou de l'association")?;
-        if en_cours.annulee() || !place.as_ref().is_some_and(|x| Arc::ptr_eq(x, en_cours)) {
+        if en_cours.annulee()
+            || !place
+                .as_ref()
+                .is_some_and(|x| Arc::ptr_eq(&x.preuve, en_cours))
+        {
             return Err("association terminée".into());
         }
         let Some(ControleMoteur::Natif(moteur)) = self.controle_moteur() else {
@@ -1109,8 +1226,8 @@ impl Coeur {
             Ok(_) => self.journal("Association : appareil prouvé et appairé"),
             Err(erreur) => self.journal(&format!("Association refusée : {erreur}")),
         }
+        *place = None;
         drop(place);
-        self.liberer_association(en_cours);
         if accepte {
             self.rafraichir_appareils();
         }
@@ -1125,11 +1242,15 @@ impl Coeur {
         en_cours: &Arc<EnCours>,
         appareil: &str,
     ) -> Result<(), String> {
-        let place = self
+        let mut place = self
             .association
             .lock()
             .map_err(|_| "verrou de l'association")?;
-        if en_cours.annulee() || !place.as_ref().is_some_and(|x| Arc::ptr_eq(x, en_cours)) {
+        if en_cours.annulee()
+            || !place
+                .as_ref()
+                .is_some_and(|x| Arc::ptr_eq(&x.preuve, en_cours))
+        {
             return Err("association terminée".into());
         }
         self.modifier(|e| {
@@ -1139,8 +1260,8 @@ impl Coeur {
             }
         });
         self.journal("Association : appareil déjà appairé, prouvé de nouveau");
+        *place = None;
         drop(place);
-        self.liberer_association(en_cours);
         Ok(())
     }
 
@@ -1211,28 +1332,8 @@ impl Coeur {
             ));
             return;
         }
-        let la_mienne = self
-            .association
-            .lock()
-            .is_ok_and(|a| a.as_ref().is_some_and(|x| Arc::ptr_eq(x, en_cours)));
-        if la_mienne {
-            self.journal("Association arrêtée après trop de preuves fausses");
-            self.code_annule();
-        }
+        self.bloquer_association(|a| Arc::ptr_eq(&a.preuve, en_cours));
     }
-
-    /// Oublie l'association terminée, si c'est toujours la sienne
-    fn liberer_association(&self, la_mienne: &Arc<EnCours>) {
-        if let Ok(mut a) = self.association.lock()
-            && a.as_ref().is_some_and(|x| Arc::ptr_eq(x, la_mienne))
-        {
-            *a = None;
-            if let Ok(mut c) = self.code_manuel.lock() {
-                *c = None;
-            }
-        }
-    }
-
     fn retirer_appareil(&self, id: Option<&Value>) -> Result<Value, String> {
         let id = id.and_then(Value::as_str).ok_or("Appareil introuvable.")?;
         let moteur = self
@@ -1287,6 +1388,9 @@ impl Coeur {
             .and_then(Value::as_str)
             .ok_or("Réglage inconnu.")?;
         let valeur = &p["valeur"];
+        if cle == "pause" {
+            return self.changer_pause(valeur.as_bool().ok_or("Valeur invalide.")?);
+        }
         self.enregistrer(|etat, sauvegarde| {
             match cle {
                 "demarrage_avec_windows" => {
@@ -1636,12 +1740,16 @@ mod tests {
     }
 
     fn coeur_mode(racine: &Path, autonome: bool) -> Arc<Coeur> {
+        coeur_configure(racine, autonome, false)
+    }
+
+    fn coeur_configure(racine: &Path, autonome: bool, moteur_natif: bool) -> Arc<Coeur> {
         Coeur::nouveau(
             Config {
                 racine: racine.to_owned(),
                 journal: racine.join("service.log"),
                 moteur: racine.to_owned(),
-                moteur_natif: false,
+                moteur_natif,
                 identifiants: None,
                 base: 48989,
                 reseau: true,
@@ -1681,6 +1789,67 @@ mod tests {
         ] {
             assert!(!accord.permet(capacite));
         }
+    }
+
+    #[test]
+    fn un_echec_perime_ne_bloque_pas_le_nouveau_code() {
+        let c = coeur_mode(Path::new("."), true);
+        let ancien = Arc::new(CodeManuel::nouveau(&json!({})).unwrap());
+        let actif = Arc::new(CodeManuel::nouveau(&json!({})).unwrap());
+        let preuve = Arc::new(EnCours::nouvelle("ABCDEFGHIJKLMNOP", &[7; 32]).unwrap());
+        let autre = Arc::new(EnCours::nouvelle("ABCDEFGHIJKLMNOQ", &[7; 32]).unwrap());
+        *c.association.lock().unwrap() = Some(AssociationActive {
+            preuve: Arc::clone(&preuve),
+            code: Arc::clone(&actif),
+        });
+        c.code_annule(&ancien);
+        for _ in 0..PREUVES_FAUSSES_MAX {
+            c.preuve_association_fausse(&autre);
+        }
+        assert!(Arc::ptr_eq(&actif, &c.code_manuel().unwrap()));
+        assert!(!preuve.annulee());
+        c.code_annule(&actif);
+        assert!(preuve.annulee());
+        assert!(c.code_manuel().is_none());
+        assert!(c.association_en_cours().is_none());
+        assert_eq!(c.etat.lock().unwrap().association.etat, "bloquee");
+    }
+
+    #[test]
+    fn pause_native_attend_la_fin_des_acces_et_resiste_a_la_relance() -> Result<(), String> {
+        use crate::installation_windows::maintenance::reserver_natif;
+        let d = std::env::temp_dir().join(format!("accio-pause-{}", std::process::id()));
+        std::fs::create_dir(&d).map_err(|e| e.to_string())?;
+        std::fs::create_dir(d.join("Punktfunk")).map_err(|e| e.to_string())?;
+        let c = coeur_configure(&d, false, true);
+        let s = sortie();
+        let demande = |pause| json!({"demande":"reglages.ecrire","parametres":{"cle":"pause","valeur":pause}});
+        assert!(!c.en_pause());
+        assert_eq!(c.traiter_demande(&demande(true), &s)["ok"], false);
+        c.modifier(|e| e.moteur.etat = "pret");
+        let concurrent = reserver_natif(&d)?.ok_or("Verrou absent.")?;
+        assert_eq!(c.traiter_demande(&demande(true), &s)["ok"], false);
+        assert!(!c.en_pause());
+        drop(concurrent);
+        c.modifier(|e| e.session.active = true);
+        assert_eq!(c.traiter_demande(&demande(true), &s)["ok"], false);
+        c.modifier(|e| e.session.active = false);
+        assert_eq!(c.traiter_demande(&demande(true), &s)["ok"], true);
+        assert!(c.en_pause());
+        assert_eq!(c.vue_pc()["moteur"], "suspension");
+        assert!(reserver_natif(&d)?.is_none());
+        assert_eq!(c.traiter_demande(&demande(false), &s)["ok"], false);
+        c.moteur_arrete(false);
+        assert!(reserver_natif(&d)?.is_some());
+        assert_eq!(c.vue_pc()["moteur"], "pause");
+        assert_eq!(c.demarrer_association(), Err("PC en pause.".into()));
+        let relu = coeur_configure(&d, false, true);
+        assert!(relu.en_pause());
+        assert_eq!(relu.traiter_demande(&demande(false), &s)["ok"], true);
+        assert!(!relu.en_pause());
+        assert_eq!(relu.vue_pc()["moteur"], "demarrage");
+        assert!(!coeur_configure(&d, false, true).en_pause());
+        std::fs::remove_dir_all(&d).map_err(|e| e.to_string())
     }
 
     #[test]

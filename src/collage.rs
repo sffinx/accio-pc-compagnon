@@ -159,7 +159,7 @@ pub trait Hote: Send + Sync + 'static {
     /// Code manuel de l'association en cours
     fn code_manuel(&self) -> Option<Arc<CodeManuel>>;
     /// Code annulé après trop d'échanges sans succès
-    fn code_annule(&self);
+    fn code_annule(&self, code: &Arc<CodeManuel>);
     /// Rapport de diagnostic de l'appli
     fn rapport(&self, appareil: &str, rapport: &[u8]);
     fn journal(&self, ligne: &str);
@@ -923,6 +923,13 @@ fn servir_code(p: &Arc<Partage>, lecteur: &mut BufReader<Canal>) -> Result<(), S
             None,
         )
         .map_err(|e| format!("exportateur TLS : {e}"))?;
+    if !p
+        .hote
+        .code_manuel()
+        .is_some_and(|actif| Arc::ptr_eq(&actif, &code))
+    {
+        return ecrire(lecteur, &format!("{entete} aucun\n"));
+    }
     match code.verifier(&ex, &recue) {
         Issue::Reussi => {
             let (preuve_pc, contenu) = code.reponse(&ex);
@@ -944,12 +951,13 @@ fn servir_code(p: &Arc<Partage>, lecteur: &mut BufReader<Canal>) -> Result<(), S
             ));
         }
         Issue::Annule => {
-            ecrire(lecteur, &format!("{entete} annule\n"))?;
+            // Même si le client se déconnecte avant de recevoir le refus.
+            p.hote.code_annule(&code);
             p.hote.journal(&format!(
                 "Association : code manuel annulé après {} preuves fausses",
                 code_manuel::ESSAIS_MAX
             ));
-            p.hote.code_annule();
+            ecrire(lecteur, &format!("{entete} annule\n"))?;
         }
         Issue::Indisponible => ecrire(lecteur, &format!("{entete} aucun\n"))?,
     }
@@ -2093,7 +2101,7 @@ mod essai {
         fn code_manuel(&self) -> Option<Arc<CodeManuel>> {
             None
         }
-        fn code_annule(&self) {}
+        fn code_annule(&self, _code: &Arc<CodeManuel>) {}
         fn rapport(&self, appareil: &str, rapport: &[u8]) {
             self.journal(&format!(
                 "Rapport de {appareil} : {} octets, JSON {}",
@@ -2415,8 +2423,8 @@ impl Hote for HoteService {
         self.coeur.code_manuel()
     }
 
-    fn code_annule(&self) {
-        self.coeur.code_annule();
+    fn code_annule(&self, code: &Arc<CodeManuel>) {
+        self.coeur.code_annule(code);
     }
 
     fn rapport(&self, appareil: &str, rapport: &[u8]) {
@@ -2631,7 +2639,7 @@ mod tests {
         fn code_manuel(&self) -> Option<Arc<CodeManuel>> {
             self.code.lock().expect("verrou").clone()
         }
-        fn code_annule(&self) {
+        fn code_annule(&self, _code: &Arc<CodeManuel>) {
             self.annule.store(true, Ordering::Release);
             *self.code.lock().expect("verrou") = None;
         }
@@ -3818,7 +3826,8 @@ mod tests {
         // Annulé après 5 preuves fausses : le service en est prévenu
         let autre = Arc::new(CodeManuel::nouveau(&json!({})).expect("code"));
         *b.hote.code.lock().unwrap() = Some(Arc::clone(&autre));
-        let faux = if saisi == "AAAAAAAAAAAA" {
+        let faux = if code_manuel::normaliser(&autre.affichage()).as_deref() == Some("AAAAAAAAAAAA")
+        {
             "BBBBBBBBBBBB"
         } else {
             "AAAAAAAAAAAA"

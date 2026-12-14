@@ -306,24 +306,18 @@ fn boucle(r: &'static Reglages) -> Result<(), String> {
         std::thread::spawn(move || suivre_sessions(r, &coeur, arret, session_ecran))
     };
     coeur.actualiser_ecran();
-    let collage = {
-        let coeur = Arc::clone(&coeur);
-        std::thread::spawn(move || superviser_collage(r, base, coeur, evenements_pc, arret))
-    };
-
     let pont = r.reseau.as_ref().map(|reseau| {
         let coeur = Arc::clone(&coeur);
         std::thread::spawn(move || superviser_pont(r, reseau, arret, coeur))
     });
 
-    let resultat = surveiller(r, base, [arret, session, relancer], &coeur);
+    let resultat = surveiller(r, base, [arret, session, relancer], &coeur, evenements_pc);
 
     // Le moteur a pu s'arrêter seul (arrêt de Windows) : le pont s'arrête aussi
     arret.declencher();
     for (fil, nom) in [
         (pont, "du pont réseau"),
         (Some(canal), "du canal"),
-        (Some(collage), "du collage"),
         (Some(signaux), "des sessions"),
     ] {
         if let Some(fil) = fil
@@ -654,15 +648,30 @@ enum FinMoteur {
 }
 
 fn surveiller(
-    r: &Reglages,
+    r: &'static Reglages,
     base: u16,
     [arret, session, relancer]: [Evenement; 3],
-    coeur: &crate::coeur::Coeur,
+    coeur: &Arc<crate::coeur::Coeur>,
+    evenements_pc: Arc<crate::collage::Evenements>,
 ) -> Result<(), String> {
     let mut resume = String::new();
     let mut echecs = 0;
     let mut sans_console = false;
     loop {
+        if coeur.en_pause() {
+            // Le canal de console reste ouvert pour « Reprendre ». Aucun moteur ni
+            // canal téléphonique ne doit repartir lors d’un changement de session.
+            // SAFETY: les événements restent détenus par la boucle du service.
+            let signal = unsafe { WaitForMultipleObjects(&[arret.0, relancer.0], false, INFINITE) };
+            match signal.0.wrapping_sub(WAIT_OBJECT_0.0) {
+                0 => return Ok(()),
+                1 => {
+                    echecs = 0;
+                    continue;
+                }
+                _ => return Err("Attente de reprise impossible.".into()),
+            }
+        }
         let attente = delai_apres_echecs(echecs);
         if attente.is_none() {
             journaliser(
@@ -686,6 +695,10 @@ fn surveiller(
             1 | 2 => echecs = 0,
             _ if signal == windows::Win32::Foundation::WAIT_TIMEOUT => {}
             _ => return Err("Attente de relance du moteur impossible.".into()),
+        }
+        if coeur.en_pause() {
+            coeur.moteur_arrete(false);
+            continue;
         }
         // SÛRETÉ : fonction sans paramètre.
         let id_session = unsafe { WTSGetActiveConsoleSessionId() };
@@ -733,9 +746,32 @@ fn surveiller(
                 lance.pid
             ),
         );
+        // Le canal distant contient l’identité et le contrôle de cette instance du moteur.
+        // L’arrêter avec elle ferme aussi les accès locaux et évite un contrôle périmé.
+        let arret_canal = match evenement(true) {
+            Ok(signal) => signal,
+            Err(erreur) => {
+                arreter_moteur(r, &lance);
+                lance.fermer();
+                coeur.moteur_arrete(true);
+                return Err(erreur);
+            }
+        };
+        let canal = {
+            let coeur = Arc::clone(coeur);
+            let evenements = Arc::clone(&evenements_pc);
+            std::thread::spawn(move || superviser_collage(r, base, coeur, evenements, arret_canal))
+        };
         let debut = Instant::now();
         let fin = attendre(r, &lance, [arret, session, relancer], id_session);
+        arret_canal.declencher();
         lance.fermer();
+        let resultat = canal.join();
+        // SAFETY: le serveur a fini d’utiliser cet événement.
+        let _ = unsafe { CloseHandle(arret_canal.0) };
+        if resultat.is_err() {
+            return Err("Le canal vers le téléphone a quitté sur une erreur.".into());
+        }
         coeur.moteur_arrete(false);
         // Moteur arrêté en pleine session, sans sa commande de fin : l'écran du PC ne doit pas
         // rester éteint
@@ -945,7 +981,7 @@ fn attendre(
         let signal = unsafe { WaitForMultipleObjects(&objets, false, INFINITE) };
         match signal.0.wrapping_sub(WAIT_OBJECT_0.0) {
             3 => {
-                journaliser(r, "Relance du moteur demandée (réparation)");
+                journaliser(r, "Changement d’état du moteur demandé");
                 arreter_moteur(r, m);
                 return FinMoteur::Relance;
             }

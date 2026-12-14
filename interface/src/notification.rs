@@ -12,6 +12,9 @@ thread_local! {
     static RECREER: Cell<bool> = const {Cell::new(false)};
     static MASQUABLE: Cell<bool> = const {Cell::new(false)};
     static REGLAGES: Cell<bool> = const {Cell::new(false)};
+    static ASSOCIATION: Cell<bool> = const { Cell::new(false) };
+    static PAUSE: Cell<Option<bool>> = const { Cell::new(None) };
+    static STATUT: Cell<(EtatPc, bool)> = const { Cell::new((EtatPc::Demarrage,false)) };
 }
 
 pub struct Icone {
@@ -109,10 +112,19 @@ impl Icone {
         }
     }
 
+    pub fn demande_association(&self) -> bool {
+        ASSOCIATION.replace(false)
+    }
+
+    pub fn demande_pause(&self) -> Option<bool> {
+        PAUSE.replace(None)
+    }
+
     pub fn demande_reglages(&self) -> bool {
         REGLAGES.with(|r| r.replace(false))
     }
     pub fn afficher(&mut self, etat: EtatPc, obligatoire: bool, actif: bool) -> Result<(), String> {
+        STATUT.set((etat, obligatoire));
         let clair = crate::systeme::lire().barre_claire;
         MASQUABLE.set(false);
         if RECREER.with(|r| r.replace(false)) {
@@ -226,8 +238,32 @@ unsafe extern "system" fn message(
                     let Ok(menu) = CreatePopupMenu() else {
                         return LRESULT(0);
                     };
+                    let (etat, bloque) = STATUT.get();
+                    let titre = match etat {
+                        _ if bloque => w!("Mise à jour nécessaire"),
+                        EtatPc::Pret => w!("Prêt"),
+                        EtatPc::Session => w!("En session"),
+                        EtatPc::Pause => w!("En pause"),
+                        EtatPc::Demarrage => w!("Démarrage"),
+                        _ => w!("Indisponible"),
+                    };
+                    let _ = AppendMenuW(menu, MF_STRING | MF_GRAYED, 0, titre);
+                    let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
                     let _ = AppendMenuW(menu, MF_STRING, 1, w!("Ouvrir Accio PC"));
-                    let _ = AppendMenuW(menu, MF_STRING, 2, w!("Réglages"));
+                    if !bloque {
+                        if etat == EtatPc::Pret {
+                            let _ = AppendMenuW(menu, MF_STRING, 4, w!("Associer un appareil"));
+                        }
+                        let _ = AppendMenuW(menu, MF_STRING, 2, w!("Réglages"));
+                        if matches!(etat, EtatPc::Pret | EtatPc::Pause) {
+                            let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
+                            if etat == EtatPc::Pause {
+                                let _ = AppendMenuW(menu, MF_STRING, 6, w!("Reprendre"));
+                            } else {
+                                let _ = AppendMenuW(menu, MF_STRING, 5, w!("Mettre en pause"));
+                            }
+                        }
+                    }
                     let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
                     let _ = AppendMenuW(menu, MF_STRING, 3, w!("Quitter"));
                     let mut p = POINT::default();
@@ -254,6 +290,12 @@ unsafe extern "system" fn message(
                 if choix == 2 {
                     REGLAGES.with(|r| r.set(true));
                 }
+            }
+            if choix == 4 {
+                ASSOCIATION.set(true);
+            }
+            if matches!(choix, 5 | 6) {
+                PAUSE.set(Some(choix == 5));
             }
             if choix == 3 {
                 let _ = slint::quit_event_loop();

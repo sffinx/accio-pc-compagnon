@@ -53,6 +53,8 @@ fn actualiser(e: &mut EtatApp, v: &Value) -> Result<(), String> {
     e.pc = match v["moteur"]["etat"].as_str() {
         _ if active => EtatPc::Session,
         Some("pret") => EtatPc::Pret,
+        Some("pause") => EtatPc::Pause,
+        Some("suspension") => EtatPc::Demarrage,
         Some("en_session") => EtatPc::Session,
         Some("demarrage" | "arrete") => EtatPc::Demarrage,
         _ => EtatPc::Indisponible,
@@ -307,6 +309,12 @@ fn commande(client: &Client, e: &mut EtatApp, c: Commande) -> Result<Option<Bref
             ("appareils.retirer", json!({"id":id}))
         }
         TerminerSession => ("session.terminer", json!({})),
+        MettreEnPause if e.pc == EtatPc::Pret => {
+            ("reglages.ecrire", json!({"cle":"pause","valeur":true}))
+        }
+        Reprendre if e.pc == EtatPc::Pause => {
+            ("reglages.ecrire", json!({"cle":"pause","valeur":false}))
+        }
         RechercherMaj => ("mise_a_jour.rechercher", json!({})),
         InstallerMaj => ("mise_a_jour.installer", json!({})),
         DeconnecterAcces => ("acces.deconnexion", json!({})),
@@ -473,9 +481,8 @@ pub fn ouvrir(association: bool, arriere_plan: bool) -> Result<(), String> {
     let (tx, rx) = mpsc::sync_channel(8);
     let (etat, entre) = mpsc::sync_channel(8);
     let surcharge = Rc::new(std::cell::Cell::new(false));
-    let ui = Rc::new(
-        Interface::nouvelle(Rc::new(Canal(tx, surcharge.clone()))).map_err(|e| e.to_string())?,
-    );
+    let canal = Rc::new(Canal(tx, surcharge.clone()));
+    let ui = Rc::new(Interface::nouvelle(canal.clone()).map_err(|e| e.to_string())?);
     ui.fenetre
         .set_texte_licences(include_str!("../../LICENSE").into());
     ui.appliquer(&initial());
@@ -545,6 +552,16 @@ pub fn ouvrir(association: bool, arriere_plan: bool) -> Result<(), String> {
                 return;
             };
             let (rappel, demande_association) = instance.demandes();
+            let demande_association = icone.demande_association() || demande_association;
+            if let Some(pause) = icone.demande_pause()
+                && !statut.1
+            {
+                canal.commande(if pause {
+                    Commande::MettreEnPause
+                } else {
+                    Commande::Reprendre
+                });
+            }
             if rappel || demande_association {
                 masquer = false;
                 icone.ouvrir();
