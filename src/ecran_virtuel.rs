@@ -1782,6 +1782,35 @@ fn configurer_pilote_installe(liste: HDEVINFO, info: &mut SP_DEVINFO_DATA) -> Re
     Ok(())
 }
 
+/// Une rotation ne doit jamais recréer un écran ni sélectionner un autre adaptateur.
+pub(crate) fn inf_ecran_au_repos() -> Result<String, String> {
+    let (liste, appareils) = peripheriques_ecran()?;
+    let [info] = appareils.as_slice() else {
+        return Err("Un seul écran virtuel installé est requis.".into());
+    };
+    if virtuel_actif()? {
+        return Err("L’écran virtuel est encore actif.".into());
+    }
+    inf_publie(liste.0, info).ok_or_else(|| "Paquet de l’écran virtuel introuvable.".into())
+}
+
+/// Installer uniquement sur le périphérique géré, y compris pour revenir à l’INF précédent.
+pub(crate) fn remplacer_au_repos(attendu: &str, inf: &Path) -> Result<(), String> {
+    let (liste, mut appareils) = peripheriques_ecran()?;
+    let [info] = appareils.as_mut_slice() else {
+        return Err("L’écran virtuel de cette installation est introuvable.".into());
+    };
+    if virtuel_actif()?
+        || !inf_publie(liste.0, info).is_some_and(|nom| nom.eq_ignore_ascii_case(attendu))
+    {
+        return Err("Le pilote ou l’état de l’écran a changé pendant la mise à jour.".into());
+    }
+    if installer_sans_activation(liste.0, info, inf)? {
+        return Err("Windows demande un redémarrage pour terminer le changement de pilote.".into());
+    }
+    Ok(())
+}
+
 fn installer_sans_activation(
     liste: HDEVINFO,
     info: &mut SP_DEVINFO_DATA,

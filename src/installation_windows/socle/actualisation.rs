@@ -93,7 +93,7 @@ fn pilotes_compatibles(actif: &Manifeste, futur: &Manifeste) -> bool {
         && actif.editeurs == futur.editeurs
 }
 
-fn version(
+pub(super) fn version(
     versions: &Path,
     sequence: u64,
     windows: u32,
@@ -121,6 +121,9 @@ pub(super) fn nettoyer(
     windows: u32,
     cles: ClesPublication<'_>,
 ) -> Result<(), String> {
+    if etat.retrait_pilote {
+        return Err("Terminez le renouvellement du pilote avec l’installateur.".into());
+    }
     let Some(n) = etat.nettoyage else {
         return Ok(());
     };
@@ -242,6 +245,7 @@ pub(super) fn depuis_installateur(
     source: &Path,
     paquet: &PaquetVerifie,
     etat: &Etat,
+    accord: Option<&str>,
 ) -> Result<(), String> {
     let versions = lieux.programmes.join("Versions");
     let windows = crate::materiel::version_windows()?.build;
@@ -255,7 +259,14 @@ pub(super) fn depuis_installateur(
         return Err("Mise à niveau ancienne ou déjà refusée.".into());
     }
     if !pilotes_compatibles(courant.manifeste(), m) {
-        return Err("Changement de pilote ou d’éditeur. Renouvellement séparé requis.".into());
+        super::renouvellement::autoriser(courant.manifeste(), m, etat, accord)?;
+    } else if let Some(empreinte) = accord
+        && !etat
+            .certificat_alpha
+            .as_ref()
+            .is_some_and(|c| c.eq_ignore_ascii_case(empreinte))
+    {
+        return Err("Le consentement ne correspond pas à cette installation.".into());
     }
     if let Some(t) = &etat.transition {
         if t.sequence != m.sequence {
@@ -271,7 +282,7 @@ pub(super) fn depuis_installateur(
         crate::mises_a_jour::telechargement::memoriser(&cache, paquet, cles, windows)?;
         paquet.preparer_version(source, &cache)?;
     }
-    let resultat = activer_sous_verrou(lieux, cles)?;
+    let resultat = activer_avec_accord(lieux, cles, accord)?;
     let apres = Etat::lire(&versions.join("installation.json"))?;
     if apres.sequence != m.sequence || apres.transition.is_some() {
         return Err(resultat.into());
@@ -282,6 +293,14 @@ pub(super) fn depuis_installateur(
 fn activer_sous_verrou(
     lieux: &dossiers::Emplacements,
     cles: ClesPublication<'_>,
+) -> Result<&'static str, String> {
+    activer_avec_accord(lieux, cles, None)
+}
+
+fn activer_avec_accord(
+    lieux: &dossiers::Emplacements,
+    cles: ClesPublication<'_>,
+    accord: Option<&str>,
 ) -> Result<&'static str, String> {
     let versions = lieux.programmes.join("Versions");
     let inventaire = versions.join("installation.json");
@@ -319,11 +338,14 @@ fn activer_sous_verrou(
     {
         return Err("Séquence ancienne ou déjà refusée par le service.".into());
     }
-    if !pilotes_compatibles(ancienne.manifeste(), nouvelle.manifeste()) {
-        return Err(
-            "Cette version nécessite une installation des pilotes ou des composants du moteur."
-                .into(),
-        );
+    let renouveler = !pilotes_compatibles(ancienne.manifeste(), nouvelle.manifeste());
+    if renouveler {
+        super::renouvellement::autoriser(
+            ancienne.manifeste(),
+            nouvelle.manifeste(),
+            &etat,
+            accord,
+        )?;
     }
     let source = cache.join(sequence.to_string());
     let cible = versions.join(sequence.to_string());
@@ -374,6 +396,17 @@ fn activer_sous_verrou(
     let Some(reservation) = reservation else {
         return Ok("Diffusion en cours. Version en attente.");
     };
+    let rotation = if renouveler {
+        Some(super::renouvellement::Rotation::ouvrir(
+            &versions,
+            ancienne.manifeste(),
+            nouvelle.manifeste(),
+            &reservation,
+            transition.bascule_commencee,
+        )?)
+    } else {
+        None
+    };
     if !transition.bascule_commencee {
         etat.transition = Some(Transition {
             bascule_commencee: true,
@@ -381,13 +414,37 @@ fn activer_sous_verrou(
         });
         etat.garder(&inventaire)?;
     }
-    service.basculer(
-        &candidate.configuration,
-        &pare_feu.regles,
-        &futur.regles,
-        &reservation,
-        transition.bascule_commencee,
-    )?;
+    let annuler_pilote = |erreur: String| -> String {
+        if let Some(r) = &rotation
+            && let Err(e) = r.annuler()
+        {
+            return format!("{erreur} Rétablissement du pilote à reprendre : {e}");
+        }
+        erreur
+    };
+    if let Some(r) = &rotation {
+        if transition.bascule_commencee {
+            r.annuler()?;
+        } else if let Err(erreur) = r.appliquer() {
+            // Le service n’a pas encore changé. Après un retour complet, une panne
+            // locale ne doit pas interdire définitivement ce paquet signé.
+            r.annuler()
+                .map_err(|e| format!("{erreur} Rétablissement du pilote à reprendre : {e}"))?;
+            etat.transition = None;
+            etat.nettoyage = transition.creee.then_some(sequence);
+            etat.garder(&inventaire)?;
+            return Err(format!("{erreur} Pilote précédent rétabli."));
+        }
+    }
+    service
+        .basculer(
+            &candidate.configuration,
+            &pare_feu.regles,
+            &futur.regles,
+            &reservation,
+            transition.bascule_commencee,
+        )
+        .map_err(annuler_pilote)?;
     let tache = |v: u64, actif| {
         crate::installation_windows::tache::Tache::nouvelle(
             &versions.join(v.to_string()),
@@ -414,18 +471,31 @@ fn activer_sous_verrou(
                     &reservation,
                     true,
                 )
-                .map_err(|e| format!("{erreur} Rétablissement du service impossible : {e}"))?;
-            return Err(format!("{erreur} Version précédente redémarrée."));
+                .map_err(|e| {
+                    annuler_pilote(format!(
+                        "{erreur} Rétablissement du service impossible : {e}"
+                    ))
+                })?;
+            return Err(annuler_pilote(format!(
+                "{erreur} Version précédente redémarrée."
+            )));
         }
         etat.nettoyage = etat.version_creee.then_some(etat.sequence);
         etat.sequence = sequence;
         etat.version_creee = transition.creee;
+        if rotation.is_some() {
+            etat.certificat_alpha = accord.map(str::to_ascii_lowercase);
+            etat.retrait_pilote = true;
+        }
     }
     etat.transition = None;
     etat.garder(&inventaire)?;
     if transition.bascule_commencee {
         Ok("Bascule interrompue. Version précédente rétablie.")
     } else {
+        if let Some(r) = rotation {
+            r.terminer(&versions, &mut etat)?;
+        }
         Ok("Version activée.")
     }
 }

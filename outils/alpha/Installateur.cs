@@ -190,11 +190,15 @@ internal static class Installateur
             using (var p = Process.Start(info)) {
                 bool termine = false, socleTermine = false, effacer = false;
                 string marqueur = Parametres.Compagnon + (retrait ? "-retrait" : "-pose");
-                bool interrompu, redemarrageRequis = false;
-                using (var cle = Registry.CurrentUser.OpenSubKey(Reprise))
+                bool interrompu, garder = false, redemarrageRequis = false;
+                using (var cle = Registry.CurrentUser.OpenSubKey(Reprise)) {
                     interrompu = cle != null && (string)cle.GetValue("Paquet") == marqueur;
+                    // Une indication de reprise ne déclenche jamais une opération.
+                    // En cas d’ancien reçu incomplet, reproposer de conserver les appareils.
+                    if (interrompu && retrait) garder = !Object.Equals(0, cle.GetValue("Garder"));
+                }
                 p.StandardInput.AutoFlush = true;
-                if (interrompu) p.StandardInput.WriteLine("reprise");
+                if (interrompu) p.StandardInput.WriteLine(garder ? "reprise-garder" : "reprise");
                 string ordre;
                 while ((ordre = p.StandardOutput.ReadLine()) != null) {
                     if (ordre == "fermer") break;
@@ -224,8 +228,11 @@ internal static class Installateur
                             p.StandardInput.WriteLine("session"); continue;
                         }
                         // Cette indication du profil ne donne aucun droit au prochain lancement.
-                        using (var cle = Registry.CurrentUser.CreateSubKey(Reprise))
+                        using (var cle = Registry.CurrentUser.CreateSubKey(Reprise)) {
+                            if (retrait) cle.SetValue("Garder", ordre == "retirer" ? 1 : 0, RegistryValueKind.DWord);
                             cle.SetValue("Paquet", marqueur);
+                            cle.Flush();
+                        }
                         int code;
                         try {
                             var elevation = new ProcessStartInfo(Application.ExecutablePath, "--administrer " + ordre + " " + Parametres.Certificat) {

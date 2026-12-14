@@ -40,6 +40,12 @@ impl Assistant {
         let retrait = e.mode == Mode::Desinstallation;
         e.ecran = match message {
             "refus" => Ecran::AccordRefuse,
+            "reprise-garder" if retrait => {
+                if let Some(ui) = self.interface.borrow().upgrade() {
+                    ui.fenetre.set_garder_appareils(true);
+                }
+                Ecran::Reprise
+            }
             "reprise" => Ecran::Reprise,
             "autorisation" => Ecran::AttenteAccord,
             "socle" | "profil" => {
@@ -253,6 +259,34 @@ mod tests {
         assert_eq!(choisir(&mut e, Action::Politique(true), true), None);
         assert_eq!(choisir(&mut e, Action::Fermer, true), None);
     }
+    #[test]
+    fn reprise_du_retrait_redemande_confirmation_avant_de_toucher_aux_donnees() {
+        let mut e = initial(Mode::Desinstallation, 0);
+        e.ecran = Ecran::Reprise;
+        assert_eq!(
+            choisir(
+                &mut e,
+                Action::Desinstaller {
+                    garder_appareils: false
+                },
+                false
+            ),
+            None
+        );
+        assert_eq!(choisir(&mut e, Action::Reessayer, false), None);
+        assert_eq!(e.ecran, Ecran::ConfirmerDesinstallation);
+        assert_eq!(
+            choisir(
+                &mut e,
+                Action::Desinstaller {
+                    garder_appareils: true
+                },
+                false
+            ),
+            Some("retirer")
+        );
+    }
+
     #[test]
     fn retrait_garde_ou_supprime_sur_confirmation_uniquement() {
         for (garder, ordre) in [(true, "retirer"), (false, "effacer")] {

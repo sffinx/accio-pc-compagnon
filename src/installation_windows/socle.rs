@@ -12,6 +12,7 @@ use std::path::{Path, PathBuf};
 use windows::Win32::Storage::FileSystem::FILE_FLAG_DELETE_ON_CLOSE;
 
 pub mod actualisation;
+mod renouvellement;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -44,6 +45,8 @@ struct Etat {
     refusee: u64,
     #[serde(default)]
     nettoyage: Option<u64>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    retrait_pilote: bool,
     composants: Vec<Recu>,
 }
 
@@ -70,6 +73,7 @@ impl Etat {
             transition: None,
             refusee: 0,
             nettoyage: None,
+            retrait_pilote: false,
             composants: Vec::new(),
         }
     }
@@ -559,6 +563,11 @@ pub(crate) fn installer_verifie(
     } else {
         Etat::lire(&inventaire)?
     };
+    renouvellement::reprendre_retrait(lieux, &mut etat)?;
+    if etat.sequence != sequence {
+        actualisation::depuis_installateur(lieux, source, paquet, &etat, consentement)?;
+        return Ok(());
+    }
     if let Some(empreinte) = consentement
         && !etat
             .certificat_alpha
@@ -566,10 +575,6 @@ pub(crate) fn installer_verifie(
             .is_some_and(|c| c.eq_ignore_ascii_case(empreinte))
     {
         return Err("Le consentement ne correspond pas à cette installation.".into());
-    }
-    if etat.sequence != sequence {
-        actualisation::depuis_installateur(lieux, source, paquet, &etat)?;
-        return Ok(());
     }
     if etat.retrait_version || etat.transition.is_some() {
         return Err("Une opération précédente doit être terminée avant la réparation.".into());
@@ -612,6 +617,7 @@ pub fn retirer(supprimer_donnees: bool, suivre: &mut dyn FnMut(Progression)) -> 
     if etat.transition.is_some() {
         return Err("Bascule en attente : terminez sa reprise avant le retrait.".into());
     }
+    renouvellement::reprendre_retrait(&lieux, &mut etat)?;
     actualisation::nettoyer(
         &versions,
         &mut etat,
