@@ -34,8 +34,14 @@ pub fn offre_installee() -> Result<Option<Offre>, String> {
         return Ok(None);
     }
     let windows = crate::materiel::version_windows()?.build;
-    let mut offre = offre_dans(version, &versions, windows, crate::mises_a_jour::CLES)?;
     let etat = Etat::lire(&versions.join("installation.json"))?;
+    let mut offre = offre_dans(
+        version,
+        &versions,
+        windows,
+        crate::mises_a_jour::CLES,
+        etat.refusee,
+    )?;
     if etat.verifier_installation_complete().is_ok()
         && version == versions.join(etat.sequence.to_string())
     {
@@ -49,6 +55,7 @@ fn offre_dans(
     versions: &Path,
     windows: u32,
     cles: ClesPublication<'_>,
+    refusee: u64,
 ) -> Result<Offre, String> {
     let actif = crate::mises_a_jour::lire_manifeste_depuis(
         version,
@@ -84,6 +91,12 @@ fn offre_dans(
                 // Le reçu signé impose immédiatement le minimum, même après une coupure.
                 // Seul le renommage final de la préparation rend l’activation possible.
                 offre.obligatoire = nouveau.obligatoire_pour(m.version);
+                // Après un retour arrière, garder le minimum signé. Le bouton
+                // « Réessayer » doit rechercher une correction, sans réactiver ce paquet.
+                if nouveau.sequence <= refusee {
+                    offre.erreur = true;
+                    return Ok(offre);
+                }
                 let cible = cache.join(nouveau.sequence.to_string());
                 if existe(&cible)? {
                     fichiers::ordinaire(&cible, true)?;
@@ -540,7 +553,8 @@ mod tests {
         let service = versions.join("2");
         let cle = cle();
         let windows = 26100;
-        let lire = || offre_dans(&service, &versions, windows, cle.cles());
+        let lire_apres = |refusee| offre_dans(&service, &versions, windows, cle.cles(), refusee);
+        let lire = || lire_apres(0);
         let signer = |dossier: &Path, m: &Manifeste| -> Result<(), String> {
             let json = serde_json::to_vec(m).map_err(|e| e.to_string())?;
             fs::write(dossier.join("manifeste.sig"), cle.sign(&json)).map_err(|e| e.to_string())?;
@@ -608,6 +622,12 @@ mod tests {
             fs::create_dir(&cible).map_err(|e| e.to_string())?;
             let offre = lire()?;
             assert!(!offre.erreur && !offre.preparation);
+            for refusee in [m.sequence, m.sequence + 1] {
+                let bloquee = lire_apres(refusee)?;
+                assert_eq!(bloquee.obligatoire, obligatoire);
+                assert!(bloquee.erreur && !bloquee.preparation && bloquee.nouvelle.is_none());
+            }
+            assert_eq!(lire_apres(m.sequence - 1)?, offre);
             fs::remove_dir(cible).map_err(|e| e.to_string())?;
             assert_eq!(offre.version, "0.2.0");
             assert_eq!(offre.nouvelle.as_deref(), Some("0.3.0"));
