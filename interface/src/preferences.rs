@@ -89,7 +89,7 @@ pub fn politique(choix: bool) -> Result<(), String> {
 }
 
 // Aucune inscription si on lance une copie de développement ou un aperçu.
-pub fn demarrage(actif: bool) -> Result<(), String> {
+fn commande_demarrage() -> Result<String, String> {
     if valeur(RETRAIT, "Proprietaire")?.as_deref() != Some("Sffinx.AccioPC.1") {
         return Err("Installation requise.".into());
     }
@@ -101,16 +101,34 @@ pub fn demarrage(actif: bool) -> Result<(), String> {
     {
         return Err("Emplacement du bureau inconnu.".into());
     }
-    let attendu = format!(
+    Ok(format!(
         "\"{}\" --notification",
         exe.to_str().ok_or("Chemin illisible.")?
-    );
-    let existant = valeur(DEMARRAGE, "Sffinx.AccioPC")?;
-    if existant.as_ref().is_some_and(|s| s != &attendu) {
-        return Err("Une autre entrée de démarrage existe.".into());
+    ))
+}
+
+fn verifier_demarrage(attendu: &str, entree: Option<&str>) -> Result<bool, String> {
+    match entree {
+        None => Ok(false),
+        Some(s) if s == attendu => Ok(true),
+        Some(_) => Err("Une autre entrée de démarrage existe.".into()),
     }
-    if actif == existant.is_some() {
-        return Ok(());
+}
+
+fn lire_demarrage(attendu: &str) -> Result<bool, String> {
+    verifier_demarrage(attendu, valeur(DEMARRAGE, "Sffinx.AccioPC")?.as_deref())
+}
+
+pub fn demarrage_actif() -> Result<bool, String> {
+    lire_demarrage(&commande_demarrage()?)
+}
+
+/// Renvoie l’état réel du compte avant l’écriture pour pouvoir annuler la modification.
+pub fn demarrage(actif: bool) -> Result<bool, String> {
+    let attendu = commande_demarrage()?;
+    let precedent = lire_demarrage(&attendu)?;
+    if actif == precedent {
+        return Ok(precedent);
     }
     let cle = HSTRING::from(DEMARRAGE);
     let texte = HSTRING::from(attendu.as_str());
@@ -130,5 +148,21 @@ pub fn demarrage(actif: bool) -> Result<(), String> {
         }
     }
     .ok()
-    .map_err(|e| format!("Démarrage automatique : {e}"))
+    .map_err(|e| format!("Démarrage automatique : {e}"))?;
+    Ok(precedent)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn le_demarrage_appartient_au_compte_et_a_sa_commande_exacte() {
+        let attendu = r#""C:\Essai\Accio PC\bureau.exe" --notification"#;
+        assert_eq!(verifier_demarrage(attendu, None), Ok(false));
+        assert_eq!(verifier_demarrage(attendu, Some(attendu)), Ok(true));
+        for commande in ["", "autre.exe", r#""C:\Essai\Accio PC\bureau.exe""#] {
+            assert!(verifier_demarrage(attendu, Some(commande)).is_err());
+        }
+    }
 }

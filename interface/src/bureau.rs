@@ -116,7 +116,7 @@ fn actualiser(e: &mut EtatApp, v: &Value) -> Result<(), String> {
         }
     }
     let r = &v["reglages"];
-    e.reglages.demarrer_avec_windows = r["demarrage_avec_windows"].as_bool() == Some(true);
+    // Le service est partagé. Seul le compte connaît son inscription dans Windows.
     e.reglages.maj_auto = r["mises_a_jour_auto"].as_bool() == Some(true);
     if let Some(m) = v["mise_a_jour"].as_object() {
         e.maj.version = m
@@ -318,10 +318,6 @@ fn commande(client: &Client, e: &mut EtatApp, c: Commande) -> Result<Option<Bref
     if !e.autorise(&c) {
         return Err("Mise à jour nécessaire.".into());
     }
-    if matches!(c, PageOuverte(Page::Reglages)) {
-        // Aucun bouton actif tant que la copie de maintenance et Windows n’ont pas répondu.
-        e.reglages.protection = etat_politique(client, e);
-    }
     let mut retour = None;
     let (nom, params) = match c {
         ActiverAcces | ProlongerAcces => {
@@ -334,8 +330,19 @@ fn commande(client: &Client, e: &mut EtatApp, c: Commande) -> Result<Option<Bref
             return Ok(Some(Bref::RapportEnvoye));
         }
         PageOuverte(Page::Association) | NouveauCode => ("association.demarrer", json!({})),
-        PageOuverte(_) if e.association.take().is_some() => ("association.annuler", json!({})),
-        PageOuverte(_) => return Ok(None),
+        PageOuverte(page) => {
+            // Quitter l’association avant tout autre accès au service ou au registre.
+            if e.association.take().is_some() {
+                demander(client, e, "association.annuler", json!({}))?;
+            }
+            if matches!(page, Page::Reglages) {
+                e.reglages.protection = etat_politique(client, e);
+                if preferences::maintenance_disponible() {
+                    e.reglages.demarrer_avec_windows = preferences::demarrage_actif()?;
+                }
+            }
+            return Ok(None);
+        }
         RenommerPc(nom) => ("reglages.ecrire", json!({"cle":"nom_pc","valeur":nom})),
         RenommerAppareil { id, nom } => (
             "reglages.ecrire",
@@ -359,8 +366,7 @@ fn commande(client: &Client, e: &mut EtatApp, c: Commande) -> Result<Option<Bref
         }
         Reinitialiser { garder } => {
             let appareils: Vec<_> = e.appareils.iter().map(|a| a.id.clone()).collect();
-            let precedent = e.reglages.demarrer_avec_windows;
-            preferences::demarrage(true)?;
+            let precedent = preferences::demarrage(true)?;
             if let Err(erreur) = demander(
                 client,
                 e,
@@ -368,8 +374,10 @@ fn commande(client: &Client, e: &mut EtatApp, c: Commande) -> Result<Option<Bref
                 json!({"garder":garder,"appareils":appareils}),
             ) {
                 preferences::demarrage(precedent)?;
+                e.reglages.demarrer_avec_windows = precedent;
                 return Err(erreur);
             }
+            e.reglages.demarrer_avec_windows = true;
             preferences::enregistrer("Icone", 1)?;
             e.reglages.icone_notification = true;
             preferences::enregistrer("Apparence", 0)?;
@@ -380,8 +388,7 @@ fn commande(client: &Client, e: &mut EtatApp, c: Commande) -> Result<Option<Bref
         InstallerMaj => ("mise_a_jour.installer", json!({})),
         DeconnecterAcces => ("acces.deconnexion", json!({})),
         Reglage(ReglageModifie::DemarrerAvecWindows(v)) => {
-            let precedent = e.reglages.demarrer_avec_windows;
-            preferences::demarrage(v)?;
+            let precedent = preferences::demarrage(v)?;
             if let Err(erreur) = demander(
                 client,
                 e,
@@ -389,6 +396,7 @@ fn commande(client: &Client, e: &mut EtatApp, c: Commande) -> Result<Option<Bref
                 json!({"cle":"demarrage_avec_windows","valeur":v}),
             ) {
                 preferences::demarrage(precedent)?;
+                e.reglages.demarrer_avec_windows = precedent;
                 return Err(erreur);
             }
             e.reglages.demarrer_avec_windows = v;
@@ -426,8 +434,8 @@ fn commande(client: &Client, e: &mut EtatApp, c: Commande) -> Result<Option<Bref
             return Ok(None);
         }
         Desinstaller if e.session.is_none() && e.pc != EtatPc::Session => {
+            // L’assistant ferme le bureau seulement après une opération système réussie.
             preferences::maintenance(true)?;
-            slint::quit_event_loop().map_err(|e| e.to_string())?;
             return Ok(None);
         }
         Reparer if e.session.is_none() && e.pc != EtatPc::Session => {
@@ -473,6 +481,11 @@ fn suivre(
     };
     let mut etat = initial();
     preferences::lire(&mut etat.reglages);
+    if preferences::maintenance_disponible()
+        && let Ok(actif) = preferences::demarrage_actif()
+    {
+        etat.reglages.demarrer_avec_windows = actif;
+    }
     loop {
         if let Ok((client, version)) = connecter() {
             etat.maj.version = version;
@@ -546,8 +559,7 @@ fn suivre(
                     && etat.autorise(&c)
                 {
                     if preferences::maintenance(matches!(c, Commande::Desinstaller)).is_ok() {
-                        let _ = slint::quit_event_loop();
-                        return;
+                        continue;
                     }
                     Bref::MaintenanceIndisponible
                 } else {
@@ -765,6 +777,20 @@ mod tests {
         assert_eq!(e.maj.etat, EtatMaj::Erreur);
         assert!(e.autorise(&Commande::RechercherMaj));
         assert!(!e.autorise(&Commande::NouveauCode));
+        Ok(())
+    }
+
+    #[test]
+    fn un_evenement_du_service_ne_change_pas_le_demarrage_du_compte() -> Result<(), String> {
+        for actif in [false, true] {
+            let mut e = initial();
+            e.reglages.demarrer_avec_windows = actif;
+            let v = json!({"session":{"active":false},"appareils":[],"moteur":{"etat":"pret"},
+                "reglages":{"demarrage_avec_windows":!actif,"mises_a_jour_auto":true}});
+            actualiser(&mut e, &v)?;
+            assert_eq!(e.reglages.demarrer_avec_windows, actif);
+            assert!(e.reglages.maj_auto);
+        }
         Ok(())
     }
 
