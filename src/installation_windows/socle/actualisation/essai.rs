@@ -2,7 +2,34 @@
 use super::*;
 use crate::installation::{Composant, Recu};
 use crate::mises_a_jour::tests::{CleEssai, cle as cle_essai};
+use crate::moteur::natif::Natif;
 use std::os::windows::fs::OpenOptionsExt;
+use std::time::{Duration, Instant};
+
+// Le canal du bureau refuse la session 0 de PowerShell Direct. Vérifier le moteur
+// du profil isolé comme le service, avec son certificat et son jeton locaux.
+fn attendre_moteur(espace: &Path, base: u16) -> Result<(), String> {
+    let profil = espace.join("Moteur/Punktfunk");
+    let port = crate::ports::port(base, crate::ports::ECART_ADMINISTRATION)
+        .ok_or("Port du moteur de test invalide.")?;
+    let fin = Instant::now() + Duration::from_secs(90);
+    loop {
+        let etat = Natif::charger(&profil, port).and_then(|moteur| {
+            moteur.appareils()?;
+            moteur.sessions()
+        });
+        match etat {
+            Ok(sessions) if sessions.is_empty() => return Ok(()),
+            Ok(_) => return Err("Diffusion inattendue sur le moteur de test.".into()),
+            Err(e) if Instant::now() >= fin => {
+                return Err(format!(
+                    "Moteur de test indisponible après 90 secondes : {e}"
+                ));
+            }
+            Err(_) => std::thread::sleep(Duration::from_millis(250)),
+        }
+    }
+}
 
 fn poser(source: &Path, dossier: &Path, m: &Manifeste, cle: &CleEssai) -> Result<(), String> {
     std::fs::create_dir(dossier).map_err(|e| e.to_string())?;
@@ -81,7 +108,7 @@ fn activation_et_reprise_windows() -> Result<(), String> {
         )?
         .recu();
         std::fs::write(cache.join("dernier-manifeste"), recu).map_err(|e| e.to_string())?;
-        crate::installation_windows::essai::moteur_pret()?;
+        attendre_moteur(&espace, base)?;
         let flux = std::fs::OpenOptions::new()
             .read(true)
             .write(true)
@@ -106,11 +133,11 @@ fn activation_et_reprise_windows() -> Result<(), String> {
         if !candidate.present()? || !futur.present()? || !suivante.present()? {
             return Err("Service, règles ou tâche du candidat absents.".into());
         }
-        crate::installation_windows::essai::moteur_pret()?;
+        attendre_moteur(&espace, base)?;
         assert_eq!(Etat::lire(&inventaire)?.sequence, 5);
         interrompu.garder(&inventaire)?;
         assert!(activer_dans(&lieux, publique)?.contains("Version précédente rétablie"));
-        crate::installation_windows::essai::moteur_pret()?;
+        attendre_moteur(&espace, base)?;
         let relu = Etat::lire(&inventaire)?;
         assert!(service.present()? && feu.present()?);
         assert!(relu.sequence == 4 && relu.refusee == 5 && relu.transition.is_none());
