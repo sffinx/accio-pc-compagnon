@@ -120,3 +120,69 @@ impl Rendu {
         Ok(())
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::contrat::{
+        ActionInstallation as Action, EcranInstallation as Ecran, ModeInstallation,
+        MoteurInstallation,
+    };
+    use crate::liaison::InterfaceInstallation;
+    use slint::platform::PointerEventButton;
+    use slint::{ComponentHandle, LogicalPosition};
+
+    #[derive(Default)]
+    struct Observateur(RefCell<Vec<Action>>);
+
+    impl MoteurInstallation for Observateur {
+        fn action(&self, action: Action) {
+            self.0.borrow_mut().push(action);
+        }
+    }
+
+    #[test]
+    fn chaque_ecran_reagit_au_premier_clic() -> Result<(), String> {
+        let rendu = Rendu::installer()?;
+        let actions = Rc::new(Observateur::default());
+        let ui = InterfaceInstallation::nouvelle(actions.clone()).map_err(|e| e.to_string())?;
+        let fenetre = ui.fenetre.window();
+        ui.fenetre.show().map_err(|e| e.to_string())?;
+        fenetre.set_size(PhysicalSize::new(600, 440));
+        let bouton = PointerEventButton::Left;
+        for (ecran, x, y, attendu) in [
+            (Ecran::Bienvenue, 300.0, 284.0, Action::Lancer),
+            (
+                Ecran::AccordCertificat,
+                248.0,
+                326.0,
+                Action::AccepterCertificat,
+            ),
+            (
+                Ecran::AccordPolitique,
+                248.0,
+                316.0,
+                Action::Politique(false),
+            ),
+        ] {
+            ui.appliquer(&crate::simulation::installation(
+                ModeInstallation::Installation,
+                ecran,
+            ));
+            rendu.avancer(Duration::from_secs(1));
+            let position = LogicalPosition::new(x, y);
+            fenetre.dispatch_event(WindowEvent::PointerMoved { position });
+            fenetre.dispatch_event(WindowEvent::PointerPressed {
+                position,
+                button: bouton,
+            });
+            assert!(actions.0.borrow().is_empty());
+            fenetre.dispatch_event(WindowEvent::PointerReleased {
+                position,
+                button: bouton,
+            });
+            assert_eq!(actions.0.take(), [attendu]);
+        }
+        Ok(())
+    }
+}

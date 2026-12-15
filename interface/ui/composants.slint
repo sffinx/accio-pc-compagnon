@@ -30,6 +30,8 @@ component Anneau inherits Rectangle {
     border-color: Palette.texte;
 }
 
+// Le FocusScope superposé sert au clavier. S’il consomme la première pression,
+// la zone de clic reçoit seulement le relâchement. Le clic validé donne le focus.
 export component Bouton inherits Rectangle {
     in property <string> texte;
     in property <StyleBouton> style: StyleBouton.principal;
@@ -102,10 +104,12 @@ export component Bouton inherits Rectangle {
         enabled: actif;
         mouse-cursor: pointer;
         clicked => {
+            fs.focus();
             clic();
         }
     }
     fs := FocusScope {
+        focus-on-click: false;
         enabled: actif;
         key-pressed(e) => {
             if e.text == Key.Return || e.text == " " {
@@ -156,10 +160,12 @@ export component BoutonIcone inherits Rectangle {
     zone := TouchArea {
         mouse-cursor: pointer;
         clicked => {
+            fs.focus();
             clic();
         }
     }
     fs := FocusScope {
+        focus-on-click: false;
         key-pressed(e) => {
             if e.text == Key.Return || e.text == " " {
                 clic();
@@ -239,6 +245,7 @@ export component Ligne inherits Rectangle {
         enabled: cliquable;
         mouse-cursor: cliquable ? MouseCursor.pointer : MouseCursor.default;
         clicked => {
+            fs.focus();
             clic();
         }
     }
@@ -305,6 +312,7 @@ export component Ligne inherits Rectangle {
         }
     }
     fs := FocusScope {
+        focus-on-click: false;
         enabled: cliquable;
         key-pressed(e) => {
             if e.text == Key.Return || e.text == " " {
@@ -360,10 +368,12 @@ export component Interrupteur inherits Rectangle {
     TouchArea {
         mouse-cursor: pointer;
         clicked => {
+            fs.focus();
             basculer();
         }
     }
     fs := FocusScope {
+        focus-on-click: false;
         key-pressed(e) => {
             if e.text == " " || e.text == Key.Return {
                 basculer();
@@ -487,10 +497,12 @@ export component Selecteur inherits Rectangle {
     TouchArea {
         mouse-cursor: pointer;
         clicked => {
+            fs.focus();
             liste.show();
         }
     }
     fs := FocusScope {
+        focus-on-click: false;
         key-pressed(e) => {
             if e.text == " " || e.text == Key.Return || e.text == Key.DownArrow {
                 liste.show();
@@ -723,6 +735,7 @@ export component Dialogue inherits Rectangle {
         }
     }
     fs := FocusScope {
+        focus-on-click: false;
         key-pressed(e) => {
             if e.text == Key.Escape {
                 fermer();
