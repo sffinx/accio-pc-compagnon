@@ -10,6 +10,14 @@
 - L’action élevée reçoit un ordre fermé et l’empreinte publique prévue par l’assembleur. Elle extrait sa propre copie dans Program Files, vérifie le paquet et ne s’occupe que du système. La copie du compte, les préférences et l’entrée de désinstallation appartiennent au processus initial. Si la copie échoue, `reprendre-profil` ne relance pas l’action élevée. Un marqueur du compte indique une interruption au prochain lancement, sans autoriser une opération.
 - La fenêtre de retrait demande une confirmation. Une annulation laisse le bureau ouvert. L’assistant demande sa fermeture lorsque le système a accepté la maintenance et que la copie du compte doit être modifiée. La conservation des associations et réglages se choisit avant le retrait. Une session active diffère la maintenance. Le profil de diffusion et le verrou de session du moteur sont vérifiés en plus du verrou du service.
 
+## Retrait depuis Paramètres
+
+L’exécutable inscrit dans Windows ouvre une copie temporaire contrôlée par empreinte. Tant que la partie système n’a pas abouti, il reste chargé et efface cette copie à la fermeture de l’assistant. Si Windows demande de redémarrer, le choix de conservation est mémorisé. Une nouvelle confirmation est nécessaire pour reprendre après le redémarrage. Le marqueur du profil ne donne aucun droit.
+
+Après le retrait du service et des pilotes gérés, le lanceur doit quitter avant que le compte puisse retirer sa propre entrée et son programme de maintenance. L’assistant confie alors la suppression de sa copie à `FinRetrait`, intégré au même EXE. Cet auxiliaire sans élévation vérifie la session, le processus, le nom attendu et l’empreinte échangée avec l’assistant. Il maintient le fichier ouvert jusqu’à la fin du processus. Aucun chemin du profil ne passe au programme élevé.
+
+L’auxiliaire est créé sans écrasement dans Program Files. Seul ce petit fichier est inscrit pour suppression au prochain démarrage par [MoveFileEx](https://learn.microsoft.com/en-us/windows/win32/api/winbase/nf-winbase-movefileexw). Il ne s’exécute pas au démarrage. Aucun redémarrage n’est imposé pour le supprimer.
+
 ## Mise à jour du service et du bureau
 
 Le reçu hybride rend immédiatement applicable la version minimale signée. Une coupure laisse le minimum en vigueur. Le bouton de reprise relance la recherche tant que le répertoire final du paquet est absent. Le service vérifie le contenu avant de changer de version.

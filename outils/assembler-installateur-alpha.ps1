@@ -45,7 +45,21 @@ try {
     $cert = $req.CreateSelfSigned([DateTimeOffset]::UtcNow.AddMinutes(-5),[DateTimeOffset]::UtcNow.AddYears(2))
     $cer = Join-Path $temp.FullName 'assemblage.cer'
     [IO.File]::WriteAllBytes($cer,$cert.RawData)
+    $csc = Join-Path $env:WINDIR 'Microsoft.NET/Framework64/v4.0.30319/csc.exe'
+    $fin = Join-Path $temp.FullName 'FinRetrait.exe'
+    $compilation = [Diagnostics.ProcessStartInfo]::new($csc)
+    $compilation.UseShellExecute = $false
+    $compilation.CreateNoWindow = $true
+    foreach ($argu in '/nologo','/target:winexe','/platform:x64','/optimize+','/utf8output','/codepage:65001',
+        '/reference:System.Windows.Forms.dll',('/out:' + $fin),('/win32manifest:' + (Join-Path $PSScriptRoot 'alpha/installation.manifest')),
+        (Join-Path $PSScriptRoot 'alpha/FinRetrait.cs')) {
+        $compilation.ArgumentList.Add($argu)
+    }
+    $proc = [Diagnostics.Process]::Start($compilation)
+    try { $proc.WaitForExit(); if ($proc.ExitCode) { throw 'Échec de compilation du composant de retrait.' } }
+    finally { $proc.Dispose() }
     $binaires = @($m.fichiers.chemin | Where-Object { [IO.Path]::GetExtension($_) -in '.exe','.dll','.sys','.msi' } | ForEach-Object { Join-Path $racine $_ })
+    $binaires += $fin
     $version = [version]::new($m.version[0],$m.version[1],$m.version[2],0)
     & (Join-Path $PSScriptRoot 'alpha/construire-politique.ps1') -Binaires $binaires -Certificat $cer -Dossier $temp.FullName -Version $version
     $archive = [IO.Compression.ZipFile]::Open($zip, [IO.Compression.ZipArchiveMode]::Create)
@@ -57,10 +71,10 @@ try {
     $code = 'internal static class Parametres { public const string Certificat = "' + $certificat[0].sha256.ToUpperInvariant() +
         '"; public const string Compagnon = "' + $compagnon[0].sha256.ToUpperInvariant() +
         '"; public const string Interface = "' + $bureau[0].sha256.ToUpperInvariant() +
+        '"; public const string FinRetrait = "' + (Get-FileHash -LiteralPath $fin).Hash +
         '"; public const string Version = "' + ($m.version -join '.') +
         '"; public const long Taille = ' + $taille.ToString([Globalization.CultureInfo]::InvariantCulture) + 'L; }'
     [IO.File]::WriteAllText($parametres, $code)
-    $csc = Join-Path $env:WINDIR 'Microsoft.NET/Framework64/v4.0.30319/csc.exe'
     $info = [Diagnostics.ProcessStartInfo]::new($csc)
     $info.UseShellExecute = $false
     $info.CreateNoWindow = $true
@@ -68,6 +82,7 @@ try {
         '/reference:System.Web.Extensions.dll', '/reference:System.Windows.Forms.dll', '/reference:System.Drawing.dll', '/reference:System.IO.Compression.dll',
         ('/win32manifest:' + (Join-Path $PSScriptRoot 'alpha/installation.manifest')),
         ('/win32icon:' + (Join-Path $PSScriptRoot '../ressources/accio-pc.ico')), ('/out:' + $exe),
+        ('/resource:' + $fin + ',FinRetrait'),
         ('/resource:' + (Join-Path $temp.FullName 'Accio.cip') + ',Politique'), (Join-Path $PSScriptRoot 'alpha/Politique.cs'), ('/resource:' + $zip + ',Paquet'), $parametres, (Join-Path $PSScriptRoot 'alpha/Installateur.cs'))
     foreach ($argu in $arguments) { $info.ArgumentList.Add($argu) }
     $proc = [Diagnostics.Process]::Start($info)
@@ -91,6 +106,7 @@ try {
     $p = [Diagnostics.Process]::Start($signature)
     try { $p.WaitForExit(); if ($p.ExitCode) { throw 'Signature de cet assemblage en échec.' } } finally { $p.Dispose() }
     if ((Get-AuthenticodeSignature -LiteralPath $exe).SignerCertificate.Thumbprint -ne $cert.Thumbprint) { throw 'Signataire de livraison incohérent.' }
+    $null = & (Join-Path $PSScriptRoot 'verifier-noms.ps1') -Chemins $fin,$exe
     [IO.File]::Copy($exe, $sortie, $false)
     Get-FileHash -LiteralPath $sortie
 } finally {

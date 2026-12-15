@@ -33,9 +33,10 @@ internal static class Installateur
         bool admin = new WindowsPrincipal(WindowsIdentity.GetCurrent()).IsInRole(WindowsBuiltInRole.Administrator);
         try {
             if (admin) {
-                if (args.Length != 3 || args[0] != "--administrer" || args[2] != Parametres.Certificat ||
+                bool nettoyer = args.Length == 3 && args[0] == "--administrer-retrait" && Retrait(args[1]);
+                if (args.Length != 3 || (!nettoyer && args[0] != "--administrer") || args[2] != Parametres.Certificat ||
                     (!Pose(args[1]) && !Retrait(args[1]) && args[1] != "retablir" && args[1] != "ajouter-politique" && args[1] != "retirer-politique")) return 1;
-                return Administrer(args[1]);
+                return Administrer(args[1], nettoyer);
             }
             if (args.Length == 1 && (args[0] == "--retablir" || args[0] == "--ajouter-politique" || args[0] == "--retirer-politique")) {
                 try { return MaintenanceDepuisBureau(args[0]); }
@@ -207,9 +208,66 @@ internal static class Installateur
         }
     }
 
+    // Le seul chemin de nettoyage enregistré par Windows se trouve directement
+    // sous Program Files, jamais dans le profil fourni par un utilisateur.
+    [System.Runtime.InteropServices.DllImport("kernel32.dll", CharSet = System.Runtime.InteropServices.CharSet.Unicode, SetLastError = true)]
+    private static extern bool MoveFileEx(string source, string destination, uint options);
+
+    private static string CheminFinRetrait()
+    {
+        const string prefixe = "AccioPC-";
+        string nom = Path.GetFileNameWithoutExtension(Application.ExecutablePath);
+        Guid serie;
+        if (!nom.StartsWith(prefixe, StringComparison.Ordinal) ||
+            !Guid.TryParseExact(nom.Substring(prefixe.Length), "N", out serie))
+            throw new InvalidDataException("Identifiant de retrait incorrect.");
+        return Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles),
+            "AccioPC-Fin-" + serie.ToString("N") + ".exe");
+    }
+
+    private static void PreparerFinRetrait()
+    {
+        const uint auRedemarrage = 4;
+        string chemin = CheminFinRetrait();
+        using (var source = Assembly.GetExecutingAssembly().GetManifestResourceStream("FinRetrait")) {
+            if (source == null) throw new InvalidDataException("Composant de retrait absent.");
+            using (var fichier = new FileStream(chemin, FileMode.CreateNew, FileAccess.Write, FileShare.None)) {
+                source.CopyTo(fichier);
+            }
+        }
+        try {
+            if (Empreinte(chemin) != Parametres.FinRetrait)
+                throw new InvalidDataException("Composant de retrait incorrect.");
+            if (!MoveFileEx(chemin, null, auRedemarrage))
+                throw new Win32Exception(System.Runtime.InteropServices.Marshal.GetLastWin32Error());
+        } catch {
+            File.Delete(chemin);
+            throw;
+        }
+    }
+
+    private static void ConfierFinRetrait()
+    {
+        string chemin = CheminFinRetrait();
+        using (var lecture = File.OpenRead(chemin))
+        using (var moi = Process.GetCurrentProcess()) {
+            if (Empreinte(chemin) != Parametres.FinRetrait)
+                throw new InvalidDataException("Composant de retrait modifié.");
+            var info = new ProcessStartInfo(chemin, moi.Id.ToString(System.Globalization.CultureInfo.InvariantCulture)) {
+                UseShellExecute = false, CreateNoWindow = true, RedirectStandardOutput = true,
+                WorkingDirectory = Environment.SystemDirectory
+            };
+            using (var fin = Process.Start(info)) {
+                if (fin.StandardOutput.ReadLine() != Empreinte(Application.ExecutablePath))
+                    throw new IOException("La fermeture de l’assistant n’a pas pu être préparée.");
+            }
+        }
+    }
+
     private static void LibererLanceur(int id)
     {
         using (var lanceur = Process.GetProcessById(id)) {
+            ConfierFinRetrait();
             Console.Out.WriteLine("socle-retire");
             Console.Out.Flush();
             if (!lanceur.WaitForExit(5000)) throw new IOException("Le lanceur de maintenance est encore ouvert.");
@@ -299,7 +357,8 @@ internal static class Installateur
                         }
                         int code;
                         try {
-                            var elevation = new ProcessStartInfo(Application.ExecutablePath, "--administrer " + ordre + " " + Parametres.Certificat) {
+                            string commande = retrait ? "--administrer-retrait " : "--administrer ";
+                            var elevation = new ProcessStartInfo(Application.ExecutablePath, commande + ordre + " " + Parametres.Certificat) {
                                 UseShellExecute = true, Verb = "runas", WorkingDirectory = Environment.SystemDirectory,
                                 WindowStyle = ProcessWindowStyle.Hidden
                             };
@@ -394,7 +453,7 @@ internal static class Installateur
         }
     }
 
-    private static int Administrer(string ordre)
+    private static int Administrer(string ordre, bool nettoyer)
     {
         string dossier = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), "AccioPC-" + Guid.NewGuid().ToString("N"));
         if (Directory.Exists(dossier)) throw new IOException("Dossier de préparation déjà présent.");
@@ -412,7 +471,13 @@ internal static class Installateur
                 ModifierPolitique(dossier, ordre == "ajouter-politique");
                 return 0;
             }
-            TraiterSocle(dossier, Pose(ordre), ordre == "installer-politique", ordre == "effacer");
+            if (nettoyer) PreparerFinRetrait();
+            try {
+                TraiterSocle(dossier, Pose(ordre), ordre == "installer-politique", ordre == "effacer");
+            } catch {
+                if (nettoyer) File.Delete(CheminFinRetrait());
+                throw;
+            }
             return 0;
         } catch (InvalidDataException) { return 3; }
         catch (InvalidOperationException ex) {
