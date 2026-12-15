@@ -801,6 +801,7 @@ component PageReglages inherits Defilement {
 
 export component FenetrePrincipale inherits Window {
     in-out property <Page> page: Page.accueil;
+    in property <bool> reduite: false;
     in property <VuePc> pc: { etat: EtatPc.demarrage, nom: "PC" };
     in property <[Appareil]> appareils;
     in property <VueAcces> acces: { etat: EtatAcces.desactive };
@@ -871,6 +872,7 @@ export component FenetrePrincipale inherits Window {
     }
 
     corps := Rectangle {
+        visible: !root.reduite;
         y: haut;
         height: root.height - haut;
 

@@ -676,7 +676,16 @@ fn ouvrir_bureau(association: bool, arriere_plan: bool, erreur_compte: bool) -> 
             let Some(icone) = icone.as_mut() else {
                 return;
             };
-            masquee.store(icone.masquee(), Ordering::Relaxed);
+            // Windows peut perdre la surface de dessin après SW_HIDE. Slint doit
+            // redessiner tout le contenu même si les données du service sont identiques.
+            let reduite = icone.masquee();
+            masquee.store(reduite, Ordering::Relaxed);
+            if reduite != ui.fenetre.get_reduite() {
+                ui.fenetre.set_reduite(reduite);
+                if !reduite {
+                    ui.fenetre.window().request_redraw();
+                }
+            }
             let (rappel, demande_association) = instance.demandes();
             let demande_association = icone.demande_association() || demande_association;
             if let Some(pause) = icone.demande_pause()
