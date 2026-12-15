@@ -168,6 +168,20 @@ fn verifier_recu(recu: Option<&Produit>, installe: &Produit) -> Result<(), Strin
     Ok(())
 }
 
+// Un produit préexistant ne donne aucun droit de retrait au compagnon.
+fn presence(produit: Option<&Produit>, service: bool) -> Result<bool, String> {
+    match (produit, service) {
+        (Some(_), true) => Ok(true),
+        (Some(_), false) => {
+            Err("Le bus de manette est enregistré mais son service est absent.".into())
+        }
+        (None, true) => {
+            Err("Bus de manette présent sans produit MSI : installation conservée.".into())
+        }
+        (None, false) => Ok(false),
+    }
+}
+
 pub struct PiloteManette {
     pub installateur: PathBuf,
     pub verificateur: PathBuf,
@@ -188,15 +202,7 @@ impl Composant for PiloteManette {
         "pilote-manette"
     }
     fn present(&self) -> Result<bool, String> {
-        match produit_installe()? {
-            // Un produit préexistant ne donne aucun droit de retrait au compagnon.
-            Some(_) if service_present()? => Ok(true),
-            Some(_) => Err("Le bus de manette est enregistré mais son service est absent.".into()),
-            None if service_present()? => {
-                Err("Bus de manette présent sans produit MSI : installation conservée.".into())
-            }
-            None => Ok(false),
-        }
+        presence(produit_installe()?.as_ref(), service_present()?)
     }
     fn installer(&mut self) -> Result<(), String> {
         if self.present()? {
@@ -309,6 +315,22 @@ mod tests {
     }
 
     #[test]
+    fn les_autres_versions_sont_reconnues_sans_droit_de_retrait() {
+        for version in ["1.21.442.0", "1.23.0"] {
+            let autre = Produit {
+                code: "{12345678-1234-1234-1234-1234567890AB}".into(),
+                version: version.into(),
+            };
+            assert_eq!(presence(Some(&autre), true), Ok(true));
+            assert!(presence(Some(&autre), false).is_err());
+            assert!(verifier_recu(None, &autre).is_err());
+            assert!(verifier_recu(Some(&autre), &autre).is_err());
+        }
+        assert!(presence(None, true).is_err());
+        assert_eq!(presence(None, false), Ok(false));
+    }
+
+    #[test]
     fn detection_reelle_sans_installer_ni_retirer() {
         let produit = produit_installe().expect("inventaire");
         if let Some(p) = produit {
@@ -319,7 +341,7 @@ mod tests {
                 editeurs: vec![],
                 recu: PathBuf::from("recu-absent.json"),
             };
-            if p.version == "1.22.0" {
+            if service_present().expect("inventaire du service") {
                 assert!(composant.present().expect("détection"));
             } else {
                 assert!(composant.present().is_err());

@@ -227,6 +227,12 @@ de l’instance pour que le dossier du programme reste vérifiable après le dé
 sa signature et ses fichiers. La signature hybride couvre aussi cette adresse. Pour un paquet de
 développement local, le paramètre est facultatif.
 
+Une recherche demandée depuis le bureau libère le canal pendant le téléchargement.
+Une seule recherche manuelle peut être en cours. Les abonnés reçoivent les changements
+d’état, y compris si le minimum signé impose une mise à jour avant la fin de la réception.
+Après une restauration, le bureau ne propose plus d’activer une séquence déjà refusée.
+Une nouvelle recherche permet de recevoir la correction. Le minimum signé reste applicable.
+
 L’installation avec source enregistre la tâche « Accio PC - mise à jour » dans le Planificateur
 Windows. Elle lance `accio-pc socle synchroniser` avec le compte système, une minute après
 le démarrage et toutes les quinze minutes. Un flux actif reporte la vérification. La tâche reprend
@@ -253,6 +259,13 @@ Le transfert recommence au début du premier fichier incomplet. Une entrée étr
 la reprise et reste sur place. Le reçu d'installation permet de retirer ce cache à la désinstallation.
 Cette étape peut se dérouler pendant la diffusion. L'activation est une opération distincte.
 
+Le client lit le statut dans les en-têtes fournis par curl, en excluant ceux des tunnels
+CONNECT. Il accepte les réponses provisoires sans changement de protocole et exige un
+statut final 200. La taille cumulée des en-têtes est bornée séparément de celle du contenu.
+Cette méthode évite [l’erreur 43 de curl 8.8.0 avec Schannel](https://github.com/curl/curl/issues/13845).
+Un essai avec une adresse donnée en ligne de commande ne valide pas la recherche automatique
+depuis l’adresse signée.
+
 ## Pilotes, validation en attente
 
 L'adaptateur d'écran vérifie le catalogue avec Windows et la liste d'éditeurs configurée avant
@@ -267,20 +280,24 @@ Le retrait vérifie le paquet de chaque périphérique,
 puis utilise `pnputil /delete-driver` uniquement pour un paquet ajouté par nous, sans forcer.
 Les demandes de redémarrage restent des erreurs explicites, aucun redémarrage n'est déclenché.
 
-L'adaptateur de manette conserve une installation 1.22 déjà présente. Pour une nouvelle pose,
+L’adaptateur de manette conserve un produit MSI déjà présent avec son service, quelle que
+soit sa version. Un inventaire ambigu ou incomplet interrompt la pose. Pour une nouvelle pose,
 il vérifie l'empreinte officielle du paquet et Authenticode, puis emploie les arguments silencieux
 sans redémarrage. Le retrait MSI utilise l'identifiant réellement relevé après la pose ; aucun
-identifiant produit fixe. Une autre version ou un état ambigu est conservé avec une erreur.
+identifiant produit fixe. Seul le produit 1.22.0 posé par cette installation avec un reçu
+terminé et identique peut être retiré.
 
 ### Alpha privée
 
-L’assembleur `outils/assembler-installateur-alpha.ps1` produit un EXE autonome à partir du paquet authentifié. Le manifeste Ed25519 couvre aussi le DER public du pilote, fourni à `outils/preparer-paquet.ps1 -CertificatAlpha`. Les clés privées restent hors du paquet.
+L’assembleur `outils/assembler-installateur-alpha.ps1` produit un EXE autonome à partir du paquet authentifié. Le manifeste signé par Ed25519 et ML-DSA-87 couvre aussi le DER public du pilote, fourni à `outils/preparer-paquet.ps1 -CertificatAlpha`. Les clés privées restent hors du paquet.
 
-L’installateur affiche l’empreinte SHA-256 du certificat et la portée de son approbation sur le PC. Le bouton Installer exige que le testeur coche la case. La transaction vérifie le consentement, le fichier signé et la liste des éditeurs avant d’ajouter le même DER aux magasins machine Root et TrustedPublisher. Elle vérifie ensuite le catalogue avec Windows. Les reçus distinguent les entrées préexistantes des ajouts de cette installation. Le désinstalleur conserve par défaut les données utilisateur.
+L’installateur indique la portée de la confiance accordée sur le PC. Le bouton « J’accepte » couvre le certificat d’écran et ses prochains renouvellements par des mises à jour signées. La transaction vérifie le consentement, l’empreinte SHA-256, le manifeste signé et la liste des éditeurs avant d’ajouter le même DER aux magasins machine Root et TrustedPublisher. Elle vérifie ensuite le catalogue avec Windows. Les reçus distinguent les entrées préexistantes des ajouts de cette installation.
+
+La désinstallation depuis les Paramètres ouvre la fenêtre du compagnon. Le choix « Garder les appareils et réglages » est désactivé par défaut. La fenêtre indique les conséquences et attend une confirmation. Lors d’une reprise du retrait, elle redemande confirmation. À l’ouverture d’un ancien assistant, la commande `application comparer` contrôle les manifestes du compte et de l’assistant. Si le bureau installé est plus récent, son empreinte vérifiée permet de l’ouvrir sans rétrograder le profil.
 
 L’EXE s’ouvre depuis la session normale du testeur. Le processus d’origine garde son jeton limité et ouvre l’interface d’administration avec une seule demande UAC. Une fois la phase machine terminée, le premier processus installe ou retire la copie du compagnon dans son propre profil. Les opérations du compagnon et de CiTool s’exécutent sans fenêtre de console. Une interruption de la phase utilisateur est signalée et l’opération peut être relancée.
 
-La seconde case, facultative et décochée, concerne uniquement un poste administré avec SAC en Évaluation. Elle autorise l’ajout d’une politique App Control de base dérivée du modèle Microsoft, avec ISG. La politique peut bloquer d’autres applications du poste. Elle cible les empreintes des fichiers du paquet et le certificat propre à cet assemblage pour permettre de rouvrir l’EXE. L’assembleur génère une clé à usage unique et ne livre que la signature et la partie publique. Windows ne connaît pas cet éditeur sur un poste vierge. Le certificat de l’EXE ne rejoint aucun magasin de confiance du testeur. La désinstallation demande confirmation, puis vérifie le reçu machine et l’empreinte de la politique avant de retirer celle-ci. Une nouvelle livraison dont les empreintes changent nécessite une nouvelle autorisation par l’administrateur du parc.
+L’écran facultatif « App Control » concerne uniquement un poste administré avec SAC en Évaluation. Le choix principal est « Continuer sans ». Seul « Activer » autorise l’ajout d’une politique App Control de base dérivée du modèle Microsoft, avec ISG. La politique peut bloquer d’autres applications du poste. Elle cible les empreintes des fichiers du paquet et le certificat propre à cet assemblage pour permettre de rouvrir l’EXE. L’assembleur génère une clé à usage unique et ne livre que la signature et la partie publique. Windows ne connaît pas cet éditeur sur un poste vierge. Le certificat de l’EXE ne rejoint aucun magasin de confiance du testeur. La désinstallation demande confirmation, puis vérifie le reçu machine et l’empreinte de la politique avant de retirer celle-ci. Une nouvelle livraison dont les empreintes changent nécessite une nouvelle autorisation par l’administrateur du parc.
 
 Le test de distribution se déroule dans une VM Windows 11 vierge. Il couvre séparément l’exécution du programme, la confiance du catalogue, le chargement du pilote, le cycle d’affichage et le retrait. Le journal de mission conserve la version, les protections et les résultats effectivement observés.
 
