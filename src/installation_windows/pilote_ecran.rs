@@ -54,6 +54,9 @@ struct RecuPilote {
     empreinte_inf: Vec<u8>,
     paquet_avant: Option<String>,
     creation_peripherique: bool,
+    /// Ce périphérique reste au propriétaire du service d’essai, même après un renouvellement.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    restaurer: Option<String>,
 }
 
 pub struct PiloteEcran {
@@ -64,19 +67,20 @@ pub struct PiloteEcran {
     pub editeurs: Vec<String>,
     /// Fichier dans le dossier d'inventaire protégé de l'installation.
     pub recu: PathBuf,
+    pub(super) reprendre_essai: bool,
 }
 
 impl PiloteEcran {
     /// Le code de sortie de PnPUtil ne prouve ni le changement de version, ni celui d’éditeur.
     /// Vérifier les octets du catalogue réellement publié par Windows avant tout remplacement.
-    pub(super) fn publie_verifie(&self) -> Result<Option<String>, String> {
+    fn magasin(nom: &str) -> Result<PathBuf, String> {
         use std::os::windows::ffi::{OsStrExt, OsStringExt};
         use windows::Win32::Devices::DeviceAndDriverInstallation::SetupGetInfDriverStoreLocationW;
         use windows::core::PCWSTR;
-        let Some(nom) = paquet_publie(&self.inf)? else {
-            return Ok(None);
-        };
-        let chemin = super::dossiers::windows()?.join("INF").join(&nom);
+        if !nom_publie_valide(nom) {
+            return Err("Nom de pilote Windows invalide.".into());
+        }
+        let chemin = super::dossiers::windows()?.join("INF").join(nom);
         let source: Vec<u16> = chemin.as_os_str().encode_wide().chain(Some(0)).collect();
         let mut tampon = vec![0u16; 32768];
         // Sûreté : chemin terminé par zéro et tampon détenu pendant tout l’appel.
@@ -95,8 +99,18 @@ impl PiloteEcran {
             .position(|&x| x == 0)
             .ok_or("Chemin de pilote tronqué.")?;
         let inf = PathBuf::from(std::ffi::OsString::from_wide(&tampon[..fin]));
-        if !inf.is_absolute()
-            || empreinte(&inf)? != empreinte(&self.inf)?
+        if !inf.is_absolute() || empreinte(&inf)? != empreinte(&chemin)? {
+            return Err("Le pilote publié ne correspond pas au magasin Windows.".into());
+        }
+        Ok(inf)
+    }
+
+    pub(super) fn publie_verifie(&self) -> Result<Option<String>, String> {
+        let Some(nom) = paquet_publie(&self.inf)? else {
+            return Ok(None);
+        };
+        let inf = Self::magasin(&nom)?;
+        if empreinte(&inf)? != empreinte(&self.inf)?
             || empreinte(&inf.with_extension("cat"))? != empreinte(&self.catalogue)?
         {
             return Err("Le catalogue du magasin Windows diffère du paquet signé.".into());
@@ -108,10 +122,54 @@ impl PiloteEcran {
         let recu: RecuPilote =
             serde_json::from_slice(&crate::mises_a_jour::lire_borne(&self.recu, 8192)?)
                 .map_err(|e| format!("Reçu du pilote illisible : {e}"))?;
-        if !recu.creation_peripherique || recu.paquet_avant.is_some() {
+        if recu.creation_peripherique == recu.restaurer.is_some() || recu.paquet_avant.is_some() {
             return Err("Ce pilote n’appartient pas entièrement à cette installation.".into());
         }
+        if let Some(nom) = &recu.restaurer {
+            Self::verifier_essai(nom)?;
+        }
         Ok(recu)
+    }
+
+    /// Empreintes du paquet signé 0.2.5. Le nom OEM et la version seuls ne suffisent pas.
+    fn verifier_essai(nom: &str) -> Result<PathBuf, String> {
+        let inf = Self::magasin(nom)?;
+        for (extension, attendu) in [
+            (
+                "inf",
+                "88e90cba4ce7139dc9a9c5aa968bf5c499e3838f26f873a744e9179899786e9f",
+            ),
+            (
+                "cat",
+                "660e0391b14eaf38036764300c18213b8280a5922a7c9b26ac15cde254f81247",
+            ),
+            (
+                "dll",
+                "681ec69580846851d1b433b7432941319d01e37ce19ddc29f15d07c6a53b758e",
+            ),
+        ] {
+            if super::appli::empreinte(&inf.with_extension(extension))? != attendu {
+                return Err("Pilote d’écran d’essai non reconnu. Il a été conservé.".into());
+            }
+        }
+        Ok(inf)
+    }
+
+    fn reprendre(&self) -> Result<(), String> {
+        let ancien = crate::ecran_virtuel::inf_ecran_au_repos()?.to_ascii_lowercase();
+        Self::verifier_essai(&ancien)?;
+        if self.publie_verifie()?.is_some() {
+            return Err("Le paquet de remplacement est déjà présent.".into());
+        }
+        self.garder(&RecuPilote {
+            empreinte_inf: empreinte(&self.inf)?,
+            paquet_avant: None,
+            creation_peripherique: false,
+            restaurer: Some(ancien.clone()),
+        })?;
+        self.preparer_renouvellement()?;
+        crate::ecran_virtuel::remplacer_au_repos(&ancien, &self.inf)?;
+        self.verifier_liaison()
     }
 
     pub(super) fn verifier_propriete(&self) -> Result<(), String> {
@@ -202,9 +260,12 @@ impl Composant for PiloteEcran {
         "pilote-écran"
     }
     fn present(&self) -> Result<bool, String> {
-        Ok(crate::ecran_virtuel::nombre_peripheriques()? > 0)
+        Ok(!self.reprendre_essai && crate::ecran_virtuel::nombre_peripheriques()? > 0)
     }
     fn installer(&mut self) -> Result<(), String> {
+        if self.reprendre_essai {
+            return self.reprendre();
+        }
         if self.present()? {
             return Err("Un pilote d'écran est apparu pendant l'installation.".into());
         }
@@ -213,6 +274,7 @@ impl Composant for PiloteEcran {
             empreinte_inf: empreinte(&self.inf)?,
             paquet_avant: paquet_publie(&self.inf)?,
             creation_peripherique: false,
+            restaurer: None,
         };
         self.garder(&recu)?;
         if recu.paquet_avant.is_none() {
@@ -246,7 +308,21 @@ impl Composant for PiloteEcran {
         if recu.empreinte_inf != empreinte(&self.inf)? {
             return Err("INF différent de celui du reçu : retrait refusé.".into());
         }
-        if let Some(nom) = paquet_publie(&self.inf)? {
+        if let Some(ancien) = &recu.restaurer {
+            if recu.creation_peripherique || recu.paquet_avant.is_some() {
+                return Err("Reçu de reprise du pilote incohérent.".into());
+            }
+            let inf = Self::verifier_essai(ancien)?;
+            let courant = crate::ecran_virtuel::inf_ecran_au_repos()?;
+            if !courant.eq_ignore_ascii_case(ancien) {
+                self.verifier_liaison()?;
+                crate::ecran_virtuel::remplacer_au_repos(&courant, &inf)?;
+                if !crate::ecran_virtuel::inf_ecran_au_repos()?.eq_ignore_ascii_case(ancien) {
+                    return Err("Le pilote initial n’a pas été rétabli.".into());
+                }
+            }
+            self.retirer_inutilise()?;
+        } else if let Some(nom) = paquet_publie(&self.inf)? {
             if recu.creation_peripherique {
                 crate::ecran_virtuel::retirer_peripheriques_du_paquet(&nom)?;
             }
@@ -275,6 +351,54 @@ impl Composant for PiloteEcran {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn un_recu_historique_ne_transfere_pas_la_propriete() {
+        let json = r#"{"empreinte_inf":[1],"paquet_avant":null,"creation_peripherique":true}"#;
+        let recu: RecuPilote = serde_json::from_str(json).unwrap();
+        assert!(recu.restaurer.is_none());
+        assert_eq!(serde_json::to_string(&recu).unwrap(), json);
+        assert!(PiloteEcran::magasin("../oem0.inf").is_err());
+    }
+
+    #[test]
+    #[ignore = "VM isolée, pilote d’essai déjà présent et paquet signé de remplacement"]
+    fn remplacer_et_retablir_le_pilote_d_essai() -> Result<(), String> {
+        let racine =
+            PathBuf::from(std::env::var_os("ACCIO_VM_REPRISE_PILOTE").ok_or("VM requise")?);
+        let paquet = racine.join("Paquet");
+        let m = crate::mises_a_jour::verifier_paquet(
+            &paquet,
+            0,
+            Default::default(),
+            crate::materiel::version_windows()?.build,
+        )?;
+        let mut pilote = PiloteEcran {
+            inf: paquet.join("pilotes/ecran/AccioVDD.inf"),
+            verificateur: paquet.join("accio-pc.exe"),
+            catalogue: paquet.join("pilotes/ecran/AccioVDD.cat"),
+            editeurs: m.editeurs.ok_or("Éditeurs absents")?.ecran,
+            recu: racine.join("recu-essai.json"),
+            reprendre_essai: false,
+        };
+        assert!(!pilote.recu.exists());
+        let initial = crate::ecran_virtuel::inf_ecran_au_repos()?.to_ascii_lowercase();
+        PiloteEcran::verifier_essai(&initial)?;
+        assert!(pilote.present()?);
+        assert!(pilote.publie_verifie()?.is_none());
+        pilote.reprendre_essai = true;
+        assert!(!pilote.present()?);
+        let resultat = pilote
+            .installer()
+            .and_then(|()| pilote.verifier_propriete());
+        pilote.retirer(false)?;
+        resultat?;
+        assert!(!pilote.recu.exists());
+        assert!(pilote.publie_verifie()?.is_none());
+        assert!(crate::ecran_virtuel::inf_ecran_au_repos()?.eq_ignore_ascii_case(&initial));
+        PiloteEcran::verifier_essai(&initial)?;
+        Ok(())
+    }
+
     #[test]
     fn seul_un_nom_inf_publie_est_admis() {
         assert!(nom_publie_valide("oem12.inf"));

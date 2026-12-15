@@ -329,6 +329,7 @@ fn appliquer(
         .as_ref()
         .ok_or("Certificats des pilotes absents.")?;
     let mut ecran = PiloteEcran {
+        reprendre_essai: false,
         verificateur: exe.clone(),
         inf: version.join("pilotes/ecran/AccioVDD.inf"),
         catalogue: version.join("pilotes/ecran/AccioVDD.cat"),
@@ -341,6 +342,17 @@ fn appliquer(
         editeurs: editeurs.manette.clone(),
         recu: versions.join("recu-manette.json"),
     };
+    // La source est authentifiée et son verrou de diffusion est détenu avant cette étape.
+    // Une pose ordinaire ne prend jamais en charge un périphérique préexistant.
+    if installer
+        && precedent.is_some()
+        && etat.certificat_alpha.is_some()
+        && !etat.composants.iter().any(|r| r.composant == ecran.nom())
+        && ecran.present()?
+    {
+        let courant = crate::ecran_virtuel::inf_ecran_au_repos()?.to_ascii_lowercase();
+        ecran.reprendre_essai = ecran.publie_verifie()?.as_deref() != Some(&courant);
+    }
 
     let mut donnees = dossiers::Donnees { racine: &espace };
     if !installer

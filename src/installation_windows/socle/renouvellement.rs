@@ -99,6 +99,7 @@ impl VersionEcran {
         verifier_consentement(m, empreinte)?;
         Ok(Self {
             pilote: PiloteEcran {
+                reprendre_essai: false,
                 inf: version.join("pilotes/ecran/AccioVDD.inf"),
                 catalogue: version.join("pilotes/ecran/AccioVDD.cat"),
                 verificateur: version.join("accio-pc.exe"),
