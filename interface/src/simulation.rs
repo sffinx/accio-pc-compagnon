@@ -866,6 +866,20 @@ pub fn scenarios() -> Vec<Scenario> {
         600.0,
         obligatoire(EtatMaj::Erreur, 0.0, EtatPc::Pret, None),
     );
+    p(
+        "m07-obligatoire-preparation",
+        false,
+        960.0,
+        600.0,
+        obligatoire(EtatMaj::Recherche, 0.0, EtatPc::Pret, None),
+    );
+    p(
+        "m08-obligatoire-installation-sans-mesure",
+        true,
+        960.0,
+        600.0,
+        obligatoire(EtatMaj::Installation, 0.0, EtatPc::Pret, None),
+    );
 
     let dialogue = |c, cible, saisie: &str, page_| Principale {
         etat: EtatApp {

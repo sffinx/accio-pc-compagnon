@@ -1070,14 +1070,23 @@ export component FenetrePrincipale inherits Window {
         // Mise à jour obligatoire : rien d'autre n'est utilisable avant de l'installer
         if bloque: Scene {
             property <bool> en-cours: maj.etat == EtatMaj.telechargement || maj.etat == EtatMaj.installation;
-            foyer: en-cours ? EtatFoyer.progression : maj.etat == EtatMaj.hors-ligne ? EtatFoyer.recherche : EtatFoyer.eteint;
+            property <bool> preparation: maj.etat == EtatMaj.recherche;
+            property <bool> en-session: pc.etat == EtatPc.session || maj.etat == EtatMaj.apres-session;
+            foyer: self.barre ? EtatFoyer.progression : en-cours ? EtatFoyer.allume :
+                preparation || maj.etat == EtatMaj.hors-ligne ? EtatFoyer.recherche : EtatFoyer.eteint;
             avancement: maj.progression;
             taille-foyer: 132px;
-            titre: en-cours ? @tr("Mise à jour…") : maj.etat == EtatMaj.erreur ? @tr("Mise à jour interrompue") : @tr("Mise à jour nécessaire");
-            texte: en-cours ? (maj.etat == EtatMaj.installation ? @tr("Installation") : @tr("Téléchargement")) : maj.etat == EtatMaj.erreur ? @tr("Vérifie la mise à jour avant de réessayer.") : maj.etat == EtatMaj.hors-ligne ? @tr("Elle commencera dès le retour d'Internet.") : pc.etat == EtatPc.session ? @tr("Attends la fin de la session sur {}.", pc.session) : "";
-            barre: en-cours;
+            titre: preparation ? @tr("Préparation de la mise à jour…") :
+                en-cours ? @tr("Mise à jour…") : maj.etat == EtatMaj.erreur ? @tr("Mise à jour interrompue") : @tr("Mise à jour nécessaire");
+            texte: en-cours ? (maj.etat == EtatMaj.installation ? @tr("Installation") : @tr("Téléchargement")) :
+                en-session ? (pc.session == "" ? @tr("Attends la fin de la session.") : @tr("Attends la fin de la session sur {}.", pc.session)) :
+                maj.etat == EtatMaj.erreur ? @tr("Vérifie la mise à jour avant de réessayer.") :
+                maj.etat == EtatMaj.hors-ligne ? @tr("Elle commencera dès le retour d'Internet.") : "";
+            // Le service indique la phase, sans fournir de pourcentage de bascule.
+            barre: en-cours && maj.progression > 0;
             valeur: maj.progression;
-            action1: en-cours || pc.etat == EtatPc.session || maj.etat == EtatMaj.hors-ligne || maj.etat == EtatMaj.recherche ? "" : maj.etat == EtatMaj.erreur ? @tr("Réessayer") : @tr("Mettre à jour");
+            action1: en-cours || en-session || maj.etat == EtatMaj.hors-ligne || preparation ? "" :
+                maj.etat == EtatMaj.erreur ? @tr("Réessayer") : @tr("Mettre à jour");
             action2: maj.etat == EtatMaj.erreur ? @tr("Créer un rapport") : "";
             clic1 => {
                 if maj.etat == EtatMaj.erreur && maj.nouvelle == "" {
