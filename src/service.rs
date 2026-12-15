@@ -414,15 +414,8 @@ fn suivre_sessions(
                     Err(e) => {
                         journaliser(r, &e);
                         coeur.publier_mise_a_jour(Some(
-                            crate::installation_windows::socle::actualisation::Offre {
-                                version: String::new(),
-                                nouvelle: None,
-                                obligatoire: true,
-                                erreur: true,
-                                installation: false,
-                                preparation: false,
-                                sequence_compte: None,
-                            },
+                            crate::installation_windows::socle::actualisation::Offre::indisponible(
+                            ),
                         ));
                         suivi = Some(date);
                     }

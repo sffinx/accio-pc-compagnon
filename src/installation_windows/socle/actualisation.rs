@@ -19,6 +19,21 @@ pub struct Offre {
     pub sequence_compte: Option<u64>,
 }
 
+impl Offre {
+    // Sans reçu lisible, le service ne peut pas exclure une mise à jour obligatoire.
+    pub(crate) fn indisponible() -> Self {
+        Self {
+            version: String::new(),
+            nouvelle: None,
+            obligatoire: true,
+            erreur: true,
+            installation: false,
+            preparation: false,
+            sequence_compte: None,
+        }
+    }
+}
+
 fn numero(Version(a, b, c): Version) -> String {
     format!("{a}.{b}.{c}")
 }

@@ -25,6 +25,7 @@ use crate::canal::{self, Gestionnaire, Sortie};
 use crate::code_manuel::CodeManuel;
 use crate::config_moteur::{self, Identifiants};
 use crate::ecran_session::{self, Mode, Possibilite};
+use crate::installation_windows::socle::actualisation::{self, Offre};
 use crate::moteur::natif::Natif;
 use crate::reseau::{Commande, EtatReseau, Pont};
 
@@ -188,7 +189,9 @@ struct Etat {
     ecran: Ecran,
     appareils: Vec<Appareil>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    mise_a_jour: Option<crate::installation_windows::socle::actualisation::Offre>,
+    mise_a_jour: Option<Offre>,
+    #[serde(skip)]
+    recherche_maj: bool,
     association: EtatAssociation,
     reglages: Reglages,
 }
@@ -343,6 +346,7 @@ impl Coeur {
             },
             appareils: Vec::new(),
             mise_a_jour: None,
+            recherche_maj: false,
             association: EtatAssociation {
                 etat: "aucune",
                 appareil: None,
@@ -392,15 +396,18 @@ impl Coeur {
         self.service.journal(ligne);
     }
 
-    pub(crate) fn publier_mise_a_jour(
-        &self,
-        offre: Option<crate::installation_windows::socle::actualisation::Offre>,
-    ) {
+    pub(crate) fn publier_mise_a_jour(&self, offre: Option<Offre>) {
         self.modifier(|e| e.mise_a_jour = offre);
     }
 
     fn json_etat(etat: &Etat) -> Value {
         let mut vue = serde_json::to_value(etat).unwrap_or(Value::Null);
+        if etat.recherche_maj && vue["mise_a_jour"].is_object() {
+            let m = &mut vue["mise_a_jour"];
+            m["preparation"] = json!(true);
+            m["erreur"] = json!(false);
+            m["nouvelle"] = Value::Null;
+        }
         if let Some(appareils) = vue["appareils"].as_array_mut() {
             for (p, a) in appareils.iter_mut().zip(&etat.appareils) {
                 p["nom"] = json!(etat.nom_appareil(a));
@@ -904,10 +911,10 @@ impl Coeur {
     }
 
     fn actualiser_compagnon(self: &Arc<Self>, installer: bool) -> Result<Value, String> {
-        use crate::installation_windows::socle::actualisation;
-        if self.autonome() || actualisation::offre_installee()?.is_none() {
+        if self.autonome() {
             return Err("Installation du service requise.".into());
         }
+        let offre = actualisation::offre_installee()?.ok_or("Installation du service requise.")?;
         if self
             .etat
             .lock()
@@ -922,6 +929,7 @@ impl Coeur {
             self.modifier(|e| {
                 if let Some(o) = e.mise_a_jour.as_mut()
                     && o.nouvelle.is_some()
+                    && !e.recherche_maj
                     && !o.installation
                     && !e.session.active
                 {
@@ -950,10 +958,61 @@ impl Coeur {
                 }
             });
         } else {
-            actualisation::rechercher()?;
-            self.publier_mise_a_jour(actualisation::offre_installee()?);
+            self.lancer_recherche(offre, || {
+                let echec = actualisation::rechercher().is_err();
+                let mut resultat = actualisation::offre_installee()?.ok_or("Offre absente.")?;
+                resultat.erreur |= echec;
+                Ok(resultat)
+            })?;
         }
         Ok(json!({}))
+    }
+
+    // Le téléchargement peut durer quinze minutes. Le canal doit rester disponible
+    // pour les commandes et les changements du minimum signé pendant le transfert.
+    fn lancer_recherche(
+        self: &Arc<Self>,
+        offre: Offre,
+        chercher: impl FnOnce() -> Result<Offre, String> + Send + 'static,
+    ) -> Result<std::thread::JoinHandle<()>, String> {
+        let mut reserve = false;
+        self.modifier(|e| {
+            if e.recherche_maj
+                || e.session.active
+                || offre.preparation
+                || e.mise_a_jour
+                    .as_ref()
+                    .is_some_and(|o| o.installation || o.preparation)
+            {
+                return;
+            }
+            e.recherche_maj = true;
+            e.mise_a_jour.get_or_insert(offre);
+            reserve = true;
+        });
+        if !reserve {
+            return Err("Recherche indisponible.".into());
+        }
+        let coeur = Arc::downgrade(self);
+        std::thread::Builder::new()
+            .name("recherche-maj".into())
+            .spawn(move || {
+                let resultat = chercher();
+                if let Some(coeur) = coeur.upgrade() {
+                    let offre = resultat.unwrap_or_else(|_| Offre::indisponible());
+                    if offre.erreur {
+                        coeur.journal("La recherche de mise à jour n’a pas abouti.");
+                    }
+                    coeur.modifier(|e| {
+                        e.recherche_maj = false;
+                        e.mise_a_jour = Some(offre);
+                    });
+                }
+            })
+            .map_err(|e| {
+                self.modifier(|etat| etat.recherche_maj = false);
+                format!("Lancement de la recherche : {e}")
+            })
     }
 
     fn fin_activation(&self, echec: bool) {
@@ -2063,6 +2122,53 @@ mod tests {
         assert_eq!(renommer()["ok"], false);
         assert_eq!(std::fs::read(&fichier).map_err(|e| e.to_string())?, b"{");
         std::fs::remove_dir_all(&d).map_err(|e| e.to_string())
+    }
+
+    #[test]
+    fn recherche_lente_garde_le_canal_et_le_minimum_disponibles() -> Result<(), String> {
+        let c = coeur(Path::new("."));
+        let s = sortie();
+        let consulter =
+            || c.traiter_demande(&json!({"demande":"etat"}), &s)["donnees"]["mise_a_jour"].clone();
+        let mut offre = Offre {
+            version: "0.2.0".into(),
+            obligatoire: false,
+            erreur: false,
+            ..Offre::indisponible()
+        };
+        let (fin, attente) = std::sync::mpsc::channel();
+        let fil = c.lancer_recherche(offre.clone(), move || {
+            attente
+                .recv_timeout(Duration::from_secs(10))
+                .map_err(|e| e.to_string())
+        })?;
+        assert_eq!(consulter()["preparation"], true);
+        assert!(
+            c.lancer_recherche(offre.clone(), || unreachable!())
+                .is_err()
+        );
+        offre.obligatoire = true;
+        c.publier_mise_a_jour(Some(offre.clone()));
+        assert_eq!(consulter()["obligatoire"], true);
+        assert_eq!(consulter()["preparation"], true);
+        assert_eq!(
+            c.traiter_demande(&json!({"demande":"reparer"}), &s)["ok"],
+            false
+        );
+        offre.nouvelle = Some("0.3.0".into());
+        fin.send(offre.clone())
+            .map_err(|_| "Recherche interrompue.")?;
+        fil.join().map_err(|_| "Fil de recherche interrompu.")?;
+        assert_eq!(consulter()["nouvelle"], "0.3.0");
+        assert_eq!(consulter()["preparation"], false);
+        c.lancer_recherche(offre, || Err("Reçu illisible.".into()))?
+            .join()
+            .map_err(|_| "Fil de recherche interrompu.")?;
+        let erreur = consulter();
+        assert_eq!(erreur["obligatoire"], true);
+        assert_eq!(erreur["erreur"], true);
+        assert_eq!(erreur["preparation"], false);
+        Ok(())
     }
 
     #[test]
