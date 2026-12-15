@@ -2,7 +2,7 @@
 use super::{CLES, MANIFESTE_MAX, Origine, SIGNATURE, Version, lire_manifeste_signe};
 use crate::installation_windows::{dossiers, socle};
 use accio_pc_securite::publication::ClesPublication;
-use std::io::{Read, Write};
+use std::io::{BufRead, BufReader, Read, Write};
 use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -137,6 +137,59 @@ fn recevoir(
     })
 }
 
+// Le curl 8.8.0 livré avec certaines éditions de Windows échoue avec Schannel
+// dès que --write-out est utilisé (curl/curl#13845). Lire les en-têtes fournis
+// par curl, sans les écrire dans le paquet ni accepter de redirection.
+fn copier_reponse(source: impl Read, limite: u64, cible: &mut dyn Write) -> Result<(), String> {
+    let mut lecteur = BufReader::new(source);
+    // Borner aussi les en-têtes, y compris les réponses provisoires successives.
+    let mut entetes = lecteur.by_ref().take(MANIFESTE_MAX as u64);
+    let mut ligne = Vec::new();
+    loop {
+        ligne.clear();
+        entetes
+            .read_until(b'\n', &mut ligne)
+            .map_err(|e| format!("Lecture du statut HTTPS : {e}"))?;
+        let mut champs = ligne.split(|b| b.is_ascii_whitespace());
+        let protocole = champs.next().unwrap_or_default();
+        let statut = champs.next().unwrap_or_default();
+        if !matches!(protocole, b"HTTP/1.0" | b"HTTP/1.1" | b"HTTP/2" | b"HTTP/3")
+            || statut.len() != 3
+            || !statut.iter().all(u8::is_ascii_digit)
+        {
+            return Err("Statut HTTPS absent ou invalide.".into());
+        }
+        let provisoire = statut[0] == b'1' && statut != b"101";
+        if !provisoire && statut != b"200" {
+            return Err(format!(
+                "Réponse HTTP {} refusée.",
+                String::from_utf8_lossy(statut)
+            ));
+        }
+        loop {
+            ligne.clear();
+            entetes
+                .read_until(b'\n', &mut ligne)
+                .map_err(|e| format!("Lecture des en-têtes HTTPS : {e}"))?;
+            if !ligne.ends_with(b"\n") {
+                return Err("En-têtes HTTPS incomplets ou trop longs.".into());
+            }
+            if ligne == b"\r\n" || ligne == b"\n" {
+                break;
+            }
+        }
+        if !provisoire {
+            break;
+        }
+    }
+    let taille = std::io::copy(&mut lecteur.take(limite + 1), cible)
+        .map_err(|e| format!("Écriture du téléchargement : {e}"))?;
+    if taille > limite {
+        return Err("Réponse HTTPS trop volumineuse.".into());
+    }
+    Ok(())
+}
+
 fn transferer(
     systeme: &Path,
     url: &str,
@@ -162,39 +215,35 @@ fn transferer(
             &secondes.to_string(),
             "--max-filesize",
             &limite.max(1).to_string(),
-            "--write-out",
-            "%{stderr}%{response_code}",
+            "--include",
+            "--suppress-connect-headers",
             "--url",
             url,
         ])
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
+        .stderr(Stdio::null())
         .creation_flags(0x08000000) // CREATE_NO_WINDOW
         .spawn()
         .map_err(|e| format!("Démarrage du client HTTPS de Windows : {e}"))?;
-    // Invariant de Command : Stdio::piped a fourni ce handle lors du spawn réussi.
-    let sortie = enfant.stdout.take().expect("sortie redirigée");
-    let copie = std::io::copy(&mut sortie.take(limite + 1), cible);
-    if !matches!(copie, Ok(n) if n <= limite) {
+    let copie = enfant
+        .stdout
+        .take()
+        .ok_or_else(|| "Sortie du client HTTPS indisponible.".to_string())
+        .and_then(|sortie| copier_reponse(sortie, limite, cible));
+    if copie.is_err() && enfant.try_wait().is_ok_and(|s| s.is_none()) {
         let _ = enfant.kill();
-        let _ = enfant.wait();
-        return match copie {
-            Err(e) => Err(format!("Écriture du téléchargement : {e}")),
-            _ => Err("Réponse HTTPS trop volumineuse.".into()),
-        };
     }
     let resultat = enfant
-        .wait_with_output()
+        .wait()
         .map_err(|e| format!("Fin du transfert HTTPS : {e}"))?;
-    let statut = String::from_utf8_lossy(&resultat.stderr);
-    if !resultat.status.success() || statut != "200" {
+    if !resultat.success() {
         return Err(format!(
-            "Échec du téléchargement HTTPS (HTTP {statut}, client {}).",
-            resultat.status
+            "Échec du téléchargement HTTPS (client {resultat}). {}",
+            copie.err().unwrap_or_default()
         ));
     }
-    Ok(())
+    copie
 }
 
 pub fn preparer(adresse: &str) -> Result<PathBuf, String> {
@@ -237,6 +286,36 @@ pub(crate) fn charger(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn entetes_https_separes_du_contenu_binaire() -> Result<(), String> {
+        for version in ["1.0", "1.1", "2", "3"] {
+            let mut flux = format!("HTTP/{version} 103 Early Hints\r\nX: test\r\n\r\nHTTP/{version} 200 OK\r\nNom: valeur\r\n\r\n").into_bytes();
+            let corps = b"\0\xff\r\nHTTP/1.1 302\r\n";
+            flux.extend_from_slice(corps);
+            let mut obtenu = Vec::new();
+            copier_reponse(flux.as_slice(), corps.len() as u64, &mut obtenu)?;
+            assert_eq!(obtenu, corps);
+            assert!(copier_reponse(flux.as_slice(), 1, &mut Vec::new()).is_err());
+        }
+        for statut in [
+            "101", "204", "206", "301", "302", "304", "404", "500", "2000", "200x",
+        ] {
+            let flux = format!("HTTP/1.1 {statut}\r\n\r\ncontenu");
+            let mut cible = Vec::new();
+            assert!(copier_reponse(flux.as_bytes(), 100, &mut cible).is_err());
+            assert!(cible.is_empty());
+        }
+        for flux in ["", "HTTP/1.1 200 OK\r\n", "200\n\n", "HTTP/2 103\n\n"] {
+            assert!(copier_reponse(flux.as_bytes(), 100, &mut Vec::new()).is_err());
+        }
+        let long = format!(
+            "HTTP/1.1 200 OK\r\nX: {}\r\n\r\n",
+            "a".repeat(MANIFESTE_MAX)
+        );
+        assert!(copier_reponse(long.as_bytes(), 100, &mut Vec::new()).is_err());
+        Ok(())
+    }
 
     #[test]
     #[ignore = "connexion HTTPS réelle au serveur du projet curl"]
