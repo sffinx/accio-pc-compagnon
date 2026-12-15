@@ -94,6 +94,10 @@ fn choisir(etat: &mut Etat, action: Action, politique: bool) -> Option<&'static 
         (_, Action::Fermer | Action::Annuler | Action::PlusTard) => return Some("fermer"),
         (Ecran::Redemarrage, Action::Redemarrer) => return Some("redemarrer"),
         (Ecran::Termine | Ecran::DejaInstalle, Action::Ouvrir) => return Some("ouvrir"),
+        (Ecran::Probleme(Probleme::VersionPlusRecente), Action::Ouvrir) if !retrait => {
+            return Some("ouvrir");
+        }
+        (Ecran::Probleme(Probleme::VersionPlusRecente), _) => return None,
         (Ecran::Termine, Action::Associer) if etat.proposer_association => return Some("associer"),
         (Ecran::Probleme(Probleme::ProfilIncomplet), Action::Reessayer) => {
             etat.ecran = Ecran::Progression;
@@ -173,12 +177,20 @@ fn initial(mode: Mode, taille: u64) -> Etat {
     }
 }
 
-pub fn ouvrir(mode: Mode, taille: u64, politique: bool, windows_11: bool) -> Result<(), String> {
+pub fn ouvrir(
+    mode: Mode,
+    taille: u64,
+    politique: bool,
+    windows_11: bool,
+    plus_recent: bool,
+) -> Result<(), String> {
     let mut debut = initial(mode, taille);
     if !windows_11 && mode != Mode::Desinstallation {
         debut.ecran = Ecran::Probleme(Probleme::WindowsTropAncien {
             version: "Windows 10".into(),
         });
+    } else if plus_recent {
+        debut.ecran = Ecran::Probleme(Probleme::VersionPlusRecente);
     }
     let assistant = Rc::new(Assistant {
         interface: RefCell::new(Weak::new()),
@@ -243,6 +255,22 @@ mod tests {
             choisir(&mut e, Action::Redemarrer, false),
             Some("redemarrer")
         );
+    }
+
+    #[test]
+    fn bureau_plus_recent_ouvre_sans_reparer_ni_demander_delevation() {
+        let mut e = initial(Mode::Reparation, 0);
+        e.ecran = Ecran::Probleme(Probleme::VersionPlusRecente);
+        for action in [
+            Action::Reessayer,
+            Action::Reparer,
+            Action::AccepterCertificat,
+            Action::Lancer,
+        ] {
+            assert_eq!(choisir(&mut e, action, false), None);
+        }
+        assert_eq!(choisir(&mut e, Action::Ouvrir, false), Some("ouvrir"));
+        assert_eq!(choisir(&mut e, Action::Fermer, false), Some("fermer"));
     }
 
     #[test]

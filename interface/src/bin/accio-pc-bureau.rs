@@ -6,10 +6,11 @@ fn lancer() -> Result<(), String> {
     let a: Vec<_> = std::env::args().skip(1).collect();
     match a.as_slice() {
         [op, mode, taille, politique] if op == "--assistant" => {
+            let plus_recent = mode == "recente";
             let mode = match mode.as_str() {
                 "installation" => ModeInstallation::Installation,
                 "retrait" => ModeInstallation::Desinstallation,
-                "reparation" => ModeInstallation::Reparation,
+                "reparation" | "recente" => ModeInstallation::Reparation,
                 "maj" => ModeInstallation::MiseAJour,
                 _ => return Err("Parcours inconnu.".into()),
             };
@@ -18,6 +19,7 @@ fn lancer() -> Result<(), String> {
                 taille.parse().map_err(|_| "Taille invalide.")?,
                 politique == "oui",
                 accio_pc::materiel::version_windows()?.est_windows_11(),
+                plus_recent,
             )
         }
         [op, n, pid, mode]

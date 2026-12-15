@@ -340,6 +340,43 @@ pub fn maintenance_depuis_bureau(recu: &str, retrait: bool) -> Result<(), String
 
 const BUREAU: &str = "accio-pc-bureau.exe";
 
+// Une mise à jour par le service peut avoir dépassé l’EXE de maintenance conservé.
+// La version du registre n’est pas une preuve de la version installée.
+fn comparer_bureau(source: &Path, compte: &Path) -> Result<Option<String>, String> {
+    let assistant = PaquetVerifie::composants_compte(source)?;
+    let dossier = compte.join(COMPOSANTS);
+    let local = PaquetVerifie::composants_compte(&dossier)?;
+    let avant = assistant.manifeste();
+    let apres = local.manifeste();
+    if assistant.ancien_format() || local.ancien_format() {
+        return Err("La vérification du bureau exige les deux signatures.".into());
+    }
+    if avant.sequence == apres.sequence && assistant.recu() != local.recu() {
+        return Err("Deux manifestes différents portent le même numéro.".into());
+    }
+    if avant.sequence >= apres.sequence && avant.version >= apres.version {
+        return Ok(None);
+    }
+    let bureau = apres
+        .fichiers
+        .iter()
+        .find(|f| f.chemin == BUREAU)
+        .ok_or("Bureau absent de la version installée.")?;
+    verifier_entrees(compte)?;
+    local.verifier_executable_compte(&verifier_copie(compte)?)?;
+    local.verifier_version(&dossier)?;
+    Ok(Some(bureau.sha256.to_ascii_uppercase()))
+}
+
+pub fn bureau_plus_recent() -> Result<Option<String>, String> {
+    let compte = profil_du_bureau()?.join(DOSSIER);
+    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+    comparer_bureau(
+        exe.parent().ok_or("Dossier de maintenance inconnu.")?,
+        &compte,
+    )
+}
+
 fn profil_du_bureau() -> Result<PathBuf, String> {
     // SÛRETÉ : seul le jeton du processus courant est consulté.
     if unsafe { IsUserAnAdmin() }.as_bool() {
@@ -476,6 +513,25 @@ mod tests {
         installer(&suivant)?;
         installer(&suivant)?;
         assert!(installer(&precedent).is_err());
+        let compte = racine.join(DOSSIER);
+        assert_eq!(comparer_bureau(&suivant, &compte)?, None);
+        if futur
+            .manifeste()
+            .fichiers
+            .iter()
+            .any(|f| f.chemin == BUREAU)
+        {
+            let bureau = compte.join(COMPOSANTS).join(BUREAU);
+            assert_eq!(
+                comparer_bureau(&precedent, &compte)?,
+                Some(empreinte(&bureau)?.to_ascii_uppercase())
+            );
+            std::fs::write(&bureau, b"incomplet").map_err(|e| e.to_string())?;
+            assert!(comparer_bureau(&precedent, &compte).is_err());
+            std::fs::copy(suivant.join(BUREAU), bureau).map_err(|e| e.to_string())?;
+        } else {
+            assert!(comparer_bureau(&precedent, &compte).is_err());
+        }
         assert_eq!(
             verifier_copie(&racine.join(DOSSIER))?,
             empreinte(&suivant.join(EXE))?

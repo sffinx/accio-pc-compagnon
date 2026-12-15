@@ -44,7 +44,7 @@ const USAGE: &str = "Usage : accio-pc materiel [--json]
        accio-pc socle telecharger <adresse-https>
        accio-pc socle activer
        accio-pc socle retirer [--donnees]
-       accio-pc application demarrer|etat|installer|retirer
+       accio-pc application demarrer|etat|installer|retirer|comparer
        accio-pc essai-service installer|retirer
        accio-pc essai-reseau [--base <port>] [--natif]
        accio-pc essai-ecran installer <inf> | afficher <largeur> <hauteur> <hz> [--journal] | masquer | lister | disposition | retirer
@@ -105,10 +105,17 @@ fn main() -> ExitCode {
             [action] if action == "etat" => etat_application(&args[1..]),
             [action] if action == "demarrer" => accio_pc::autonome::demarrer(),
             [action] if action == "heberger" => accio_pc::autonome::heberger(),
+            [action] if action == "comparer" => {
+                accio_pc::installation_windows::appli::bureau_plus_recent().map(|empreinte| {
+                    if let Some(valeur) = empreinte {
+                        println!("{valeur}");
+                    }
+                })
+            }
             [action] if action == "installer" || action == "retirer" => {
                 accio_pc::installation_windows::appli::executer(action == "installer")
             }
-            _ => Err("Commande attendue : application demarrer, etat, installer ou retirer.".into()),
+            _ => Err("Commande attendue : application demarrer, etat, installer, retirer ou comparer.".into()),
         }),
         #[cfg(windows)]
         Some("verifier-paquet") => resultat(match &args[1..] {

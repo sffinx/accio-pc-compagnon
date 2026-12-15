@@ -72,8 +72,7 @@ internal static class Installateur
             if ((string)cle.GetValue("Proprietaire") != Marque) throw new InvalidDataException("Entrée de maintenance inconnue.");
             if (!File.Exists(Bureau)) return "reparation";
             string version = (string)cle.GetValue("DisplayVersion");
-            if (new Version(version) > new Version(Parametres.Version))
-                throw new InvalidOperationException("Une version plus récente est installée.");
+            if (new Version(version) > new Version(Parametres.Version)) return "recente";
             return version == Parametres.Version ? "reparation" : "maj";
         }
     }
@@ -186,6 +185,19 @@ internal static class Installateur
             VerifierCompagnon(cli);
             if (Empreinte(ui) != Parametres.Interface) throw new InvalidDataException("Interface du paquet endommagée.");
             string mode = Parcours(retrait);
+            string attendu = Parametres.Interface;
+            if (!retrait && mode != "installation" && File.Exists(Bureau)) {
+                // Le reçu de maintenance peut dater d’avant une mise à jour par le service.
+                string recent = Lancer(cli, "application comparer").Trim();
+                if (recent.Length != 0) {
+                    if (!System.Text.RegularExpressions.Regex.IsMatch(recent, "^[0-9A-F]{64}$"))
+                        throw new InvalidDataException("Empreinte du bureau invalide.");
+                    attendu = recent;
+                    mode = "recente";
+                } else if (mode == "recente") {
+                    throw new InvalidDataException("La version du bureau ne correspond pas au reçu.");
+                }
+            }
             bool politique = mode == "installation" && Object.Equals(2, Registry.GetValue(
                 @"HKEY_LOCAL_MACHINE\SYSTEM\CurrentControlSet\Control\CI\Policy","VerifiedAndReputablePolicyState",null));
             var info = new ProcessStartInfo(ui, "--assistant " + mode + " " + Parametres.Taille + (politique ? " oui" : " non")) {
@@ -203,7 +215,7 @@ internal static class Installateur
                     if (interrompu && retrait) garder = !Object.Equals(0, cle.GetValue("Garder"));
                 }
                 p.StandardInput.AutoFlush = true;
-                if (interrompu) p.StandardInput.WriteLine(garder ? "reprise-garder" : "reprise");
+                if (interrompu && mode != "recente") p.StandardInput.WriteLine(garder ? "reprise-garder" : "reprise");
                 string ordre;
                 while ((ordre = p.StandardOutput.ReadLine()) != null) {
                     if (ordre == "fermer") break;
@@ -217,11 +229,15 @@ internal static class Installateur
                         });
                         break;
                     }
-                    if ((ordre == "ouvrir" || ordre == "associer") && !retrait && (termine || mode == "reparation")) {
-                        if (Empreinte(Bureau) != Parametres.Interface) throw new InvalidDataException("Interface installée différente du paquet.");
-                        Process.Start(new ProcessStartInfo(Bureau, ordre == "associer" ? "--associer" : "") {
-                            WorkingDirectory = Path.GetDirectoryName(Bureau), UseShellExecute = false, CreateNoWindow = true
-                        });
+                    if (mode == "recente" && ordre != "ouvrir") throw new InvalidDataException("Une version plus récente est installée.");
+                    if (!retrait && ((ordre == "ouvrir" && (termine || mode == "reparation" || mode == "recente")) ||
+                                     (ordre == "associer" && termine))) {
+                        using (var lecture = File.OpenRead(Bureau)) {
+                            if (Empreinte(Bureau) != attendu) throw new InvalidDataException("Interface installée différente du paquet.");
+                            Process.Start(new ProcessStartInfo(Bureau, ordre == "associer" ? "--associer" : "") {
+                                WorkingDirectory = Path.GetDirectoryName(Bureau), UseShellExecute = false, CreateNoWindow = true
+                            });
+                        }
                         break;
                     }
                     if (socleTermine) {
