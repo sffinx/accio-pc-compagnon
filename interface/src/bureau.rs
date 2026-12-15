@@ -554,6 +554,7 @@ pub fn ouvrir(association: bool, arriere_plan: bool) -> Result<(), String> {
     ui.fenetre
         .set_texte_licences(include_str!("../../LICENSE").into());
     ui.appliquer(&initial());
+    crate::systeme::placer(ui.fenetre.window(), false);
     ui.fenetre.show().map_err(|e| e.to_string())?;
     std::thread::spawn(move || suivre(rx, etat));
     let apparence = Rc::new(std::cell::Cell::new(Apparence::Systeme));

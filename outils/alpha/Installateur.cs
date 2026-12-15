@@ -347,8 +347,9 @@ internal static class Installateur
         catch (InvalidOperationException ex) {
             if (ex.Message.IndexOf("Redémarrez le PC", StringComparison.OrdinalIgnoreCase) >= 0 ||
                 ex.Message.IndexOf("demande un redémarrage", StringComparison.OrdinalIgnoreCase) >= 0) return 5;
+            if (ex.Message.IndexOf("diffusion en cours", StringComparison.OrdinalIgnoreCase) >= 0) return 2;
             if (ex.Message.IndexOf("Reprise du profil impossible", StringComparison.OrdinalIgnoreCase) >= 0) return 4;
-            return ex.Message.IndexOf("diffusion en cours", StringComparison.OrdinalIgnoreCase) >= 0 ? 2 : 1;
+            return 1;
         } finally { Directory.Delete(dossier, true); }
     }
 

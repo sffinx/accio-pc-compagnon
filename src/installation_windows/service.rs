@@ -40,7 +40,10 @@ fn arguments(commande: &std::ffi::OsStr) -> Result<Vec<OsString>, String> {
     resultat
 }
 
-fn configuration_attendue(config: &ServiceConfig, info: &ServiceInfo) -> Result<bool, String> {
+pub(super) fn configuration_attendue(
+    config: &ServiceConfig,
+    info: &ServiceInfo,
+) -> Result<bool, String> {
     let commande = arguments(config.executable_path.as_os_str())?;
     Ok(commande
         .first()
@@ -58,7 +61,7 @@ fn configuration_attendue(config: &ServiceConfig, info: &ServiceInfo) -> Result<
             .is_some_and(|s| s.eq_ignore_ascii_case("LocalSystem")))
 }
 
-fn arreter(service: &windows_service::service::Service) -> Result<(), String> {
+pub(super) fn arreter(service: &windows_service::service::Service) -> Result<(), String> {
     let etat = service
         .query_status()
         .map_err(|e| erreur_systeme("État du service", e))?
@@ -78,7 +81,7 @@ fn arreter(service: &windows_service::service::Service) -> Result<(), String> {
     )
 }
 
-fn demarrer(service: &windows_service::service::Service) -> Result<(), String> {
+pub(super) fn demarrer(service: &windows_service::service::Service) -> Result<(), String> {
     service
         .start::<&std::ffi::OsStr>(&[])
         .map_err(|e| erreur_systeme("Démarrage après bascule", e))?;

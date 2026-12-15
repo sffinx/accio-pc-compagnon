@@ -22,7 +22,7 @@ fn verrou(racine: &Path) -> Result<std::fs::File, String> {
         .map_err(|e| format!("Verrou de l'installation de l'application : {e}"))
 }
 
-fn empreinte(fichier: &Path) -> Result<String, String> {
+pub(super) fn empreinte(fichier: &Path) -> Result<String, String> {
     super::fichiers::ordinaire(fichier, false)?;
     let mut entree =
         std::fs::File::open(fichier).map_err(|e| format!("Lecture de l'application : {e}"))?;

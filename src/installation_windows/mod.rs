@@ -10,6 +10,7 @@ pub mod pilote_ecran;
 pub mod pilote_manette;
 pub(crate) mod politique;
 pub mod profil;
+mod reprise;
 pub mod service;
 pub mod signature;
 pub mod socle;

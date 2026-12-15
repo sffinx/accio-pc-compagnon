@@ -224,6 +224,7 @@ pub fn ouvrir(mode: Mode, taille: u64, politique: bool, windows_11: bool) -> Res
             }
         },
     );
+    crate::systeme::placer(ui.fenetre.window(), true);
     ui.fenetre.show().map_err(|e| e.to_string())?;
     let _theme = crate::systeme::suivre_installateur(&ui.fenetre, || Apparence::Systeme);
     slint::run_event_loop().map_err(|e| e.to_string())

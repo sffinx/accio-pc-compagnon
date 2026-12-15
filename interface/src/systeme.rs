@@ -235,83 +235,93 @@ pub fn habiller(fenetre: &slint::Window, choix: Apparence, installateur: bool) {
 #[cfg(not(windows))]
 pub fn habiller(_fenetre: &slint::Window, _choix: Apparence, _installateur: bool) {}
 
-/// Placement initial sur la zone du moniteur, hors barre des tâches.
-/// Les coordonnées du bureau virtuel peuvent être négatives.
+/// Centrer dès la création. Déplacer une fenêtre déjà peinte hors du bureau
+/// peut laisser une partie du rendu logiciel invisible jusqu’au prochain redimensionnement.
 #[cfg(any(windows, test))]
-fn ajuster_axe(debut: i32, fin: i32, min: i32, max: i32) -> Option<(i32, i32)> {
-    let taille = fin.checked_sub(debut)?.min(max.checked_sub(min)?);
-    if taille <= 0 {
+fn centrer(min: i32, max: i32, taille: i32, cadre: i32) -> Option<(i32, u32)> {
+    let disponible = max.checked_sub(min)?.checked_sub(cadre)?;
+    let choisi = taille.min(disponible);
+    if choisi <= 0 || cadre < 0 {
         return None;
     }
-    Some((debut.clamp(min, max - taille), taille))
+    Some((min + (disponible - choisi) / 2, choisi as u32))
 }
 
 #[cfg(windows)]
-fn ajuster_ouverture(fenetre: &slint::Window) -> bool {
-    use raw_window_handle::{HasWindowHandle, RawWindowHandle};
-    use windows::Win32::Foundation::{HWND, RECT};
+pub fn placer(fenetre: &slint::Window, installateur: bool) {
+    use windows::Win32::Foundation::{POINT, RECT};
     use windows::Win32::Graphics::Gdi::{
-        GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromWindow,
+        GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromPoint,
+    };
+    use windows::Win32::UI::HiDpi::{
+        AdjustWindowRectExForDpi, GetDpiForMonitor, MDT_EFFECTIVE_DPI,
     };
     use windows::Win32::UI::WindowsAndMessaging::{
-        GetWindowRect, IsIconic, IsZoomed, SWP_NOACTIVATE, SWP_NOZORDER, SetWindowPos,
+        GetCursorPos, WINDOW_EX_STYLE, WS_OVERLAPPEDWINDOW,
     };
-
-    let handle = fenetre.window_handle();
-    let Ok(f) = handle.window_handle() else {
-        return false;
-    };
-    let RawWindowHandle::Win32(w) = f.as_raw() else {
-        return true;
-    };
-    let hwnd = HWND(w.hwnd.get() as *mut _);
+    let mut point = POINT::default();
     let mut info = MONITORINFO {
         cbSize: size_of::<MONITORINFO>() as u32,
         ..Default::default()
     };
-    let mut r = RECT::default();
-    // Sûreté : le handle appartient à cette fenêtre, les deux tampons sont initialisés.
+    let (mut dx, mut dy) = (0, 0);
+    let mut cadre = RECT::default();
+    // Sûreté : tous les tampons sont initialisés et le moniteur est choisi par Windows.
     unsafe {
-        if IsZoomed(hwnd).as_bool() || IsIconic(hwnd).as_bool() {
-            return true;
+        if GetCursorPos(&mut point).is_err() {
+            return;
         }
-        let moniteur = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
-        if !GetMonitorInfoW(moniteur, &mut info).as_bool() || GetWindowRect(hwnd, &mut r).is_err() {
-            return false;
+        let ecran = MonitorFromPoint(point, MONITOR_DEFAULTTONEAREST);
+        if !GetMonitorInfoW(ecran, &mut info).as_bool()
+            || GetDpiForMonitor(ecran, MDT_EFFECTIVE_DPI, &mut dx, &mut dy).is_err()
+            || AdjustWindowRectExForDpi(
+                &mut cadre,
+                WS_OVERLAPPEDWINDOW,
+                false,
+                WINDOW_EX_STYLE::default(),
+                dx,
+            )
+            .is_err()
+        {
+            return;
         }
-        let bureau = info.rcWork;
-        let Some((x, largeur)) = ajuster_axe(r.left, r.right, bureau.left, bureau.right) else {
-            return false;
-        };
-        let Some((y, hauteur)) = ajuster_axe(r.top, r.bottom, bureau.top, bureau.bottom) else {
-            return false;
-        };
-        if (x, y, x + largeur, y + hauteur) == (r.left, r.top, r.right, r.bottom) {
-            return true;
-        }
-        SetWindowPos(
-            hwnd,
-            None,
-            x,
-            y,
-            largeur,
-            hauteur,
-            SWP_NOACTIVATE | SWP_NOZORDER,
-        )
-        .is_ok()
     }
+    let zone = info.rcWork;
+    // Dimensions préférées des deux fenêtres Slint, exprimées en pixels logiques.
+    let (l, h) = if installateur { (600, 440) } else { (960, 600) };
+    let Some((x, largeur)) = centrer(
+        zone.left,
+        zone.right,
+        (l * dx / 96) as i32,
+        cadre.right - cadre.left,
+    ) else {
+        return;
+    };
+    let Some((y, hauteur)) = centrer(
+        zone.top,
+        zone.bottom,
+        (h * dy / 96) as i32,
+        cadre.bottom - cadre.top,
+    ) else {
+        return;
+    };
+    fenetre.set_position(slint::PhysicalPosition::new(x, y));
+    fenetre.set_size(slint::PhysicalSize::new(largeur, hauteur));
 }
+
+#[cfg(not(windows))]
+pub fn placer(_fenetre: &slint::Window, _installateur: bool) {}
 
 #[cfg(test)]
 mod tests_placement {
-    use super::ajuster_axe;
+    use super::centrer;
     #[test]
     fn ouverture_sur_un_ecran_etroit_ou_decale() {
-        assert_eq!(ajuster_axe(69, 820, 0, 800), Some((49, 751)));
-        assert_eq!(ajuster_axe(45, 645, 0, 560), Some((0, 560)));
-        assert_eq!(ajuster_axe(-2040, -1040, -1920, 0), Some((-1920, 1000)));
-        assert_eq!(ajuster_axe(80, 890, 48, 1200), Some((80, 810)));
-        assert_eq!(ajuster_axe(0, 0, 0, 800), None);
+        assert_eq!(centrer(0, 1024, 960, 16), Some((24, 960)));
+        assert_eq!(centrer(0, 720, 600, 39), Some((40, 600)));
+        assert_eq!(centrer(-1920, 0, 960, 16), Some((-1448, 960)));
+        assert_eq!(centrer(32, 800, 960, 16), Some((32, 752)));
+        assert_eq!(centrer(0, 0, 600, 39), None);
     }
 }
 
@@ -322,18 +332,12 @@ macro_rules! suivre {
         pub fn $nom(f: &$type, choix: impl Fn() -> Apparence + 'static) -> slint::Timer {
             use slint::ComponentHandle;
             let faible = f.as_weak();
-            #[cfg(windows)]
-            let placer = std::cell::Cell::new(true);
             let appliquer = move || {
                 if let Some(f) = faible.upgrade() {
                     let a = choix();
                     appliquer_apparence(&f.global::<crate::Palette>(), a);
                     appliquer_mouvement(&f.global::<crate::Mouvement>());
                     habiller(f.window(), a, $installateur);
-                    #[cfg(windows)]
-                    if placer.get() && ajuster_ouverture(f.window()) {
-                        placer.set(false);
-                    }
                 }
             };
             appliquer();

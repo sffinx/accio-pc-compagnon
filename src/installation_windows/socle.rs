@@ -1,7 +1,7 @@
 //! Installation et retrait du socle à partir d'une version vérifiée.
 use super::{
     dossiers, fichiers, pare_feu::PareFeu, pilote_ecran::PiloteEcran,
-    pilote_manette::PiloteManette, service::Service,
+    pilote_manette::PiloteManette, reprise, service::Service,
 };
 use crate::installation::{Composant, Progression, Recu};
 use crate::mises_a_jour::{PaquetVerifie, Version, lire_borne};
@@ -47,6 +47,8 @@ struct Etat {
     nettoyage: Option<u64>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     retrait_pilote: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    reprise_essai: bool,
     composants: Vec<Recu>,
 }
 
@@ -74,6 +76,7 @@ impl Etat {
             refusee: 0,
             nettoyage: None,
             retrait_pilote: false,
+            reprise_essai: false,
             composants: Vec::new(),
         }
     }
@@ -91,6 +94,22 @@ impl Etat {
         Ok(())
     }
 
+    fn reprise_possible(&self, sequence: u64) -> Result<(), String> {
+        if self.sequence != sequence
+            || !self.espace_cree
+            || self.base != reprise::BASE
+            || self.transition.is_some()
+            || self.retrait_version
+            || self
+                .composants
+                .iter()
+                .any(|r| !r.termine || matches!(r.composant.as_str(), "service" | reprise::ETAPE))
+        {
+            return Err("Reprise du profil impossible : état de la copie incertain.".into());
+        }
+        Ok(())
+    }
+
     fn garder(&self, fichier: &Path) -> Result<(), String> {
         let octets = serde_json::to_vec(self).map_err(|e| format!("Inventaire du socle : {e}"))?;
         crate::config_moteur::ecrire_atomique(fichier, &octets)
@@ -100,7 +119,7 @@ impl Etat {
         fichiers::ordinaire(fichier, false)?;
         let etat: Self = serde_json::from_slice(&lire_borne(fichier, 16384)?)
             .map_err(|e| format!("Inventaire du socle illisible : {e}"))?;
-        if etat.sequence == 0 || !crate::ports::candidates().any(|base| base == etat.base) {
+        if etat.sequence == 0 || !base_autorisee(etat.base) {
             return Err("Séquence ou base réseau invalide dans l'inventaire du socle.".into());
         }
         Ok(etat)
@@ -159,6 +178,39 @@ pub(crate) fn verrou(lieux: &dossiers::Emplacements) -> Result<std::fs::File, St
 }
 
 const MARQUE: &[u8] = b"Accio PC - donnees du socle v1\n";
+
+const BASE_CONSERVEE: &str = "base-reseau.json";
+
+fn base_autorisee(base: u16) -> bool {
+    base == reprise::BASE || crate::ports::candidates().any(|b| b == base)
+}
+
+// Le QR d’un appareil déjà associé reste lié à la même plage après réinstallation.
+fn base_conservee(moteur: &Path) -> Result<Option<u16>, String> {
+    let fichier = moteur.join(BASE_CONSERVEE);
+    if !existe(&fichier)? {
+        return Ok(None);
+    }
+    fichiers::ordinaire(&fichier, false)?;
+    let base: u16 = serde_json::from_slice(&lire_borne(&fichier, 8)?)
+        .map_err(|_| "Port conservé illisible.")?;
+    if !base_autorisee(base) {
+        return Err("Port conservé non reconnu.".into());
+    }
+    Ok(Some(base))
+}
+
+fn conserver_base(moteur: &Path, base: u16) -> Result<(), String> {
+    fichiers::ordinaire(moteur, true)?;
+    match base_conservee(moteur)? {
+        Some(ancien) if ancien == base => Ok(()),
+        Some(_) => Err("Le port conservé diffère du service.".into()),
+        None => {
+            let fichier = moteur.join(BASE_CONSERVEE);
+            crate::config_moteur::ecrire_atomique(&fichier, base.to_string().as_bytes())
+        }
+    }
+}
 
 fn espace_donnees(
     lieux: &dossiers::Emplacements,
@@ -262,6 +314,7 @@ fn appliquer(
     paquet: &PaquetVerifie,
     installer: bool,
     supprimer: bool,
+    precedent: Option<&mut reprise::Source>,
     suivre: &mut dyn FnMut(Progression),
 ) -> Result<(), String> {
     let versions = lieux.programmes.join("Versions");
@@ -290,6 +343,16 @@ fn appliquer(
     };
 
     let mut donnees = dossiers::Donnees { racine: &espace };
+    if !installer
+        && !supprimer
+        && donnees.present()?
+        && etat
+            .composants
+            .iter()
+            .any(|r| r.composant == donnees.nom() && r.termine)
+    {
+        conserver_base(&espace.join("Moteur"), etat.base)?;
+    }
     let mut tache = super::tache::Tache::nouvelle(
         &version,
         lieux.essai,
@@ -353,6 +416,18 @@ fn appliquer(
     plan.push(&mut manette);
     plan.push(&mut feu);
     plan.push(&mut profil);
+    let mut transfert = reprise::Reprise {
+        source: precedent,
+        cible: &espace,
+    };
+    if transfert.source.is_some()
+        || etat
+            .composants
+            .iter()
+            .any(|r| r.composant == reprise::ETAPE)
+    {
+        plan.push(&mut transfert);
+    }
     plan.push(&mut service);
     plan.push(&mut tache);
     let mut recus = etat.composants.clone();
@@ -575,13 +650,41 @@ pub(crate) fn installer_verifie(
         verifier_profil(&lieux.donnees)?;
     }
     let programmes_crees = !existe(&lieux.programmes)?;
-    crate::dossiers::proteger(&lieux.programmes, dossiers::PROGRAMMES)?;
+    if !programmes_crees {
+        fichiers::ordinaire(&lieux.programmes, true)?;
+    }
     let versions_creees = !existe(&versions)?;
-    crate::dossiers::proteger(&versions, crate::dossiers::SYSTEME)?;
+    if !versions_creees {
+        fichiers::ordinaire(&versions, true)?;
+    }
     let sequence = paquet.manifeste().sequence;
     let nouvelle = !existe(&inventaire)?;
+    let mut precedent = if nouvelle && paquet.manifeste().moteur_natif {
+        reprise::Source::detecter(lieux, false)
+            .map_err(|e| format!("Reprise du profil impossible : {e}"))?
+    } else {
+        None
+    };
+    let conservee = if nouvelle && paquet.manifeste().moteur_natif {
+        base_conservee(&lieux.donnees.join("Socle/Moteur"))?
+    } else {
+        None
+    };
+    if let Some(port) = conservee
+        && !crate::ports::pris(port).is_empty()
+    {
+        return Err("Les ports de ce compte sont occupés. Fermez le programme en conflit.".into());
+    }
+    crate::dossiers::proteger(&lieux.programmes, dossiers::PROGRAMMES)?;
+    crate::dossiers::proteger(&versions, crate::dossiers::SYSTEME)?;
     let mut etat = if nouvelle {
-        let base = crate::ports::choisir().ok_or("Aucune plage de ports libre.")?;
+        let base = if precedent.is_some() {
+            reprise::BASE
+        } else if let Some(base) = conservee {
+            base
+        } else {
+            crate::ports::choisir().ok_or("Aucune plage de ports libre.")?
+        };
         let mut etat = Etat::nouveau(
             sequence,
             base,
@@ -589,6 +692,7 @@ pub(crate) fn installer_verifie(
             versions_creees,
             !existe(&lieux.donnees)?,
         );
+        etat.reprise_essai = precedent.is_some();
         etat.certificat_alpha = consentement.map(str::to_ascii_lowercase);
         etat.reglages_ecran_crees = !existe(&lieux.donnees.join("EcranVirtuel"))?;
         etat.version_creee = !existe(&versions.join(sequence.to_string()))?;
@@ -598,6 +702,13 @@ pub(crate) fn installer_verifie(
     } else {
         Etat::lire(&inventaire)?
     };
+    if !nouvelle && etat.reprise_essai {
+        etat.reprise_possible(sequence)?;
+        let ancien = reprise::Source::detecter(lieux, true)
+            .map_err(|e| format!("Reprise du profil impossible : {e}"))?
+            .ok_or("Reprise du profil impossible : service d’essai indisponible.")?;
+        precedent = Some(ancien);
+    }
     renouvellement::reprendre_retrait(lieux, &mut etat)?;
     if etat.sequence != sequence {
         actualisation::depuis_installateur(lieux, source, paquet, &etat, consentement)?;
@@ -619,7 +730,15 @@ pub(crate) fn installer_verifie(
         .and_then(|version| {
             // Le processus du presse-papiers de la session doit pouvoir ouvrir sa copie vérifiée.
             crate::dossiers::appliquer(&version, dossiers::PROGRAMMES)?;
-            appliquer(lieux, &mut etat, paquet, true, false, suivre)
+            appliquer(
+                lieux,
+                &mut etat,
+                paquet,
+                true,
+                false,
+                precedent.as_mut(),
+                suivre,
+            )
         });
     if let Err(erreur) = resultat {
         if nouvelle && etat.composants.is_empty() {
@@ -628,6 +747,11 @@ pub(crate) fn installer_verifie(
                 .map_err(|e| format!("{erreur} Annulation du socle : {e}"))?;
         }
         return Err(erreur);
+    }
+    if etat.reprise_essai {
+        etat.verifier_installation_complete()?;
+        etat.reprise_essai = false;
+        etat.garder(&inventaire)?;
     }
     Ok(())
 }
@@ -664,7 +788,15 @@ pub fn retirer(supprimer_donnees: bool, suivre: &mut dyn FnMut(Progression)) -> 
         let paquet =
             PaquetVerifie::ouvrir_installe(&version, crate::materiel::version_windows()?.build)?;
         paquet.verifier_version(&version)?;
-        appliquer(&lieux, &mut etat, &paquet, false, supprimer_donnees, suivre)?;
+        appliquer(
+            &lieux,
+            &mut etat,
+            &paquet,
+            false,
+            supprimer_donnees,
+            None,
+            suivre,
+        )?;
     }
     finir(&lieux, &mut etat, supprimer_donnees, None)
 }
@@ -672,6 +804,44 @@ pub fn retirer(supprimer_donnees: bool, suivre: &mut dyn FnMut(Progression)) -> 
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn ne_pas_superposer_deux_services_apres_un_retour_incomplet() {
+        let mut etat = Etat::nouveau(12, reprise::BASE, true, true, false);
+        etat.espace_cree = true;
+        etat.reprise_essai = true;
+        etat.composants.push(Recu {
+            composant: "données".into(),
+            termine: true,
+        });
+        assert!(etat.reprise_possible(12).is_ok());
+        assert!(etat.reprise_possible(13).is_err());
+        for nom in [reprise::ETAPE, "service"] {
+            etat.composants.push(Recu {
+                composant: nom.into(),
+                termine: true,
+            });
+            assert!(etat.reprise_possible(12).is_err());
+            etat.composants.pop();
+        }
+        etat.espace_cree = false;
+        assert!(etat.reprise_possible(12).is_err());
+    }
+
+    #[test]
+    fn conserver_la_plage_sans_accepter_de_port_arbitraire() -> Result<(), String> {
+        let dossier = std::env::temp_dir().join(format!("accio-base-{}", std::process::id()));
+        std::fs::create_dir(&dossier).expect("dossier neuf");
+        assert_eq!(base_conservee(&dossier)?, None);
+        conserver_base(&dossier, reprise::BASE)?;
+        conserver_base(&dossier, reprise::BASE)?;
+        assert!(conserver_base(&dossier, crate::ports::PORT_DEFAUT).is_err());
+        assert_eq!(base_conservee(&dossier)?, Some(reprise::BASE));
+        std::fs::write(dossier.join(BASE_CONSERVEE), b"1").expect("altération");
+        assert!(base_conservee(&dossier).is_err());
+        std::fs::remove_dir_all(&dossier).expect("nettoyage");
+        Ok(())
+    }
+
     #[test]
     fn profil_sans_registre_preserve_avant_les_pilotes() -> Result<(), String> {
         let racine =
