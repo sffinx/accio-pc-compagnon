@@ -542,7 +542,9 @@ fn demarrer_moteur(
                 "--no-mdns",
             ])
             .env("PUNKTFUNK_CONFIG_DIR", dossier)
-            .env("PUNKTFUNK_CAPTURE_CONTEXT", "current-user")
+            // Ce banc utilise le dossier protégé du service et un jeton élevé.
+            // Le profil autonome s’éprouve séparément dans le compte limité.
+            .env("PUNKTFUNK_CAPTURE_CONTEXT", "session-user")
             .env("ACCIO_EMBEDDED", "1")
             .env("PUNKTFUNK_CAPTURE_MONITOR", ecran)
             .env("PUNKTFUNK_NO_VIRTUAL_MOUSE", "1")
@@ -559,10 +561,9 @@ fn demarrer_moteur(
     );
     let limite = Instant::now() + Duration::from_secs(30);
     loop {
-        assert!(
-            processus.0.try_wait().unwrap().is_none(),
-            "arrêt inattendu du moteur"
-        );
+        if let Some(code) = processus.0.try_wait().expect("état du moteur de test") {
+            panic!("Arrêt du moteur de test avant ouverture du canal ({code}).");
+        }
         let connexion = (|| -> Result<_, String> {
             let natif = crate::moteur::natif::Natif::charger(dossier, port)?;
             natif.appareils()?;
