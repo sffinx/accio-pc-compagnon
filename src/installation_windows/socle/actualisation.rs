@@ -251,19 +251,15 @@ fn recevoir(essai: bool, automatique: bool) -> Result<&'static str, String> {
     nettoyer(&versions, &mut etat, windows, cles)?;
     let courant = version(&versions, sequence, windows, cles)?;
     let numero = courant.manifeste().version;
-    let adresse = courant
-        .manifeste()
-        .source_mise_a_jour
-        .as_deref()
-        .ok_or("Source de mise à jour absente du manifeste installé.")?;
     let cache = super::cache_telechargement(&versions)?;
     let dossier = versions.join(sequence.to_string());
-    let obtenu = crate::mises_a_jour::telechargement::charger(
-        adresse,
+    let obtenu = crate::mises_a_jour::telechargement::depuis_installation(
+        &courant,
+        &dossier,
         &cache,
-        (sequence.max(etat.refusee), numero),
+        etat.refusee,
         windows,
-        Some((&courant, &dossier)),
+        cles,
     )?;
     if obtenu == dossier {
         return Ok("Version déjà active.");

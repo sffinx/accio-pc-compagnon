@@ -254,12 +254,37 @@ pub fn preparer(adresse: &str) -> Result<PathBuf, String> {
     let versions = lieux.programmes.join("Versions");
     let minimum = socle::version_installee(&versions, windows)?;
     let cache = socle::cache_telechargement(&versions)?;
-    charger(adresse, &cache, minimum, windows, None)
+    charger(adresse, &cache, CLES, minimum, windows, None)
 }
 
-pub(crate) fn charger(
+/// Pour le service, l’adresse et la version proviennent du même manifeste vérifié.
+pub(crate) fn depuis_installation(
+    courant: &super::PaquetVerifie,
+    dossier: &Path,
+    cache: &Path,
+    refusee: u64,
+    windows: u32,
+    cles: ClesPublication<'_>,
+) -> Result<PathBuf, String> {
+    let m = courant.manifeste();
+    let adresse = m
+        .source_mise_a_jour
+        .as_deref()
+        .ok_or("Source de mise à jour absente du manifeste installé.")?;
+    charger(
+        adresse,
+        cache,
+        cles,
+        (m.sequence.max(refusee), m.version),
+        windows,
+        Some((courant, dossier)),
+    )
+}
+
+fn charger(
     adresse: &str,
     cache: &Path,
+    cles: ClesPublication<'_>,
     minimum: (u64, Version),
     windows: u32,
     installe: Option<(&super::PaquetVerifie, &Path)>,
@@ -269,7 +294,7 @@ pub(crate) fn charger(
     let fin = Instant::now() + Duration::from_secs(900);
     recevoir(
         cache,
-        CLES,
+        cles,
         minimum,
         windows,
         installe,
@@ -326,6 +351,72 @@ mod tests {
         transferer(&systeme, url, 65536, 20, &mut corps).unwrap();
         assert!(!corps.is_empty());
         assert!(transferer(&systeme, url, 1, 20, &mut Vec::new()).is_err());
+    }
+
+    #[test]
+    #[ignore = "serveur HTTPS local isolé, données fictives sans exécutable utilisable"]
+    fn adresse_signee_sur_bouclage() -> Result<(), String> {
+        use crate::mises_a_jour::{
+            PaquetVerifie,
+            tests::{cle, paquet_test},
+        };
+        use std::fs;
+        let port = std::env::var("ACCIO_PORT_HTTPS_TEST")
+            .ok()
+            .and_then(|s| s.parse::<u16>().ok())
+            .filter(|p| *p != 0)
+            .ok_or("Port du serveur de test absent.")?;
+        let racine = std::env::temp_dir().join(format!("accio-bouclage-{}", std::process::id()));
+        fs::create_dir(&racine).map_err(|e| e.to_string())?;
+        let source = racine.join("source");
+        let cache = racine.join("cache");
+        fs::create_dir(&cache).map_err(|e| e.to_string())?;
+        let c = cle();
+        let mut m = paquet_test(&source, b"essai");
+        m.source_mise_a_jour = Some(format!("https://127.0.0.1:{port}/maj/"));
+        let json = serde_json::to_vec(&m).unwrap();
+        let sig = c.sign(&json);
+        let verifier = |octets, signature| {
+            lire_manifeste_signe(
+                octets,
+                signature,
+                c.cles(),
+                Origine::Installe,
+                0,
+                Version::default(),
+                26100,
+            )
+        };
+        let courant = verifier(json.clone(), sig.clone())?;
+        m.source_mise_a_jour = Some("https://example.invalid/".into());
+        assert!(verifier(serde_json::to_vec(&m).unwrap(), sig.clone()).is_err());
+        let chercher =
+            |refusee| depuis_installation(&courant, &source, &cache, refusee, 26100, c.cles());
+        let servir = |json: &[u8], sig: &[u8]| {
+            fs::write(source.join("manifeste.json"), json).unwrap();
+            fs::write(source.join("manifeste.sig"), sig).unwrap();
+        };
+        servir(&json, &sig);
+        assert_eq!(chercher(0)?, source);
+        assert!(!cache.join("dernier-manifeste").exists());
+        m.source_mise_a_jour = courant.manifeste().source_mise_a_jour.clone();
+        m.sequence += 1;
+        m.version = Version(0, 3, 0);
+        m.version_minimale = Some(m.version);
+        let suivant = serde_json::to_vec(&m).unwrap();
+        servir(&suivant, &c.sign(&suivant));
+        assert!(chercher(m.sequence).is_err());
+        assert!(!cache.join("dernier-manifeste").exists());
+        let recu = chercher(0)?;
+        assert_eq!(recu, cache.join(m.sequence.to_string()));
+        let actif = PaquetVerifie::lire_recu(&cache, c.cles(), 26100)?;
+        assert!(
+            actif
+                .manifeste()
+                .obligatoire_pour(courant.manifeste().version)
+        );
+        actif.verifier_version(&recu)?;
+        fs::remove_dir_all(&racine).map_err(|e| e.to_string())
     }
 
     #[test]

@@ -210,3 +210,52 @@ impl Composant for Tache {
         Ok(())
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    #[ignore = "Planificateur Windows réel, définition en mémoire sans inscription"]
+    fn definition_de_recherche_planifiee() -> Result<(), String> {
+        let _com = Com::initialiser()?;
+        for essai in [false, true] {
+            let tache = Tache::nouvelle(
+                Path::new(r"C:\Program Files\Accio PC & test\Versions\12"),
+                essai,
+                true,
+            );
+            let xml = BSTR::from(tache.xml()?);
+            // SÛRETÉ : interfaces locales en mémoire. Aucun enregistrement ni lancement.
+            (|| -> windows::core::Result<()> {
+                unsafe {
+                    let service: ITaskService =
+                        CoCreateInstance(&TaskScheduler, None, CLSCTX_INPROC_SERVER)?;
+                    let vide = VARIANT::default();
+                    service.Connect(&vide, &vide, &vide, &vide)?;
+                    let definition = service.NewTask(0)?;
+                    definition.SetXmlText(&xml)?;
+                    let mut nombre = 0;
+                    definition.Triggers()?.Count(&mut nombre)?;
+                    assert_eq!(nombre, 2);
+                    let actions = definition.Actions()?;
+                    actions.Count(&mut nombre)?;
+                    assert_eq!(nombre, 1);
+                    let action: IExecAction = actions.get_Item(1)?.cast()?;
+                    let mut chemin = BSTR::new();
+                    let mut arguments = BSTR::new();
+                    action.Path(&mut chemin)?;
+                    action.Arguments(&mut arguments)?;
+                    assert_eq!(
+                        String::from_utf16_lossy(&chemin),
+                        tache.executable.to_string_lossy()
+                    );
+                    assert_eq!(String::from_utf16_lossy(&arguments), tache.arguments);
+                    Ok(())
+                }
+            })()
+            .map_err(|e| format!("Validation du planificateur : {e}"))?;
+        }
+        Ok(())
+    }
+}

@@ -438,13 +438,17 @@ pub fn synchroniser_bureau(sequence: u64) -> Result<PathBuf, String> {
     if std::env::current_exe().map_err(|e| e.to_string())? != source.join(BUREAU) {
         return Err("Seul le bureau de la version active peut terminer la mise à jour.".into());
     }
+    synchroniser_compte(&racine, &source, sequence)
+}
+
+fn synchroniser_compte(racine: &Path, source: &Path, sequence: u64) -> Result<PathBuf, String> {
     let compte = racine.join(DOSSIER);
-    let paquet = candidat(&source, &compte, sequence)?;
-    let inclus = PaquetVerifie::composants_compte(&source)?;
+    let paquet = candidat(source, &compte, sequence)?;
+    let inclus = PaquetVerifie::composants_compte(source)?;
     if inclus.recu() != paquet.recu() {
         return Err("Le manifeste a changé pendant la mise à jour.".into());
     }
-    installer_dans(&racine, &source.join(EXE), Some(&inclus))?;
+    installer_dans(racine, &source.join(EXE), Some(&inclus))?;
     let composants = compte.join(COMPOSANTS);
     inclus.verifier_version(&composants)?;
     Ok(composants.join(BUREAU))
@@ -504,6 +508,18 @@ mod tests {
                 candidat(&suivant, &racine.join(DOSSIER), n)?.recu(),
                 futur.recu()
             );
+            assert!(synchroniser_compte(&racine, &suivant, n + 1).is_err());
+            let cible = racine.join(DOSSIER).join(COMPOSANTS);
+            let ancien = PaquetVerifie::composants_compte(&cible)?;
+            assert!(ancien.manifeste().sequence < n);
+            let bureau = synchroniser_compte(&racine, &suivant, n)?;
+            assert_eq!(bureau, cible.join(BUREAU));
+            assert_eq!(empreinte(&bureau)?, empreinte(&suivant.join(BUREAU))?);
+            assert_eq!(
+                PaquetVerifie::composants_compte(&cible)?.recu(),
+                futur.recu()
+            );
+            assert!(synchroniser_compte(&racine, &precedent, ancien.manifeste().sequence).is_err());
         }
         std::fs::rename(
             racine.join(DOSSIER),
