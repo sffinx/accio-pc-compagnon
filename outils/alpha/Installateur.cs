@@ -41,16 +41,17 @@ internal static class Installateur
                 try { return GererPolitique(args[0]); }
                 catch (Exception) { return 1; }
             }
-            if (args.Length == 1 && args[0] == "--desinstaller") {
-                string copie = Path.Combine(Path.GetTempPath(), "AccioPC-" + Guid.NewGuid().ToString("N") + ".exe");
-                File.Copy(Application.ExecutablePath, copie, false);
-                if (Empreinte(copie) != Empreinte(Application.ExecutablePath))
-                    throw new InvalidDataException("La copie de maintenance est endommagée.");
-                Process.Start(new ProcessStartInfo(copie, "--retrait") { UseShellExecute = false, CreateNoWindow = true });
-                return 0;
+            if (args.Length == 0 || (args.Length == 1 && args[0] == "--desinstaller")) {
+                bool premier;
+                using (var unique = new System.Threading.Mutex(false, @"Local\Sffinx.AccioPC.Assistant", out premier)) {
+                    if (!premier) throw new InvalidOperationException("L’assistant Accio PC est déjà ouvert.");
+                    return args.Length == 0 ? Guider(0) : OuvrirRetrait();
+                }
             }
-            if (args.Length > 1 || (args.Length == 1 && args[0] != "--retrait")) return 1;
-            return Guider(args.Length == 1);
+            int lanceur;
+            if (args.Length == 2 && args[0] == "--retrait" && Int32.TryParse(args[1], out lanceur) && lanceur > 0)
+                return Guider(lanceur);
+            return 1;
         } catch (Exception e) {
             if (!admin) MessageBox.Show(e.Message, "Accio PC", MessageBoxButtons.OK, MessageBoxIcon.Error);
             return 1;
@@ -174,8 +175,50 @@ internal static class Installateur
         }
     }
 
-    private static int Guider(bool retrait)
+    // La copie permet de retirer l’EXE inscrit dans Paramètres. Le lanceur garde
+    // son fichier ouvert pendant le choix et le supprime après toute annulation.
+    private static int OuvrirRetrait()
     {
+        string copie = Path.Combine(Path.GetTempPath(), "AccioPC-" + Guid.NewGuid().ToString("N") + ".exe");
+        string hash = Empreinte(Application.ExecutablePath);
+        bool supprimerCopie = true;
+        File.Copy(Application.ExecutablePath, copie, false);
+        try {
+            using (var lecture = File.OpenRead(copie))
+            using (var moi = Process.GetCurrentProcess()) {
+                if (Empreinte(copie) != hash)
+                    throw new InvalidDataException("La copie de maintenance est endommagée.");
+                var lancement = new ProcessStartInfo(copie, "--retrait " + moi.Id) {
+                    UseShellExecute = false, CreateNoWindow = true, RedirectStandardOutput = true,
+                    WorkingDirectory = Path.GetTempPath()
+                };
+                using (var assistant = Process.Start(lancement)) {
+                    if (assistant.StandardOutput.ReadLine() == "socle-retire") {
+                        supprimerCopie = false;
+                        return 0;
+                    }
+                    assistant.WaitForExit();
+                    return assistant.ExitCode;
+                }
+            }
+        } finally {
+            if (supprimerCopie && File.Exists(copie) && (File.GetAttributes(copie) & FileAttributes.ReparsePoint) == 0 &&
+                Empreinte(copie) == hash) File.Delete(copie);
+        }
+    }
+
+    private static void LibererLanceur(int id)
+    {
+        using (var lanceur = Process.GetProcessById(id)) {
+            Console.Out.WriteLine("socle-retire");
+            Console.Out.Flush();
+            if (!lanceur.WaitForExit(5000)) throw new IOException("Le lanceur de maintenance est encore ouvert.");
+        }
+    }
+
+    private static int Guider(int lanceur)
+    {
+        bool retrait = lanceur != 0;
         string dossier = Path.Combine(Path.GetTempPath(), "AccioPC-" + Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(dossier);
         try {
@@ -274,6 +317,7 @@ internal static class Installateur
                             p.StandardInput.WriteLine(code == 2 ? "session" : code == 3 ? "paquet" : code == 4 ? "profil-incompatible" : code == 5 ? "redemarrage" : "interrompu");
                             continue;
                         }
+                        if (retrait) LibererLanceur(lanceur);
                         effacer = ordre == "effacer";
                         socleTermine = true;
                     }

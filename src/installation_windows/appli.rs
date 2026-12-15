@@ -330,11 +330,9 @@ pub fn politique_depuis_bureau(recu: &str, choix: bool) -> Result<(), String> {
 }
 
 pub fn maintenance_depuis_bureau(recu: &str, retrait: bool) -> Result<(), String> {
-    let mut enfant = ouvrir_maintenance(recu, retrait.then_some("--desinstaller"))?;
-    // En réparation, laisser l’assistant continuer après la fermeture du bureau.
-    if retrait && !enfant.wait().is_ok_and(|s| s.success()) {
-        return Err("Désinstallation indisponible.".into());
-    }
+    // L’assistant a sa propre fenêtre et garde le lanceur jusqu’à la décision.
+    // Ne jamais immobiliser le canal du bureau pendant la confirmation.
+    ouvrir_maintenance(recu, retrait.then_some("--desinstaller"))?;
     Ok(())
 }
 
