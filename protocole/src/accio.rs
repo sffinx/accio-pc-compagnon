@@ -17,6 +17,8 @@ pub enum Commande {
         id: Value,
         mode: Mode,
         version: u64,
+        #[serde(default)]
+        taille: Option<[u32; 2]>,
     },
     #[serde(other)]
     Inconnue,

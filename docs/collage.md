@@ -155,6 +155,10 @@ version plus petite que le dernier reçu (connexions qui se chevauchent).
 
 `ecran.choix` : le mode de l'écran du PC pendant les sessions de cet appareil (conception 3.4).
 
+L’appli peut joindre `"taille":[largeur,hauteur]` en pixels. Le PC confirme la taille de la prochaine session dans le même champ si le mode est accepté. Les anciens clients conservent leur enveloppe. Si un ancien PC omet le champ, l’appli conserve sa demande initiale.
+
+Par défaut la taille est inchangée. « Comme l’écran du PC » utilise les proportions du moniteur physique dans les limites proposées par l’appareil. Les plafonds 1080p, 1440p et 4K limitent les deux côtés, y compris en portrait. Aucun agrandissement. Le cadrage et les quatre modes restent séparés de cette négociation. Une taille invalide ou un écran physique demandé mais absent déclenche respectivement `taille_invalide` ou `taille_pc_absente` avant tout enregistrement de mode.
+
 ```json
 {"type": "ecran.choix", "id": 1, "mode": "cote", "version": 1796313600500}
 ```

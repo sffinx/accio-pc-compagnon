@@ -28,6 +28,7 @@ use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use accio_pc_protocole::accio::avec_version;
+use accio_pc_protocole::ecran::Image;
 use accio_pc_protocole::{Accord, Offre, accio as messages};
 use rustls::client::danger::HandshakeSignatureValid;
 use rustls::crypto::{WebPkiSupportedAlgorithms, verify_tls12_signature, verify_tls13_signature};
@@ -110,6 +111,9 @@ pub trait Hote: Send + Sync + 'static {
     fn pc(&self) -> Value;
     /// Ce que l'écran sait faire, s'il a été relevé
     fn ecran(&self) -> Option<EtatEcran>;
+    fn image(&self) -> Result<Image, &'static str> {
+        Ok(Image::default())
+    }
     /// Mode gardé pour l'appareil, s'il en a choisi un
     fn choix(&self, appareil: &str) -> Option<Mode>;
     fn garder_choix(&self, appareil: &str, mode: Mode) -> Result<(), String>;
@@ -1504,11 +1508,36 @@ fn traiter(p: &Partage, appareil: &str, ligne: &str, accord: &Accord) -> Value {
     let id = message.get("id").cloned().unwrap_or(Value::Null);
     match serde_json::from_value::<messages::Commande>(message) {
         Ok(messages::Commande::Ping { id }) => messages::pong(&id),
-        Ok(messages::Commande::Choix { id, mode, version }) => {
+        Ok(messages::Commande::Choix {
+            id,
+            mode,
+            version,
+            taille,
+        }) => {
             if !accord.permet("ecran_modes") {
                 return messages::erreur(&id, "capacite_absente");
             }
-            choisir(p, appareil, &id, mode, version)
+            // Les anciens clients ne transmettent pas leur définition.
+            // La réponse de sélection conserve alors sa forme d’origine.
+            let Some(taille) = taille else {
+                return choisir(p, appareil, &id, mode, version);
+            };
+            let hote = p.hote.as_ref();
+            let ecran = ecran_releve(hote)
+                .filter(|e| e.ecrans_pc > 0)
+                .map(|e| [e.largeur, e.hauteur]);
+            let cible = match hote
+                .image()
+                .and_then(|image| image.definition(taille, ecran))
+            {
+                Ok(cible) => cible,
+                Err(code) => return messages::erreur(&id, code),
+            };
+            let mut r = choisir(p, appareil, &id, mode, version);
+            if r["type"] == "ecran.choix" && r["ignore"] != true && r["choix"] == r["mode"] {
+                r["taille"] = json!(cible);
+            }
+            r
         }
         Ok(messages::Commande::Inconnue) => messages::erreur(&id, "inconnu"),
         Err(_) => messages::erreur(&id, "illisible"),
@@ -2339,6 +2368,10 @@ impl Hote for HoteService {
         pc
     }
 
+    fn image(&self) -> Result<Image, &'static str> {
+        self.coeur.image()
+    }
+
     fn ecran(&self) -> Option<EtatEcran> {
         if self.coeur.autonome() {
             return None;
@@ -2495,6 +2528,7 @@ mod tests {
         presse: FauxPressePapiers,
         etat: Mutex<Value>,
         ecran: Mutex<Option<EtatEcran>>,
+        image: Mutex<Image>,
         choix: Mutex<HashMap<String, Mode>>,
         code: Mutex<Option<Arc<CodeManuel>>>,
         annule: AtomicBool,
@@ -2540,6 +2574,9 @@ mod tests {
         }
         fn pc(&self) -> Value {
             self.etat.lock().expect("verrou").clone()
+        }
+        fn image(&self) -> Result<Image, &'static str> {
+            Ok(*self.image.lock().expect("verrou"))
         }
         fn ecran(&self) -> Option<EtatEcran> {
             self.ecran.lock().expect("verrou").clone()
@@ -2672,6 +2709,7 @@ mod tests {
                 presse: FauxPressePapiers::default(),
                 etat: Mutex::new(json!({"nom": "PC", "moteur": "pret"})),
                 ecran: Mutex::new(None),
+                image: Mutex::default(),
                 choix: Mutex::new(HashMap::new()),
                 code: Mutex::new(None),
                 annule: AtomicBool::new(false),
@@ -3689,6 +3727,17 @@ mod tests {
         assert_eq!(r["choix"], "cote");
         assert_eq!(r["version"], 1000);
         assert_eq!(b.hote.choix("iPhone"), Some(Mode::Cote));
+
+        // La qualité est confirmée avec le mode avant l’ouverture du flux.
+        b.hote.image.lock().unwrap().qualite = accio_pc_protocole::ecran::Qualite::Hd;
+        client::envoyer(&mut f, b"{\"type\":\"ecran.choix\",\"id\":12,\"mode\":\"eteint\",\"version\":1001,\"taille\":[2160,3840]}\n").unwrap();
+        let r = client::attendre_message(&mut f, |m| m["id"] == 12).unwrap();
+        assert_eq!(r["taille"], json!([1080, 1920]));
+        assert_eq!(r["mode"], "eteint");
+        client::envoyer(&mut f, b"{\"type\":\"ecran.choix\",\"id\":13,\"mode\":\"cote\",\"version\":1002,\"taille\":[0,1]}\n").unwrap();
+        let r = client::attendre_message(&mut f, |m| m["id"] == 13).unwrap();
+        assert_eq!(r["erreur"], "taille_invalide");
+        assert_eq!(b.hote.choix("iPhone"), Some(Mode::Eteint));
 
         // Ping, message inconnu, illisible
         client::envoyer(&mut f, b"{\"type\":\"ping\",\"id\":3}\n").expect("envoi");

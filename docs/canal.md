@@ -90,6 +90,7 @@ illisible."}`. Les événements du service n'ont pas d'`id`.
   l'utilisateur de la console, les 5 plus récents gardés. Sans adresse, ni lien, ni compte, ni nom
   du PC ou de l'utilisateur, ni code, ni texte collé (`src/diagnostic.rs`).
 - Les réglages `demarrage_avec_windows` et `mises_a_jour_auto` reçoivent un booléen.
+- Dans l’état, `reglages.image` contient `ecran_pc` (booléen) et `qualite` (`auto`, `1080p`, `1440p` ou `4k`). Les clés d’écriture correspondantes sont `ecran_pc` et `qualite`. L’absence de l’objet indique un ancien service. L’écran du PC doit être disponible pour activer le premier choix. La désactivation reste accessible après débranchement. La prise en compte a lieu à la prochaine négociation avec une appli compatible.
 - Les réglages `nom_pc` et `nom_appareil` reçoivent un texte de 1 à 64 caractères. Pour un appareil, le champ `id` contient son identifiant stable. Le nom affiché est publié après enregistrement sur disque, dans la fenêtre et dans les réponses au téléphone. Le nom Windows, le nom réseau et les clés d’écran du moteur restent inchangés. Le nom d’origine rétablit l’affichage par défaut.
 
 Textes d'erreur possibles : « Demande inconnue. », « Demande illisible. », « Le PC se prépare.

@@ -28,6 +28,7 @@ use crate::ecran_session::{self, Mode, Possibilite};
 use crate::installation_windows::socle::actualisation::{self, Offre};
 use crate::moteur::natif::Natif;
 use crate::reseau::{Commande, EtatReseau, Pont};
+use accio_pc_protocole::ecran::Image;
 
 /// Réglages du cœur, donnés par le service
 pub struct Config {
@@ -118,6 +119,7 @@ pub struct Reglages {
     pub pause: bool,
     pub demarrage_avec_windows: bool,
     pub mises_a_jour_auto: bool,
+    pub image: Image,
 }
 
 impl Default for Reglages {
@@ -126,6 +128,7 @@ impl Default for Reglages {
             pause: false,
             demarrage_avec_windows: true,
             mises_a_jour_auto: true,
+            image: Image::default(),
         }
     }
 }
@@ -592,6 +595,13 @@ impl Coeur {
         });
         self.journal("Moteur prêt (interface jointe, certificat épinglé)");
         Ok(())
+    }
+
+    pub(crate) fn image(&self) -> Result<Image, &'static str> {
+        self.etat
+            .lock()
+            .map(|e| e.reglages.image)
+            .map_err(|_| "indisponible")
     }
 
     /// État de pause persistant, y compris au redémarrage du service.
@@ -1469,6 +1479,17 @@ impl Coeur {
                     sauvegarde.reglages.mises_a_jour_auto =
                         valeur.as_bool().ok_or("Valeur invalide.")?
                 }
+                "ecran_pc" => {
+                    let actif = valeur.as_bool().ok_or("Valeur invalide.")?;
+                    if actif && (self.autonome() || etat.ecran.definition_pc.is_none()) {
+                        return Err("Aucun écran du PC disponible.".into());
+                    }
+                    sauvegarde.reglages.image.ecran_pc = actif;
+                }
+                "qualite" => {
+                    sauvegarde.reglages.image.qualite =
+                        serde_json::from_value(valeur.clone()).map_err(|_| "Qualité inconnue.")?;
+                }
                 "nom_pc" => sauvegarde.noms.pc = Some(nom_affiche(valeur)?),
                 "nom_appareil" => {
                     let id = p["id"].as_str().ok_or("Appareil introuvable.")?;
@@ -2231,8 +2252,30 @@ mod tests {
             .find(|m| m["evenement"] == json!("etat"))
             .expect("événement etat");
         assert_eq!(evenement["reglages"]["mises_a_jour_auto"], json!(false));
+        let regler = |cle: &str, valeur: Value| {
+            c.traiter_demande(
+                &json!({"demande":"reglages.ecrire","parametres":{"cle":cle,"valeur":valeur}}),
+                &s,
+            )
+        };
+        assert_eq!(
+            e["reglages"]["image"],
+            json!({"ecran_pc":false,"qualite":"auto"})
+        );
+        assert_eq!(regler("qualite", json!("1440p"))["ok"], true);
+        assert_eq!(regler("qualite", json!(1440))["ok"], false);
+        assert_eq!(regler("qualite", json!("inconnue"))["ok"], false);
+        assert_eq!(regler("ecran_pc", json!(1))["ok"], false);
+        c.modifier(|e| e.ecran.definition_pc = None);
+        assert_eq!(regler("ecran_pc", json!(true))["ok"], false);
+        c.modifier(|e| e.ecran.definition_pc = Some("1920 × 1080".into()));
+        assert_eq!(regler("ecran_pc", json!(true))["ok"], true);
         // Gardé entre deux démarrages
         let relu = coeur(&d);
+        assert_eq!(
+            serde_json::to_value(relu.image().unwrap()).unwrap(),
+            json!({"ecran_pc":true,"qualite":"1440p"})
+        );
         let r = relu.traiter_demande(&json!({"id": 4, "demande": "etat"}), &s);
         assert_eq!(r["donnees"]["reglages"]["mises_a_jour_auto"], json!(false));
 

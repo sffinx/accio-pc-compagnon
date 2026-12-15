@@ -3,6 +3,7 @@ use crate::contrat::*;
 use crate::liaison::Interface;
 use crate::preferences;
 use accio_pc::canal::Client;
+use accio_pc_protocole::ecran::{Image, Qualite};
 use serde_json::{Value, json};
 use slint::ComponentHandle;
 use std::rc::Rc;
@@ -118,6 +119,33 @@ fn actualiser(e: &mut EtatApp, v: &Value) -> Result<(), String> {
     let r = &v["reglages"];
     // Le service est partagé. Seul le compte connaît son inscription dans Windows.
     e.reglages.maj_auto = r["mises_a_jour_auto"].as_bool() == Some(true);
+    if let Some(valeur) = r.get("image") {
+        let image: Image =
+            serde_json::from_value(valeur.clone()).map_err(|_| "Réglages d’image invalides.")?;
+        let mut options = vec!["À la taille de l’appareil".into()];
+        if image.ecran_pc || v["ecran"]["definition_pc"].is_string() {
+            options.push("Comme l’écran du PC".into());
+        }
+        e.reglages.ecran = Choix {
+            options,
+            index: usize::from(image.ecran_pc),
+        };
+        e.reglages.qualite = Choix {
+            options: vec![
+                "Automatique".into(),
+                "1080p".into(),
+                "1440p".into(),
+                "4K".into(),
+            ],
+            index: Qualite::TOUS
+                .iter()
+                .position(|q| *q == image.qualite)
+                .ok_or("Qualité indisponible.")?,
+        };
+    } else {
+        e.reglages.ecran = Choix::default();
+        e.reglages.qualite = Choix::default();
+    }
     if let Some(m) = v["mise_a_jour"].as_object() {
         e.maj.version = m
             .get("version")
@@ -412,6 +440,13 @@ fn commande(client: &Client, e: &mut EtatApp, c: Commande) -> Result<Option<Bref
             }
             return Ok(None);
         }
+        Reglage(ReglageModifie::Ecran(i)) if i < e.reglages.ecran.options.len() => {
+            ("reglages.ecrire", json!({"cle":"ecran_pc","valeur":i == 1}))
+        }
+        Reglage(ReglageModifie::Qualite(i)) if i < e.reglages.qualite.options.len() => (
+            "reglages.ecrire",
+            json!({"cle":"qualite","valeur":Qualite::TOUS.get(i).ok_or("Qualité inconnue.")?}),
+        ),
         Reglage(ReglageModifie::MajAuto(v)) => (
             "reglages.ecrire",
             json!({"cle":"mises_a_jour_auto","valeur":v}),
@@ -800,6 +835,28 @@ mod tests {
             assert_eq!(e.reglages.demarrer_avec_windows, actif);
             assert!(e.reglages.maj_auto);
         }
+        Ok(())
+    }
+
+    #[test]
+    fn choix_image_selon_le_service_et_les_moniteurs() -> Result<(), String> {
+        let mut e = initial();
+        let mut v = json!({"session":{"active":false},"appareils":[],"moteur":{"etat":"pret"},
+            "reglages":{"image":{"ecran_pc":false,"qualite":"1440p"}}});
+        actualiser(&mut e, &v)?;
+        assert_eq!(e.reglages.ecran.options.len(), 1);
+        assert_eq!(e.reglages.qualite.index, 2);
+        v["ecran"] = json!({"definition_pc":"1920 × 1080"});
+        actualiser(&mut e, &v)?;
+        assert_eq!(e.reglages.ecran.options.len(), 2);
+        v["reglages"]["image"]["ecran_pc"] = json!(true);
+        v["ecran"] = Value::Null;
+        actualiser(&mut e, &v)?;
+        assert_eq!(e.reglages.ecran.index, 1);
+        assert_eq!(e.reglages.ecran.options.len(), 2);
+        v["reglages"] = json!({});
+        actualiser(&mut e, &v)?;
+        assert!(e.reglages.ecran.options.is_empty() && e.reglages.qualite.options.is_empty());
         Ok(())
     }
 
