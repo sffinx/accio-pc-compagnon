@@ -389,9 +389,11 @@ mod tests {
         assert!(!pilote.present()?);
         let resultat = pilote
             .installer()
-            .and_then(|()| pilote.verifier_propriete());
+            .and_then(|()| pilote.verifier_propriete())
+            .and_then(|()| crate::ecran_virtuel::verifier_activation_differee());
         pilote.retirer(false)?;
         resultat?;
+        crate::ecran_virtuel::verifier_activation_differee()?;
         assert!(!pilote.recu.exists());
         assert!(pilote.publie_verifie()?.is_none());
         assert!(crate::ecran_virtuel::inf_ecran_au_repos()?.eq_ignore_ascii_case(&initial));

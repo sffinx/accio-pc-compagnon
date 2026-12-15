@@ -1648,10 +1648,7 @@ fn installer_avec_etat(inf: &Path, desactive: bool) -> Result<bool, String> {
     let mut redemarrer = BOOL(0);
     // SAFETY: identifiant et chemin terminés par un zéro.
     let pose = if desactive {
-        installer_sans_activation(liste.0, &mut info, inf).and_then(|redemarrer| {
-            marquer_premiere_activation(info.DevInst, true)?;
-            Ok(redemarrer)
-        })
+        installer_sans_activation(liste.0, &mut info, inf)
     } else {
         unsafe {
             UpdateDriverForPlugAndPlayDevicesW(
@@ -1723,7 +1720,7 @@ fn marquer_premiere_activation(noeud: u32, requise: bool) -> Result<(), String> 
     } else {
         (DEVPROP_TYPE_EMPTY, None)
     };
-    // SÛRETÉ : la propriété appartient au seul périphérique créé par le socle.
+    // SÛRETÉ : propriété privée du seul nœud AccioVDD sélectionné.
     let resultat =
         unsafe { CM_Set_DevNode_PropertyW(noeud, &PREMIERE_ACTIVATION, genre, donnees, 0) };
     if resultat != CR_SUCCESS {
@@ -1850,8 +1847,23 @@ fn installer_sans_activation(
     // SÛRETÉ : liste de pilotes construite ci-dessus, libérée une seule fois.
     let liberation = unsafe { SetupDiDestroyDriverInfoList(liste, Some(info), SPDIT_COMPATDRIVER) };
     pose.map_err(|e| format!("Installation du pilote désactivé : {e}"))?;
+    // DI_INSTALLDISABLED diffère la configuration UMDF, même si le nœud existait
+    // déjà. Le prochain affichage doit terminer la pose, y compris après un retour arrière.
+    marquer_premiere_activation(info.DevInst, true)?;
     liberation.map_err(|e| format!("Libération de la liste des pilotes : {e}"))?;
     Ok((parametres.Flags & (DI_NEEDREBOOT | DI_NEEDRESTART)).0 != 0)
+}
+
+#[cfg(test)]
+pub(crate) fn verifier_activation_differee() -> Result<(), String> {
+    let appareils = noeuds()?;
+    let [noeud] = appareils.as_slice() else {
+        return Err("Un seul périphérique d’écran virtuel est attendu.".into());
+    };
+    if virtuel_actif()? || !premiere_activation_requise(*noeud)? {
+        return Err("La première activation de l’écran n’est pas préparée.".into());
+    }
+    Ok(())
 }
 
 /// Supprime chaque périphérique `Root\AccioVDD` et retire son paquet du magasin de pilotes
