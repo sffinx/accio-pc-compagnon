@@ -14,6 +14,7 @@ pub struct Offre {
     pub obligatoire: bool,
     pub erreur: bool,
     pub installation: bool,
+    pub preparation: bool,
 }
 
 fn numero(Version(a, b, c): Version) -> String {
@@ -59,6 +60,7 @@ fn offre_dans(
         obligatoire: false,
         erreur: false,
         installation: false,
+        preparation: false,
     };
     if existe(&cache)? {
         fichiers::ordinaire(&cache, true)?;
@@ -69,8 +71,17 @@ fn offre_dans(
                 if nouveau.version < m.version {
                     return Err("Version antérieure dans le cache.".into());
                 }
-                offre.nouvelle = Some(numero(nouveau.version));
+                // Le reçu signé impose immédiatement le minimum, même après une coupure.
+                // Seul le renommage final de la préparation rend l’activation possible.
                 offre.obligatoire = nouveau.obligatoire_pour(m.version);
+                let cible = cache.join(nouveau.sequence.to_string());
+                if existe(&cible)? {
+                    fichiers::ordinaire(&cible, true)?;
+                    offre.nouvelle = Some(numero(nouveau.version));
+                } else {
+                    offre.preparation = existe(&cache.join("preparation.lock"))?;
+                    offre.erreur = !offre.preparation;
+                }
             }
         }
     }
@@ -565,7 +576,29 @@ mod tests {
         ] {
             m.version_minimale = minimum;
             installer_recu(&m)?;
+            let cible = cache.join(m.sequence.to_string());
+            let verrou = cache.join("preparation.lock");
+            use std::os::windows::fs::OpenOptionsExt;
+            let envoi = fs::OpenOptions::new()
+                .create_new(true)
+                .write(true)
+                .share_mode(0)
+                .custom_flags(windows::Win32::Storage::FileSystem::FILE_FLAG_DELETE_ON_CLOSE.0)
+                .open(&verrou)
+                .map_err(|e| e.to_string())?;
+            let en_cours = lire()?;
+            assert_eq!(en_cours.obligatoire, obligatoire);
+            assert!(en_cours.preparation && !en_cours.erreur && en_cours.nouvelle.is_none());
+            drop(envoi);
+            let interrompue = lire()?;
+            assert_eq!(interrompue.obligatoire, obligatoire);
+            assert!(
+                interrompue.erreur && !interrompue.preparation && interrompue.nouvelle.is_none()
+            );
+            fs::create_dir(&cible).map_err(|e| e.to_string())?;
             let offre = lire()?;
+            assert!(!offre.erreur && !offre.preparation);
+            fs::remove_dir(cible).map_err(|e| e.to_string())?;
             assert_eq!(offre.version, "0.2.0");
             assert_eq!(offre.nouvelle.as_deref(), Some("0.3.0"));
             assert_eq!(offre.obligatoire, obligatoire);

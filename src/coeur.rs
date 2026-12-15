@@ -2074,6 +2074,7 @@ mod tests {
                 version: "0.2.0".into(),
                 nouvelle: Some("0.3.0".into()),
                 obligatoire: true,
+                preparation: false,
                 erreur: false,
                 installation: false,
             },

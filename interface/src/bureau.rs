@@ -126,6 +126,8 @@ fn actualiser(e: &mut EtatApp, v: &Value) -> Result<(), String> {
             EtatMaj::Installation
         } else if m.get("erreur") == Some(&Value::Bool(true)) {
             EtatMaj::Erreur
+        } else if m.get("preparation") == Some(&Value::Bool(true)) {
+            EtatMaj::Recherche
         } else if e.maj.nouvelle.is_none() {
             EtatMaj::AJour
         } else if e.pc == EtatPc::Session {
@@ -701,6 +703,24 @@ mod tests {
         actualiser(&mut e, &v)?;
         assert_eq!(e.maj.etat, EtatMaj::Erreur);
         assert!(e.autorise(&Commande::InstallerMaj));
+        assert!(!e.autorise(&Commande::NouveauCode));
+        Ok(())
+    }
+
+    #[test]
+    fn reprise_du_telechargement_conserve_le_blocage() -> Result<(), String> {
+        let mut e = initial();
+        let mut v = json!({"session":{"active":false}, "appareils":[], "moteur":{"etat":"pret"},
+            "mise_a_jour":{"obligatoire":true, "preparation":true}});
+        actualiser(&mut e, &v)?;
+        assert_eq!(e.maj.etat, EtatMaj::Recherche);
+        assert!(e.maj.nouvelle.is_none());
+        assert!(!e.autorise(&Commande::NouveauCode));
+        v["mise_a_jour"]["preparation"] = json!(false);
+        v["mise_a_jour"]["erreur"] = json!(true);
+        actualiser(&mut e, &v)?;
+        assert_eq!(e.maj.etat, EtatMaj::Erreur);
+        assert!(e.autorise(&Commande::RechercherMaj));
         assert!(!e.autorise(&Commande::NouveauCode));
         Ok(())
     }

@@ -389,8 +389,17 @@ fn suivre_sessions(
             && let Some(versions) = chemin.parent()
             && versions.file_name().is_some_and(|s| s == "Versions")
         {
-            let fichier = versions.join("Telechargements/dernier-manifeste");
-            let date = fichier.metadata().and_then(|m| m.modified()).ok();
+            // La reprise d’un téléchargement conserve le même reçu. Le renommage
+            // du dossier et la fin du verrou changent la date du cache.
+            let cache = versions.join("Telechargements");
+            let date = (
+                cache
+                    .join("dernier-manifeste")
+                    .metadata()
+                    .and_then(|m| m.modified())
+                    .ok(),
+                cache.metadata().and_then(|m| m.modified()).ok(),
+            );
             if suivi != Some(date) {
                 match crate::installation_windows::socle::actualisation::offre_installee() {
                     Ok(offre) => {
@@ -406,6 +415,7 @@ fn suivre_sessions(
                                 obligatoire: true,
                                 erreur: true,
                                 installation: false,
+                                preparation: false,
                             },
                         ));
                         suivi = Some(date);

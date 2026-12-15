@@ -720,7 +720,7 @@ component PageReglages inherits Defilement {
                 style: StyleBouton.secondaire;
                 petit: true;
                 clic => {
-                    if maj.etat == EtatMaj.a-jour {
+                    if maj.etat == EtatMaj.a-jour || (maj.etat == EtatMaj.erreur && maj.nouvelle == "") {
                         rechercher-maj();
                     } else {
                         installer-maj();
