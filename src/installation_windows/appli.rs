@@ -338,6 +338,81 @@ pub fn maintenance_depuis_bureau(recu: &str, retrait: bool) -> Result<(), String
     Ok(())
 }
 
+const BUREAU: &str = "accio-pc-bureau.exe";
+
+fn profil_du_bureau() -> Result<PathBuf, String> {
+    // SÛRETÉ : seul le jeton du processus courant est consulté.
+    if unsafe { IsUserAnAdmin() }.as_bool() {
+        return Err("La mise à jour du compte exige un bureau sans élévation.".into());
+    }
+    super::dossiers::connu(&FOLDERID_LocalAppData)
+}
+
+fn source_du_bureau(sequence: u64) -> Result<PathBuf, String> {
+    let source = super::dossiers::Emplacements::systeme(false)?
+        .programmes
+        .join("Versions")
+        .join(sequence.to_string());
+    super::fichiers::ordinaire(&source, true)?;
+    Ok(source)
+}
+
+fn candidat(source: &Path, compte: &Path, sequence: u64) -> Result<PaquetVerifie, String> {
+    let precedent = PaquetVerifie::composants_compte(&compte.join(COMPOSANTS))?;
+    let m = precedent.manifeste();
+    let paquet = PaquetVerifie::ouvrir(
+        source,
+        m.sequence,
+        m.version,
+        crate::materiel::version_windows()?.build,
+    )?;
+    if paquet.manifeste().sequence != sequence
+        || !paquet
+            .manifeste()
+            .fichiers
+            .iter()
+            .any(|f| f.chemin == BUREAU)
+    {
+        return Err("Le bureau ne correspond pas à la version active.".into());
+    }
+    Ok(paquet)
+}
+
+/// Le service annonce uniquement un numéro. Aucun chemin exécutable reçu sur le canal.
+pub fn preparer_bureau(sequence: u64) -> Result<Option<PathBuf>, String> {
+    let compte = profil_du_bureau()?.join(DOSSIER);
+    let dossier = compte.join(COMPOSANTS);
+    if std::env::current_exe().map_err(|e| e.to_string())? != dossier.join(BUREAU) {
+        return Ok(None);
+    }
+    let local = PaquetVerifie::composants_compte(&dossier)?;
+    if local.manifeste().sequence >= sequence {
+        return Ok(None);
+    }
+    let source = source_du_bureau(sequence)?;
+    candidat(&source, &compte, sequence)?;
+    Ok(Some(source.join(BUREAU)))
+}
+
+/// Le nouveau bureau s’exécute temporairement depuis la version protégée.
+pub fn synchroniser_bureau(sequence: u64) -> Result<PathBuf, String> {
+    let racine = profil_du_bureau()?;
+    let source = source_du_bureau(sequence)?;
+    if std::env::current_exe().map_err(|e| e.to_string())? != source.join(BUREAU) {
+        return Err("Seul le bureau de la version active peut terminer la mise à jour.".into());
+    }
+    let compte = racine.join(DOSSIER);
+    let paquet = candidat(&source, &compte, sequence)?;
+    let inclus = PaquetVerifie::composants_compte(&source)?;
+    if inclus.recu() != paquet.recu() {
+        return Err("Le manifeste a changé pendant la mise à jour.".into());
+    }
+    installer_dans(&racine, &source.join(EXE), Some(&inclus))?;
+    let composants = compte.join(COMPOSANTS);
+    inclus.verifier_version(&composants)?;
+    Ok(composants.join(BUREAU))
+}
+
 pub fn executer(installer: bool) -> Result<(), String> {
     // SÛRETÉ : cette fonction sans paramètre examine uniquement le jeton du processus.
     if unsafe { IsUserAnAdmin() }.as_bool() {
@@ -379,6 +454,20 @@ mod tests {
             )
         };
         installer(&precedent)?;
+        let futur = PaquetVerifie::composants_compte(&suivant)?;
+        if futur
+            .manifeste()
+            .fichiers
+            .iter()
+            .any(|f| f.chemin == BUREAU)
+        {
+            let n = futur.manifeste().sequence;
+            assert!(candidat(&suivant, &racine.join(DOSSIER), n + 1).is_err());
+            assert_eq!(
+                candidat(&suivant, &racine.join(DOSSIER), n)?.recu(),
+                futur.recu()
+            );
+        }
         std::fs::rename(
             racine.join(DOSSIER),
             racine.join("Accio PC - Application.precedente"),

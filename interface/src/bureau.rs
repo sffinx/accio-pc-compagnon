@@ -7,6 +7,10 @@ use serde_json::{Value, json};
 use slint::ComponentHandle;
 use std::rc::Rc;
 use std::sync::mpsc::{self, Receiver, SyncSender};
+use std::sync::{
+    Arc,
+    atomic::{AtomicBool, Ordering},
+};
 use std::time::{Duration, Instant};
 
 fn texte(v: &Value) -> String {
@@ -447,7 +451,26 @@ fn commande(client: &Client, e: &mut EtatApp, c: Commande) -> Result<Option<Bref
 }
 
 type NotificationUi = (Box<EtatApp>, Option<Bref>);
-fn suivre(entree: Receiver<Commande>, sortie: SyncSender<NotificationUi>) {
+fn suivre(
+    entree: Receiver<Commande>,
+    sortie: SyncSender<NotificationUi>,
+    masquee: Arc<AtomicBool>,
+    erreur_compte: bool,
+) {
+    let mut examinee = None;
+    let mut verifier = |v: &Value, etat: &EtatApp, bref: &mut Option<Bref>| {
+        if erreur_compte || etat.association.is_some() {
+            return false;
+        }
+        match crate::synchronisation::proposer(v, &mut examinee, masquee.load(Ordering::Relaxed)) {
+            Ok(true) => slint::quit_event_loop().is_ok(),
+            Ok(false) => false,
+            Err(_) => {
+                *bref = Some(Bref::MajImpossible);
+                false
+            }
+        }
+    };
     let mut etat = initial();
     preferences::lire(&mut etat.reglages);
     loop {
@@ -458,6 +481,9 @@ fn suivre(entree: Receiver<Commande>, sortie: SyncSender<NotificationUi>) {
                 let v = demander(&client, &mut etat, "etat", json!({}))?;
                 actualiser(&mut etat, &v)?;
                 let mut bref = None;
+                if verifier(&v, &etat, &mut bref) {
+                    return Ok(());
+                }
                 loop {
                     if sortie.send((Box::new(etat.clone()), bref.take())).is_err() {
                         return Ok(());
@@ -491,6 +517,9 @@ fn suivre(entree: Receiver<Commande>, sortie: SyncSender<NotificationUi>) {
                             && v["evenement"] == "etat"
                         {
                             actualiser(&mut etat, &v)?;
+                            if verifier(&v, &etat, &mut bref) {
+                                return Ok(());
+                            }
                             break;
                         }
                     }
@@ -545,6 +574,14 @@ impl Moteur for Canal {
 }
 
 pub fn ouvrir(association: bool, arriere_plan: bool) -> Result<(), String> {
+    ouvrir_bureau(association, arriere_plan, false)
+}
+
+pub fn ouvrir_apres_erreur() -> Result<(), String> {
+    ouvrir_bureau(false, false, true)
+}
+
+fn ouvrir_bureau(association: bool, arriere_plan: bool, erreur_compte: bool) -> Result<(), String> {
     let Some(instance) = crate::instance::Instance::prendre(association, arriere_plan)? else {
         return Ok(());
     };
@@ -558,7 +595,12 @@ pub fn ouvrir(association: bool, arriere_plan: bool) -> Result<(), String> {
     ui.appliquer(&initial());
     crate::systeme::placer(ui.fenetre.window(), false);
     ui.fenetre.show().map_err(|e| e.to_string())?;
-    std::thread::spawn(move || suivre(rx, etat));
+    if erreur_compte {
+        ui.bref(&Bref::MajImpossible);
+    }
+    let masquee = Arc::new(AtomicBool::new(arriere_plan));
+    let visibilite = masquee.clone();
+    std::thread::spawn(move || suivre(rx, etat, visibilite, erreur_compte));
     let apparence = Rc::new(std::cell::Cell::new(Apparence::Systeme));
     let _theme = crate::systeme::suivre_principale(&ui.fenetre, {
         let choix = apparence.clone();
@@ -622,6 +664,7 @@ pub fn ouvrir(association: bool, arriere_plan: bool) -> Result<(), String> {
             let Some(icone) = icone.as_mut() else {
                 return;
             };
+            masquee.store(icone.masquee(), Ordering::Relaxed);
             let (rappel, demande_association) = instance.demandes();
             let demande_association = icone.demande_association() || demande_association;
             if let Some(pause) = icone.demande_pause()

@@ -2075,6 +2075,7 @@ mod tests {
                 nouvelle: Some("0.3.0".into()),
                 obligatoire: true,
                 preparation: false,
+                sequence_compte: Some(2),
                 erreur: false,
                 installation: false,
             },

@@ -399,6 +399,11 @@ fn suivre_sessions(
                     .and_then(|m| m.modified())
                     .ok(),
                 cache.metadata().and_then(|m| m.modified()).ok(),
+                versions
+                    .join("installation.json")
+                    .metadata()
+                    .and_then(|m| m.modified())
+                    .ok(),
             );
             if suivi != Some(date) {
                 match crate::installation_windows::socle::actualisation::offre_installee() {
@@ -416,6 +421,7 @@ fn suivre_sessions(
                                 erreur: true,
                                 installation: false,
                                 preparation: false,
+                                sequence_compte: None,
                             },
                         ));
                         suivi = Some(date);

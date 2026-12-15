@@ -15,6 +15,8 @@ pub struct Offre {
     pub erreur: bool,
     pub installation: bool,
     pub preparation: bool,
+    /// Seule une version dont la bascule est terminée peut mettre à jour le compte.
+    pub sequence_compte: Option<u64>,
 }
 
 fn numero(Version(a, b, c): Version) -> String {
@@ -32,7 +34,14 @@ pub fn offre_installee() -> Result<Option<Offre>, String> {
         return Ok(None);
     }
     let windows = crate::materiel::version_windows()?.build;
-    offre_dans(version, &versions, windows, crate::mises_a_jour::CLES).map(Some)
+    let mut offre = offre_dans(version, &versions, windows, crate::mises_a_jour::CLES)?;
+    let etat = Etat::lire(&versions.join("installation.json"))?;
+    if etat.verifier_installation_complete().is_ok()
+        && version == versions.join(etat.sequence.to_string())
+    {
+        offre.sequence_compte = Some(etat.sequence);
+    }
+    Ok(Some(offre))
 }
 
 fn offre_dans(
@@ -61,6 +70,7 @@ fn offre_dans(
         erreur: false,
         installation: false,
         preparation: false,
+        sequence_compte: None,
     };
     if existe(&cache)? {
         fichiers::ordinaire(&cache, true)?;

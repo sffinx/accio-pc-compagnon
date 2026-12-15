@@ -75,6 +75,11 @@ pub fn maintenance(retrait: bool) -> Result<(), String> {
     accio_pc::installation_windows::appli::maintenance_depuis_bureau(&recu_maintenance()?, retrait)
 }
 
+pub(crate) fn assistant_en_cours() -> Result<bool, String> {
+    // L’assistant inscrit ce marqueur avant l’élévation et l’efface après la copie du compte.
+    Ok(valeur(r"Software\Sffinx\Accio PC\Assistant", "Paquet")?.is_some())
+}
+
 pub fn maintenance_disponible() -> bool {
     recu_maintenance().is_ok()
 }

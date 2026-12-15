@@ -18,5 +18,7 @@ mod notification;
 mod preferences;
 pub mod rendu;
 pub mod simulation;
+#[cfg(windows)]
+pub mod synchronisation;
 pub mod systeme;
 pub mod textes;

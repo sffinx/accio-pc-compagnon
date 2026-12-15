@@ -95,6 +95,11 @@ impl Icone {
         }
     }
 
+    pub fn masquee(&self) -> bool {
+        // SÛRETÉ : le HWND reste celui du bureau sur le fil de la fenêtre.
+        unsafe { !IsWindowVisible(self.hwnd).as_bool() }
+    }
+
     pub fn ouvrir(&self) {
         // SÛRETÉ : le raccourci demande de réafficher la fenêtre de ce fil.
         unsafe {

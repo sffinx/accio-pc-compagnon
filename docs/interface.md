@@ -10,6 +10,14 @@
 - L’action élevée reçoit un ordre fermé et l’empreinte publique prévue par l’assembleur. Elle extrait sa propre copie dans Program Files, vérifie le paquet et ne s’occupe que du système. La copie du compte, les préférences et l’entrée de désinstallation appartiennent au processus initial. Si la copie échoue, `reprendre-profil` ne relance pas l’action élevée. Un marqueur du compte indique une interruption au prochain lancement, sans autoriser une opération.
 - La fenêtre de retrait demande une confirmation. La conservation des associations et réglages se choisit avant le retrait. Une session active diffère la maintenance. Le profil de diffusion et le verrou de session du moteur sont vérifiés en plus du verrou du service.
 
+## Mise à jour du service et du bureau
+
+Le reçu hybride rend immédiatement applicable la version minimale signée. Une coupure laisse le minimum en vigueur. Le bouton de reprise relance la recherche tant que le répertoire final du paquet est absent. Le service vérifie le contenu avant de changer de version.
+
+Le service annonce la séquence du compte seulement après la fin de la transaction. Le bureau installé vérifie la version dans le dossier protégé de Windows. Une session, une association, un téléchargement ou une intervention de l’assistant diffèrent la copie. Si le bureau doit être remplacé, la version protégée attend sa fermeture et interroge à nouveau le service. Elle reconstruit le dossier du compte sans élévation et relance le bureau visible ou réduit suivant son état. Une copie modifiée ou une version antérieure est refusée.
+
+L’EXE de maintenance reste celui de l’installation jusqu’au prochain passage d’un installateur signé par le projet. Un paquet sans source HTTPS se met à niveau par un nouvel EXE.
+
 ## Développement
 
 Depuis la racine du dépôt avec la version de Rust épinglée, pour que Cargo charge la liaison statique du runtime Windows.

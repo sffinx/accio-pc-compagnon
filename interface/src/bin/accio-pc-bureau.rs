@@ -20,6 +20,17 @@ fn lancer() -> Result<(), String> {
                 accio_pc::materiel::version_windows()?.est_windows_11(),
             )
         }
+        [op, n, pid, mode]
+            if op == "--synchroniser" && matches!(mode.as_str(), "icone" | "fenetre") =>
+        {
+            let n = n.parse().map_err(|_| "Séquence invalide.")?;
+            let pid = pid.parse().map_err(|_| "Processus invalide.")?;
+            if let Err(e) = accio_pc_interface::synchronisation::terminer(n, pid, mode == "icone") {
+                eprintln!("{e}");
+                return accio_pc_interface::bureau::ouvrir_apres_erreur();
+            }
+            Ok(())
+        }
         [] => accio_pc_interface::bureau::ouvrir(false, false),
         [op] if op == "--notification" => accio_pc_interface::bureau::ouvrir(false, true),
         [op] if op == "--associer" => accio_pc_interface::bureau::ouvrir(true, false),
