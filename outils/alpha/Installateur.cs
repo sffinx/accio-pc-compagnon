@@ -34,11 +34,11 @@ internal static class Installateur
         try {
             if (admin) {
                 if (args.Length != 3 || args[0] != "--administrer" || args[2] != Parametres.Certificat ||
-                    (!Pose(args[1]) && !Retrait(args[1]) && args[1] != "ajouter-politique" && args[1] != "retirer-politique")) return 1;
+                    (!Pose(args[1]) && !Retrait(args[1]) && args[1] != "retablir" && args[1] != "ajouter-politique" && args[1] != "retirer-politique")) return 1;
                 return Administrer(args[1]);
             }
-            if (args.Length == 1 && (args[0] == "--ajouter-politique" || args[0] == "--retirer-politique")) {
-                try { return GererPolitique(args[0]); }
+            if (args.Length == 1 && (args[0] == "--retablir" || args[0] == "--ajouter-politique" || args[0] == "--retirer-politique")) {
+                try { return MaintenanceDepuisBureau(args[0]); }
                 catch (Exception) { return 1; }
             }
             if (args.Length == 0 || (args.Length == 1 && args[0] == "--desinstaller")) {
@@ -343,10 +343,15 @@ internal static class Installateur
 
     // Le bureau n’effectue aucune opération système. La copie de maintenance
     // relit le reçu machine et Windows avant de proposer une élévation.
-    private static int GererPolitique(string option)
+    private static int MaintenanceDepuisBureau(string option)
     {
-        bool ajouter = option == "--ajouter-politique";
-        string ordre = ajouter ? "ajouter-politique" : "retirer-politique";
+        string ordre;
+        switch (option) {
+            case "--retablir": ordre = "retablir"; break;
+            case "--ajouter-politique": ordre = "ajouter-politique"; break;
+            case "--retirer-politique": ordre = "retirer-politique"; break;
+            default: return 1;
+        }
         try {
             var elevation = new ProcessStartInfo(Application.ExecutablePath, "--administrer " + ordre + " " + Parametres.Certificat) {
                 UseShellExecute = true, Verb = "runas", WorkingDirectory = Environment.SystemDirectory,
@@ -397,6 +402,12 @@ internal static class Installateur
         try {
             ExtrairePaquet(dossier, "socle");
             if (Process.GetProcessesByName("punktfunk-capture-worker").Length != 0) return 2;
+            if (ordre == "retablir") {
+                string cli = Path.Combine(dossier, "accio-pc.exe");
+                VerifierCompagnon(cli);
+                Lancer(cli, "socle retablir");
+                return 0;
+            }
             if (ordre == "ajouter-politique" || ordre == "retirer-politique") {
                 ModifierPolitique(dossier, ordre == "ajouter-politique");
                 return 0;

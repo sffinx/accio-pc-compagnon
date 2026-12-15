@@ -330,9 +330,18 @@ pub fn politique_depuis_bureau(recu: &str, choix: bool) -> Result<(), String> {
 }
 
 pub fn maintenance_depuis_bureau(recu: &str, retrait: bool) -> Result<(), String> {
-    // L’assistant a sa propre fenêtre et garde le lanceur jusqu’à la décision.
-    // Ne jamais immobiliser le canal du bureau pendant la confirmation.
-    ouvrir_maintenance(recu, retrait.then_some("--desinstaller"))?;
+    if retrait {
+        // La confirmation de retrait reste indépendante du bureau.
+        ouvrir_maintenance(recu, Some("--desinstaller"))?;
+        return Ok(());
+    }
+    // Appelé sur le fil de connexion uniquement lorsque le service ne répond plus.
+    let statut = ouvrir_maintenance(recu, Some("--retablir"))?
+        .wait()
+        .map_err(|e| format!("Attente du service : {e}"))?;
+    if !statut.success() {
+        return Err("Service non rétabli.".into());
+    }
     Ok(())
 }
 

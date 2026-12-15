@@ -84,7 +84,7 @@ pub(super) fn arreter(service: &windows_service::service::Service) -> Result<(),
 pub(super) fn demarrer(service: &windows_service::service::Service) -> Result<(), String> {
     service
         .start::<&std::ffi::OsStr>(&[])
-        .map_err(|e| erreur_systeme("Démarrage après bascule", e))?;
+        .map_err(|e| erreur_systeme("Démarrage du service", e))?;
     crate::service::attendre_etat(
         service,
         ServiceState::Running,
@@ -93,6 +93,43 @@ pub(super) fn demarrer(service: &windows_service::service::Service) -> Result<()
 }
 
 impl Service {
+    /// Le service peut être enregistré avec la bonne configuration mais arrêté.
+    /// Vérifier et démarrer sur le même handle, sans droit de modifier ou d’arrêter.
+    pub(super) fn retablir(
+        &self,
+        reservation: &super::maintenance::Reservation,
+    ) -> Result<(), String> {
+        if !reservation.couvre(&self.configuration.launch_arguments) {
+            return Err("Le profil réservé ne correspond pas au service.".into());
+        }
+        let scm = ServiceManager::local_computer(None::<&str>, ServiceManagerAccess::CONNECT)
+            .map_err(|e| erreur_systeme("Gestionnaire de services", e))?;
+        let acces =
+            ServiceAccess::QUERY_CONFIG | ServiceAccess::QUERY_STATUS | ServiceAccess::START;
+        let service = scm
+            .open_service(&self.configuration.name, acces)
+            .map_err(|e| erreur_systeme("Ouverture du service installé", e))?;
+        let config = service
+            .query_config()
+            .map_err(|e| erreur_systeme("Configuration du service installé", e))?;
+        if !configuration_attendue(&config, &self.configuration)? {
+            return Err("Le service ne correspond pas au reçu d’installation.".into());
+        }
+        let etat = service
+            .query_status()
+            .map_err(|e| erreur_systeme("État du service", e))?;
+        match etat.current_state {
+            ServiceState::Stopped => demarrer(&service),
+            ServiceState::StartPending => crate::service::attendre_etat(
+                &service,
+                ServiceState::Running,
+                std::time::Duration::from_secs(30),
+            ),
+            ServiceState::Running => Ok(()),
+            _ => Err("Le service est en cours de maintenance.".into()),
+        }
+    }
+
     /// L'appelant a vérifié les deux versions et possède le verrou d'installation.
     /// Une réservation de diffusion couvre l'arrêt, le démarrage et le retour éventuel.
     pub(crate) fn basculer(

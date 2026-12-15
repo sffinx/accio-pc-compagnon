@@ -42,6 +42,7 @@ const USAGE: &str = "Usage : accio-pc materiel [--json]
        accio-pc verifier-paquet <dossier>
        accio-pc socle preparer|installer <dossier>
        accio-pc socle telecharger <adresse-https>
+       accio-pc socle retablir
        accio-pc socle activer
        accio-pc socle retirer [--donnees]
        accio-pc application demarrer|etat|installer|retirer|comparer
@@ -66,6 +67,7 @@ fn main() -> ExitCode {
             [action, dossier] if action == "reserver-politique" => {
                 accio_pc::installation_windows::socle::reserver_politique(Path::new(dossier))
             }
+            [action] if action == "retablir" => accio_pc::installation_windows::socle::retablir_service(),
             [action, dossier] if action == "preparer" => {
                 accio_pc::mises_a_jour::PaquetVerifie::preparer_socle(Path::new(dossier)).map(
                     |dossier| {
@@ -96,7 +98,7 @@ fn main() -> ExitCode {
             [action, choix] if action == "retirer" && choix == "--donnees" => {
                 accio_pc::installation_windows::socle::retirer(true, &mut progression_installation)
             }
-            _ => Err("Commande attendue : socle preparer|installer <dossier>, telecharger <adresse-https>, activer, synchroniser ou retirer [--donnees].".into()),
+            _ => Err("Commande attendue : socle preparer|installer <dossier>, telecharger <adresse-https>, activer, synchroniser, retablir ou retirer [--donnees].".into()),
         }),
         #[cfg(windows)]
         None => resultat(accio_pc::autonome::demarrer()),

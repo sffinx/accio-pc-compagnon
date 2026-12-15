@@ -584,6 +584,38 @@ pub fn reserver_politique(source: &Path) -> Result<(), String> {
         .map_err(|e| e.to_string())
 }
 
+/// La copie de maintenance du compte peut être plus ancienne que le service.
+/// Aucun chemin ni numéro de version n’est accepté depuis le compte.
+pub fn retablir_service() -> Result<(), String> {
+    let lieux = dossiers::Emplacements::systeme(false)?;
+    let _installation = verrou(&lieux)?;
+    let versions = lieux.programmes.join("Versions");
+    fichiers::ordinaire(&lieux.programmes, true)?;
+    fichiers::ordinaire(&versions, true)?;
+    let etat = Etat::lire(&versions.join("installation.json"))?;
+    etat.verifier_installation_complete()?;
+    if etat.retrait_pilote || etat.reprise_essai {
+        return Err("Terminez d’abord la maintenance en cours.".into());
+    }
+    let version = versions.join(etat.sequence.to_string());
+    fichiers::ordinaire(&version, true)?;
+    let actif = actualisation::version(
+        &versions,
+        etat.sequence,
+        crate::materiel::version_windows()?.build,
+        crate::mises_a_jour::CLES,
+    )?;
+    if actif.ancien_format() || !actif.manifeste().moteur_natif {
+        return Err("La réparation exige la version native et les deux signatures.".into());
+    }
+    verifier_profil(&lieux.donnees)?;
+    let espace = espace_donnees(&lieux, &etat, false)?;
+    let (service, _) = execution(&lieux, &version, &espace, etat.base, &actif)?;
+    let reservation = super::maintenance::reserver_natif(&espace.join("Moteur"))?
+        .ok_or("Diffusion en cours. Réparation différée.")?;
+    service.retablir(&reservation)
+}
+
 pub fn installer(source: &Path, suivre: &mut dyn FnMut(Progression)) -> Result<(), String> {
     installer_avec_consentement(source, None, suivre)
 }

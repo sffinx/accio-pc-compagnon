@@ -88,7 +88,7 @@ impl Interface {
             c::Bref::ServiceOccupe => "Service occupé. Réessaie.".to_string(),
             c::Bref::ServiceIndisponible => "Service indisponible".to_string(),
             c::Bref::MaintenanceIndisponible => {
-                "Relance l’installateur pour réparer Accio PC.".to_string()
+                "Pour réparer Accio PC, utilise le dernier installateur.".to_string()
             }
             c::Bref::Repare => "Réparé".to_string(),
             c::Bref::Reinitialise => "Réglages réinitialisés".to_string(),
