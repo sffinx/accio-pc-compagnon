@@ -94,15 +94,27 @@ fn recevoir(
     {
         return Ok(chemin.to_path_buf());
     }
+    // Une version locale peut devancer le canal. Authentifier son annonce avant
+    // de la comparer, sans jamais mettre en cache une version antérieure.
     let paquet = lire_manifeste_signe(
         json,
         signature,
         cles,
         Origine::Paquet,
-        minimum.0,
-        minimum.1,
+        0,
+        Version::default(),
         windows,
     )?;
+    let annonce = paquet.manifeste();
+    if let Some((courant, chemin)) = installe
+        && annonce.sequence < courant.manifeste().sequence
+        && annonce.version < courant.manifeste().version
+        && annonce.source_mise_a_jour.is_some()
+        && annonce.source_mise_a_jour == courant.manifeste().source_mise_a_jour
+    {
+        return Ok(chemin.to_path_buf());
+    }
+    annonce.verifier_progression(minimum.0, minimum.1)?;
     memoriser(versions, &paquet, cles, windows)?;
     paquet.preparer_depuis(versions, true, |destination| {
         for f in &paquet.manifeste().fichiers {
@@ -437,6 +449,60 @@ mod tests {
         ] {
             assert!(adresse_base(valeur).is_err(), "{valeur}");
         }
+    }
+
+    #[test]
+    fn canal_en_retard_aucune_regression_ni_remplacement_du_recu() -> Result<(), String> {
+        use crate::mises_a_jour::tests::{cle, paquet_test};
+        let racine = std::env::temp_dir().join(format!("accio-avance-{}", std::process::id()));
+        let version = racine.join("active");
+        let cache = racine.join("cache");
+        std::fs::create_dir_all(&cache).unwrap();
+        let cle = cle();
+        let mut m = paquet_test(&version, b"local");
+        m.source_mise_a_jour = Some("https://example.invalid/alpha".into());
+        let json = serde_json::to_vec(&m).unwrap();
+        let actif = lire_manifeste_signe(
+            json.clone(),
+            cle.sign(&json),
+            cle.cles(),
+            Origine::Installe,
+            0,
+            Version::default(),
+            26100,
+        )?;
+        let interroger = |annonce: &super::super::Manifeste, alterer: bool| {
+            let json = serde_json::to_vec(annonce).unwrap();
+            let mut signature = cle.sign(&json);
+            if alterer {
+                signature[0] ^= 1;
+            }
+            recevoir(
+                &cache,
+                cle.cles(),
+                (m.sequence, m.version),
+                26100,
+                Some((&actif, &version)),
+                |nom, _, cible| {
+                    let octets = match nom {
+                        "manifeste.json" => &json,
+                        "manifeste.sig" => &signature,
+                        _ => panic!("Aucun contenu à télécharger"),
+                    };
+                    cible.write_all(octets).map_err(|e| e.to_string())
+                },
+            )
+        };
+        let mut annonce = m.clone();
+        annonce.version = Version(0, 1, 0);
+        assert!(interroger(&annonce, false).is_err());
+        annonce.sequence -= 1;
+        assert_eq!(interroger(&annonce, false)?, version);
+        assert!(interroger(&annonce, true).is_err());
+        annonce.source_mise_a_jour = Some("https://example.invalid/autre".into());
+        assert!(interroger(&annonce, false).is_err());
+        assert_eq!(std::fs::read_dir(cache).unwrap().count(), 0);
+        std::fs::remove_dir_all(racine).map_err(|e| e.to_string())
     }
 
     #[test]

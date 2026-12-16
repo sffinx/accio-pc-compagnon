@@ -145,6 +145,7 @@ pub struct Reglages {
     pub maj_auto: bool,
     /// Politique App Control d'Accio PC
     pub protection: Option<bool>,
+    pub motif_protection: String,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
@@ -232,6 +233,7 @@ pub enum Bref {
     AppareilRetire(String),
     MajImpossible,
     ReglageImpossible,
+    ImageEnregistree,
 }
 
 impl EtatApp {

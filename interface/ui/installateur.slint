@@ -331,7 +331,8 @@ export component FenetreInstallateur inherits Window {
                         width: min(360px, root.width - 80px);
                         LigneInterrupteur {
                             titre: @tr("Garder les appareils et réglages");
-                            actif <=> garder-appareils;
+                            actif: garder-appareils;
+                            change(v) => { garder-appareils = v; }
                         }
                     }
                 }

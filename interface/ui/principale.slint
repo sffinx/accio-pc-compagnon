@@ -75,6 +75,7 @@ export struct VueReglages {
     maj-auto: bool,
     protection: bool,
     politique-disponible: bool,
+    motif-politique: string,
 }
 
 export global TextesPrincipale {
@@ -732,14 +733,18 @@ component PageReglages inherits Defilement {
     Section {
         titre: @tr("Avancé");
         if !reglages.politique-disponible: Ligne {
-            titre: @tr("App Control");
-            valeur: @tr("Indisponible");
+            titre: @tr("Politique App Control");
+            sous-titre: reglages.motif-politique;
+            valeur: @tr("Non proposée");
         }
-        if reglages.politique-disponible: LigneInterrupteur {
-            titre: @tr("App Control");
+        if reglages.politique-disponible && pc.etat == EtatPc.session: Ligne {
+            titre: @tr("Politique App Control");
+            valeur: @tr("Après la session");
+        }
+        if reglages.politique-disponible && pc.etat != EtatPc.session: LigneInterrupteur {
+            titre: @tr("Politique App Control");
             actif: reglages.protection;
             change(v) => {
-                self.actif = reglages.protection;
                 confirmer(Confirmation.protection);
             }
         }

@@ -41,6 +41,7 @@ fn initial() -> EtatApp {
             qualite: Choix::default(),
             maj_auto: false,
             protection: None,
+            motif_protection: String::new(),
         },
     }
 }
@@ -333,12 +334,22 @@ fn montrer_rapport(reponse: &Value) -> Result<(), String> {
 }
 
 fn etat_politique(client: &Client, e: &mut EtatApp) -> Option<bool> {
+    e.reglages.motif_protection.clear();
     if !preferences::maintenance_disponible() {
+        e.reglages.motif_protection = "Installation complète requise".into();
         return None;
     }
-    demander(client, e, "reglages.politique", json!({}))
-        .ok()?
-        .as_bool()
+    e.reglages.motif_protection = match demander(client, e, "reglages.politique", json!({})) {
+        Ok(Value::Bool(active)) => return Some(active),
+        Ok(Value::Null) => match accio_pc::installation_windows::mode_sac() {
+            Some(0) => "Smart App Control désactivé",
+            Some(1) => "Smart App Control actif",
+            _ => "Politique non proposée par Windows",
+        },
+        _ => "Vérification impossible",
+    }
+    .into();
+    None
 }
 
 fn commande(client: &Client, e: &mut EtatApp, c: Commande) -> Result<Option<Bref>, String> {
@@ -479,7 +490,17 @@ fn commande(client: &Client, e: &mut EtatApp, c: Commande) -> Result<Option<Bref
         }
         _ => return Err("Fonction indisponible sur ce service.".into()),
     };
+    let image =
+        nom == "reglages.ecrire" && matches!(params["cle"].as_str(), Some("ecran_pc" | "qualite"));
     let reponse = demander(client, e, nom, params)?;
+    if nom == "reglages.ecrire" {
+        // L’événement d’état peut précéder ou suivre l’accusé de réception.
+        let v = demander(client, e, "etat", json!({}))?;
+        actualiser(e, &v)?;
+        if image {
+            retour = Some(Bref::ImageEnregistree);
+        }
+    }
     if nom == "association.demarrer" {
         e.association = Some(Association {
             etape: EtapeAssociation::Attente,

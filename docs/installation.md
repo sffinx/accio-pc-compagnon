@@ -221,6 +221,18 @@ Une diffusion en cours reporte la bascule. Le reçu permet de rétablir la derni
 si l’activation a été interrompue. Le moteur écrit son état à côté du fichier de configuration
 de l’instance pour que le dossier du programme reste vérifiable après le démarrage.
 
+## Essai local depuis le bureau
+
+Un administrateur peut exécuter `accio-pc socle proposer <dossier>` hors session sur un PC
+déjà installé. La commande accepte uniquement un paquet natif signé par les clés de publication,
+facultatif, plus récent, avec les mêmes pilotes, éditeurs et source de mise à jour. Elle refuse
+de remplacer une offre en attente. Le reçu privé devient visible après vérification de la copie.
+Dans Réglages, cliquer sur Installer. Le service vérifie le paquet une seconde fois et conserve
+la procédure normale de reprise. Aucune publication en ligne ne résulte de cette commande.
+
+Réserver une séquence unique par paquet signé, y compris pour un essai local. Pour diffuser
+un correctif distinct ensuite, utiliser une séquence supérieure et une version au moins égale.
+
 ## Recherche automatique
 
 À la préparation d’un paquet, `-SourceMiseAJour` désigne le répertoire HTTPS qui contient le manifeste,

@@ -85,6 +85,13 @@ pub struct Manifeste {
 }
 
 impl Manifeste {
+    fn verifier_progression(&self, sequence: u64, version: Version) -> Result<(), String> {
+        if self.sequence <= sequence || self.version < version {
+            return Err("Version ancienne ou déjà traitée : mise à jour refusée.".into());
+        }
+        Ok(())
+    }
+
     /// Le seuil fait partie des octets authentifiés par les deux signatures.
     pub fn obligatoire_pour(&self, installee: Version) -> bool {
         self.version_minimale
@@ -162,9 +169,7 @@ fn verifier_avec_cle(
     {
         return Err("La mise à jour proposée ne satisfait pas sa propre version minimale.".into());
     }
-    if m.sequence <= sequence || m.version < version {
-        return Err("Version ancienne ou déjà traitée : mise à jour refusée.".into());
-    }
+    m.verifier_progression(sequence, version)?;
     if m.fichiers.is_empty() || m.fichiers.len() > 1024 {
         return Err("Nombre de fichiers du paquet refusé.".into());
     }

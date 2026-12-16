@@ -38,7 +38,8 @@ fn recu() -> Result<Option<String>, String> {
     Ok(Some(texte))
 }
 
-fn evaluation() -> bool {
+/// État déclaré par Windows, sans modifier la politique du système.
+pub fn mode_sac() -> Option<u32> {
     let mut mode = 0u32;
     let mut taille = size_of_val(&mode) as u32;
     // Sûreté : lecture d’un entier système de quatre octets uniquement.
@@ -53,7 +54,7 @@ fn evaluation() -> bool {
             Some(&mut taille),
         )
     };
-    r.is_ok() && mode == 2
+    (r.is_ok() && mode <= 2).then_some(mode)
 }
 
 fn analyser(sortie: &[u8]) -> Result<Option<bool>, String> {
@@ -97,7 +98,7 @@ pub(crate) fn consulter() -> Result<Option<bool>, String> {
         .join("CodeIntegrity/CiPolicies/Active")
         .join(format!("{{{ID}}}.cip"));
     let attendu = recu()?;
-    if attendu.is_none() && !evaluation() {
+    if attendu.is_none() && mode_sac() != Some(2) {
         return Ok(None);
     }
     let sortie = crate::processus::executer(

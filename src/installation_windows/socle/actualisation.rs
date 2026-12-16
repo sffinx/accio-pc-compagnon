@@ -223,6 +223,72 @@ pub(crate) fn rechercher() -> Result<&'static str, String> {
     recevoir(false, false)
 }
 
+/// Propose sur ce seul PC un paquet signé, sans le publier ni lancer l’activation.
+/// Le service relit le reçu et contrôle de nouveau le contenu au clic sur Installer.
+pub fn proposer_locale(source: &Path) -> Result<&'static str, String> {
+    let lieux = dossiers::Emplacements::systeme(false)?;
+    let _installation = verrou(&lieux)?;
+    let versions = lieux.programmes.join("Versions");
+    let etat = Etat::lire(&versions.join("installation.json"))?;
+    etat.verifier_installation_complete()?;
+    let espace = espace_donnees(&lieux, &etat, false)?;
+    let _garde = crate::installation_windows::maintenance::reserver_natif(&espace.join("Moteur"))?
+        .ok_or("Une session est en cours.")?;
+    let windows = crate::materiel::version_windows()?.build;
+    let cles = crate::mises_a_jour::CLES;
+    let courant = version(&versions, etat.sequence, windows, cles)?;
+    let cache = super::cache_telechargement(&versions)?;
+    proposer_dans(
+        source,
+        courant.manifeste(),
+        etat.refusee,
+        &cache,
+        windows,
+        cles,
+    )?;
+    Ok("Mise à jour locale vérifiée. Installation disponible dans le compagnon.")
+}
+
+fn proposer_dans(
+    source: &Path,
+    actif: &Manifeste,
+    refusee: u64,
+    cache: &Path,
+    windows: u32,
+    cles: ClesPublication<'_>,
+) -> Result<(), String> {
+    let paquet = crate::mises_a_jour::verifier_paquet_avec_cle(
+        source,
+        cles,
+        Origine::Paquet,
+        actif.sequence.max(refusee),
+        actif.version,
+        windows,
+    )?;
+    let futur = paquet.manifeste();
+    if paquet.ancien_format()
+        || !actif.moteur_natif
+        || !pilotes_compatibles(actif, futur)
+        || futur.source_mise_a_jour != actif.source_mise_a_jour
+        || futur.version <= actif.version
+        || futur.obligatoire_pour(actif.version)
+    {
+        return Err("Une version facultative plus récente avec le même canal et les mêmes pilotes est requise.".into());
+    }
+    if existe(&cache.join("dernier-manifeste"))? {
+        let recu = PaquetVerifie::lire_recu(cache, cles, windows)?;
+        if recu.manifeste().sequence > actif.sequence.max(refusee) && recu.recu() != paquet.recu() {
+            return Err("Une autre mise à jour est déjà proposée.".into());
+        }
+        if recu.manifeste().obligatoire_pour(actif.version) {
+            return Err("Une version obligatoire est attendue.".into());
+        }
+    }
+    // Le service ne doit jamais annoncer une offre locale partiellement copiée.
+    paquet.preparer_version(source, cache)?;
+    crate::mises_a_jour::telechargement::memoriser(cache, &paquet, cles, windows)
+}
+
 pub fn synchroniser(essai: bool) -> Result<&'static str, String> {
     recevoir(essai, true)
 }
@@ -657,6 +723,77 @@ mod tests {
         m.version = Version(0, 1, 0);
         installer_recu(&m)?;
         assert!(lire().is_err());
+        fs::remove_dir_all(versions).map_err(|e| e.to_string())
+    }
+
+    #[test]
+    fn offre_locale_complete_facultative_et_sans_bascule() -> Result<(), String> {
+        use crate::mises_a_jour::tests::{cle, paquet_test};
+        use std::fs;
+        let versions = std::env::temp_dir().join(format!("accio-local-{}", std::process::id()));
+        let service = versions.join("2");
+        let source = versions.join("source");
+        let cache = versions.join("Telechargements");
+        let cle = cle();
+        let signer = |dossier: &Path, m: &Manifeste| {
+            let json = serde_json::to_vec(m).unwrap();
+            fs::write(dossier.join("manifeste.sig"), cle.sign(&json)).unwrap();
+            fs::write(dossier.join("manifeste.json"), json).unwrap();
+        };
+        let creer = |dossier: &Path, contenu: &[u8]| {
+            let mut m = paquet_test(dossier, contenu);
+            m.moteur_natif = true;
+            m.source_mise_a_jour = Some("https://example.invalid/alpha".into());
+            let hote = m
+                .fichiers
+                .iter_mut()
+                .find(|f| f.chemin.starts_with("engine/"))
+                .unwrap();
+            fs::rename(
+                dossier.join(&hote.chemin),
+                dossier.join("engine/punktfunk-host.exe"),
+            )
+            .unwrap();
+            hote.chemin = "engine/punktfunk-host.exe".into();
+            let mut worker = hote.clone();
+            worker.chemin = "engine/punktfunk-capture-worker.exe".into();
+            fs::copy(dossier.join(&hote.chemin), dossier.join(&worker.chemin)).unwrap();
+            m.fichiers.push(worker);
+            m
+        };
+        let actif = creer(&service, b"service");
+        signer(&service, &actif);
+        let mut futur = creer(&source, b"nouveau");
+        futur.sequence += 1;
+        futur.version = Version(0, 3, 0);
+        fs::create_dir(&cache).unwrap();
+        let proposer = |refusee| proposer_dans(&source, &actif, refusee, &cache, 26100, cle.cles());
+        let lire = || offre_dans(&service, &versions, 26100, cle.cles(), 0);
+        let mut autre = futur.clone();
+        autre.version_minimale = Some(futur.version);
+        signer(&source, &autre);
+        assert!(proposer(0).is_err());
+        autre = futur.clone();
+        autre.source_mise_a_jour = Some("https://example.invalid/beta".into());
+        signer(&source, &autre);
+        assert!(proposer(0).is_err());
+        signer(&source, &futur);
+        assert!(proposer(futur.sequence).is_err());
+        fs::write(source.join("accio-pc.exe"), b"falsifie").unwrap();
+        assert!(proposer(0).is_err());
+        assert!(!cache.join("dernier-manifeste").exists());
+        fs::write(source.join("accio-pc.exe"), b"nouveau").unwrap();
+        proposer(0)?;
+        proposer(0)?;
+        let offre = lire()?;
+        assert_eq!(offre.nouvelle.as_deref(), Some("0.3.0"));
+        assert!(!offre.obligatoire && !offre.erreur && !offre.preparation);
+        assert_eq!(fs::read(service.join("accio-pc.exe")).unwrap(), b"service");
+        assert!(!versions.join("3").exists());
+        futur.sequence += 1;
+        signer(&source, &futur);
+        assert!(proposer(0).is_err());
+        assert_eq!(lire()?, offre);
         fs::remove_dir_all(versions).map_err(|e| e.to_string())
     }
 

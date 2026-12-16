@@ -96,6 +96,7 @@ pub fn etat_base() -> EtatApp {
             },
             maj_auto: true,
             protection: Some(false),
+            motif_protection: String::new(),
         },
     }
 }

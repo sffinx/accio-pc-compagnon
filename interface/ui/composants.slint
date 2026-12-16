@@ -334,7 +334,7 @@ export component Ligne inherits Rectangle {
 }
 
 export component Interrupteur inherits Rectangle {
-    in-out property <bool> actif;
+    in property <bool> actif;
     in property <string> nom;
     callback change(bool);
     width: 40px;
@@ -353,8 +353,8 @@ export component Interrupteur inherits Rectangle {
     forward-focus: fs;
     animate background { duration: Mouvement.rapide; }
     public function basculer() {
-        actif = !actif;
-        change(actif);
+        // La valeur affichée reste liée au choix confirmé par son propriétaire.
+        change(!actif);
     }
     Rectangle {
         x: actif ? 23px : 4px;
@@ -391,14 +391,14 @@ export component Interrupteur inherits Rectangle {
 
 // Ligne avec interrupteur : toute la ligne bascule
 export component LigneInterrupteur inherits Ligne {
-    in-out property <bool> actif;
+    in property <bool> actif;
     callback change(bool);
     cliquable: true;
     clic => {
         inter.basculer();
     }
     inter := Interrupteur {
-        actif <=> root.actif;
+        actif: root.actif;
         nom: root.titre;
         change(v) => {
             root.change(v);
@@ -532,8 +532,9 @@ export component Selecteur inherits Rectangle {
                     coche: i == index;
                     avec-coches: true;
                     clic => {
-                        liste.close();
+                        // Fermer d’abord détruirait la ligne et son rappel.
                         choisi(i);
+                        liste.close();
                     }
                 }
             }
@@ -566,8 +567,8 @@ export component MenuActions inherits BoutonIcone {
                     texte: e.texte;
                     rouge: e.rouge;
                     clic => {
-                        menu.close();
                         choisi(i);
+                        menu.close();
                     }
                 }
             }

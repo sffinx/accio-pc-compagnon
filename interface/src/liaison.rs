@@ -96,6 +96,7 @@ impl Interface {
             c::Bref::AppareilRetire(nom) => format!("{nom} retiré"),
             c::Bref::MajImpossible => "Mise à jour impossible".to_string(),
             c::Bref::ReglageImpossible => "Réglage non appliqué".to_string(),
+            c::Bref::ImageEnregistree => "À la prochaine connexion".to_string(),
         };
         self.fenetre.set_bref(s(texte));
     }
@@ -423,6 +424,7 @@ fn appliquer(f: &crate::FenetrePrincipale, cache: &Rc<RefCell<Cache>>, e: &c::Et
         maj_auto: r.maj_auto,
         protection: r.protection == Some(true),
         politique_disponible: r.protection.is_some(),
+        motif_politique: r.motif_protection.as_str().into(),
     });
     systeme::appliquer_apparence(&f.global::<crate::Palette>(), r.apparence);
 }
