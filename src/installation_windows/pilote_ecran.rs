@@ -11,8 +11,10 @@ fn nom_publie_valide(nom: &str) -> bool {
         .is_some_and(|n| !n.is_empty() && n.len() <= 10 && n.bytes().all(|b| b.is_ascii_digit()))
 }
 
+const INF_MAX: u64 = 2 * 1024 * 1024;
+
 fn empreinte(inf: &Path) -> Result<Vec<u8>, String> {
-    let octets = crate::mises_a_jour::lire_borne(inf, 2 * 1024 * 1024)?;
+    let octets = crate::mises_a_jour::lire_borne(inf, INF_MAX)?;
     Ok(
         aws_lc_rs::digest::digest(&aws_lc_rs::digest::SHA256, &octets)
             .as_ref()
@@ -22,8 +24,12 @@ fn empreinte(inf: &Path) -> Result<Vec<u8>, String> {
 
 /// Les INF publiés sont des copies du fichier d'origine ; aucune sortie localisée n'est analysée.
 fn paquet_publie(inf: &Path) -> Result<Option<String>, String> {
-    let attendu = empreinte(inf)?;
     let dossier = super::dossiers::windows()?.join("INF");
+    chercher_inf(inf, &dossier)
+}
+
+fn chercher_inf(inf: &Path, dossier: &Path) -> Result<Option<String>, String> {
+    let attendu = crate::mises_a_jour::lire_borne(inf, INF_MAX)?;
     let mut trouve = None;
     let mut nombre = 0;
     for entree in std::fs::read_dir(dossier).map_err(|e| format!("Magasin des pilotes : {e}"))? {
@@ -36,7 +42,18 @@ fn paquet_publie(inf: &Path) -> Result<Option<String>, String> {
         if nombre > 10_000 {
             return Err("Inventaire des pilotes trop volumineux.".into());
         }
-        if empreinte(&entree.path())? == attendu {
+        // Un autre pilote peut avoir un INF bien plus grand que le nôtre.
+        // Seule une copie de même taille peut correspondre, à l’octet près.
+        let meta = entree
+            .metadata()
+            .map_err(|e| format!("Lecture de {nom} : {e}"))?;
+        if !meta.is_file() || meta.is_symlink() {
+            return Err(format!("Entrée du magasin de pilotes inattendue : {nom}."));
+        }
+        if meta.len() != attendu.len() as u64 {
+            continue;
+        }
+        if crate::mises_a_jour::lire_borne(&entree.path(), INF_MAX)? == attendu {
             if trouve.is_some() {
                 return Err(
                     "Plusieurs paquets portent le même INF : retrait automatique refusé.".into(),
@@ -351,6 +368,30 @@ impl Composant for PiloteEcran {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn un_autre_pilote_volumineux_ne_bloque_pas_la_recherche() -> Result<(), String> {
+        let dossier =
+            std::env::temp_dir().join(format!("accio-inventaire-inf-{}", std::process::id()));
+        std::fs::create_dir(&dossier).unwrap();
+        let inf = dossier.join("AccioVDD.inf");
+        let autre = dossier.join("oem1.inf");
+        std::fs::File::create_new(&autre)
+            .unwrap()
+            .set_len(INF_MAX + 1)
+            .unwrap();
+        std::fs::write(&inf, b"cible").unwrap();
+        std::fs::write(dossier.join("oem2.inf"), b"autre").unwrap();
+        assert!(chercher_inf(&autre, &dossier).is_err());
+        assert_eq!(chercher_inf(&inf, &dossier)?, None);
+        std::fs::copy(&inf, dossier.join("oem3.inf")).unwrap();
+        assert_eq!(chercher_inf(&inf, &dossier)?.as_deref(), Some("oem3.inf"));
+        std::fs::copy(&inf, dossier.join("oem4.inf")).unwrap();
+        assert!(chercher_inf(&inf, &dossier).is_err());
+        std::fs::remove_dir_all(dossier).unwrap();
+        Ok(())
+    }
+
     #[test]
     fn un_recu_historique_ne_transfere_pas_la_propriete() {
         let json = r#"{"empreinte_inf":[1],"paquet_avant":null,"creation_peripherique":true}"#;
