@@ -2,7 +2,7 @@ module accio-pc/reseau/pont
 
 go 1.27.4
 
-require tailscale.com v1.106.4
+require tailscale.com v1.106.5
 
 require (
 	9fans.net/go v0.0.8-0.20250307142834-96bdba94b63f // indirect
