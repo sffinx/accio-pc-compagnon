@@ -61,8 +61,11 @@ export component Lueur inherits Image {
     property <float> facteur: lueur-pleine ? 4 : 3;
     width: taille * facteur;
     height: self.width;
-    opacity: lueur-pleine ? (anime ? 0.86 + 0.14 * Math.cos(360deg * t-lueur) : 1) : lueur-faible ? 1 : 0;
-    animate opacity { duration: Mouvement.moyenne; }
+    // Le fondu accompagne un changement d’état. Interpoler aussi le signal
+    // périodique relancerait le fondu à chaque image et figerait la lueur.
+    property <float> presence: lueur-pleine || lueur-faible ? 1 : 0;
+    animate presence { duration: Mouvement.moyenne; }
+    opacity: presence * (lueur-pleine && anime ? 0.86 + 0.14 * Math.cos(360deg * t-lueur) : 1);
     property <color> centre: Palette.contraste ? transparent : panne ? Palette.rouge.with-alpha(0.16) : reparation ? #F5973C.with-alpha(0.16) : lueur-pleine ? Palette.lueur : Palette.lueur2;
     source: Palette.halo(round(self.width / 1phx), round(min(disponible, self.height / 2) / 1phx),
         centre, lueur-pleine && !panne && !reparation ? Palette.lueur2 : #00000000,

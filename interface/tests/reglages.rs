@@ -58,6 +58,8 @@ fn reglages_reels_du_bureau() -> Result<(), String> {
     clic(126., 570.);
     assert_eq!(actions.0.take(), [Commande::PageOuverte(Page::Acces)]);
     assert_eq!(ui.fenetre.get_page(), accio_pc_interface::Page::Acces);
+    let mouvement = ui.fenetre.global::<accio_pc_interface::Mouvement>();
+    mouvement.set_vivant(false);
     // La lueur traverse l’en-tête, même sur une grille fractionnaire.
     let dossier = std::env::var_os("ACCIO_APERCUS").map(std::path::PathBuf::from);
     for echelle in [2.0_f32, 1.75, 1.5, 1.25, 1.0] {
@@ -119,7 +121,10 @@ fn reglages_reels_du_bureau() -> Result<(), String> {
                 let debut = |x| (1..110).find(|y| vert(x, *y as f32) >= seuil);
                 let centre = debut(215.).ok_or("Lueur absente")?;
                 let flanc = debut(279.).ok_or("Flanc absent")?;
-                assert!(centre < 50 && centre < flanc, "Lueur aplatie à {echelle}×");
+                assert!(
+                    centre < 50 && centre < flanc,
+                    "Lueur aplatie à {echelle}× ({centre}, {flanc})"
+                );
                 assert!(pixel(215., 100.).g > pixel(215., 47.).g, "Lueur absente");
             }
             let p = pixel(52., 32.);
@@ -154,6 +159,36 @@ fn reglages_reels_du_bureau() -> Result<(), String> {
         );
         assert_eq!(ui.fenetre.get_page(), accio_pc_interface::Page::Acces);
     }
+    // Mesurer le halo seul pendant une respiration, hors de la flamme animée.
+    let amplitude = || -> Result<u32, String> {
+        let mut bas = u32::MAX;
+        let mut haut = 0;
+        for _ in 0..22 {
+            rendu.avancer(Duration::from_millis(100));
+            let image = fenetre.take_snapshot().map_err(|e| e.to_string())?;
+            let vert = image
+                .as_slice()
+                .chunks_exact(430)
+                .skip(116)
+                .take(8)
+                .flat_map(|ligne| &ligne[255..271])
+                .map(|p| u32::from(p.g))
+                .sum::<u32>();
+            bas = bas.min(vert);
+            haut = haut.max(vert);
+        }
+        Ok(haut - bas)
+    };
+    mouvement.set_vivant(true);
+    assert!(amplitude()? > 128, "La respiration du halo est figée");
+    mouvement.set_reduit(true);
+    rendu.avancer(Duration::from_millis(400));
+    assert_eq!(
+        amplitude()?,
+        0,
+        "Respiration malgré les animations réduites"
+    );
+    mouvement.set_reduit(false);
     ui.ouvrir_page(Page::Accueil);
     assert_eq!(actions.0.take(), [Commande::PageOuverte(Page::Accueil)]);
 
