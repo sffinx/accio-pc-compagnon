@@ -167,13 +167,17 @@ pub(super) fn existe(chemin: &Path) -> Result<bool, String> {
 }
 
 // Le verrou est dans Program Files, en dehors des dossiers qu'un retrait peut supprimer.
+pub(crate) fn chemin_verrou(programmes: &Path) -> PathBuf {
+    programmes.with_extension("installation.lock")
+}
+
 pub(crate) fn verrou(lieux: &dossiers::Emplacements) -> Result<std::fs::File, String> {
     std::fs::OpenOptions::new()
         .create_new(true)
         .write(true)
         .share_mode(0)
         .custom_flags(FILE_FLAG_DELETE_ON_CLOSE.0)
-        .open(lieux.programmes.with_extension("installation.lock"))
+        .open(chemin_verrou(&lieux.programmes))
         .map_err(|e| format!("Verrou de l'installation du socle : {e}"))
 }
 

@@ -200,6 +200,8 @@ struct Etat {
     #[serde(skip)]
     recherche_maj: bool,
     #[serde(skip)]
+    activation_locale: bool,
+    #[serde(skip)]
     progression_maj: Option<u8>,
     association: EtatAssociation,
     reglages: Reglages,
@@ -357,6 +359,7 @@ impl Coeur {
             mise_a_jour: None,
             mesures_mobile: None,
             recherche_maj: false,
+            activation_locale: false,
             progression_maj: None,
             association: EtatAssociation {
                 etat: "aucune",
@@ -409,9 +412,9 @@ impl Coeur {
 
     pub(crate) fn publier_mise_a_jour(&self, offre: Option<Offre>) {
         self.modifier(|e| {
-            // Le reçu sur disque ne connaît pas le processus d’activation en cours.
-            // Seuls sa fin ou le remplacement du service peuvent libérer la réservation.
-            if e.mise_a_jour.as_ref().is_some_and(|o| o.installation) {
+            // Seul le service qui a lancé l’activation garde sa réservation.
+            // Le service cible suit le reçu, y compris sa validation finale.
+            if e.activation_locale {
                 if let Some(mut actuelle) = offre {
                     actuelle.installation = true;
                     e.mise_a_jour = Some(actuelle);
@@ -969,22 +972,7 @@ impl Coeur {
             return Err("Attendez la fin de la session.".into());
         }
         if installer {
-            let mut reserve = false;
-            self.modifier(|e| {
-                if let Some(o) = e.mise_a_jour.as_mut()
-                    && o.nouvelle.is_some()
-                    && !e.recherche_maj
-                    && !o.installation
-                    && !e.session.active
-                {
-                    o.installation = true;
-                    o.erreur = false;
-                    reserve = true;
-                }
-            });
-            if !reserve {
-                return Err("Activation indisponible.".into());
-            }
+            self.reserver_activation()?;
             let mut enfant = actualisation::lancer_activation().inspect_err(|_| {
                 self.fin_activation(true);
             })?;
@@ -1066,8 +1054,31 @@ impl Coeur {
             })
     }
 
+    fn reserver_activation(&self) -> Result<(), String> {
+        let mut reserve = false;
+        self.modifier(|e| {
+            if let Some(o) = e.mise_a_jour.as_mut()
+                && o.nouvelle.is_some()
+                && !e.recherche_maj
+                && !o.installation
+                && !e.session.active
+            {
+                e.activation_locale = true;
+                o.installation = true;
+                o.erreur = false;
+                reserve = true;
+            }
+        });
+        if reserve {
+            Ok(())
+        } else {
+            Err("Activation indisponible.".into())
+        }
+    }
+
     fn fin_activation(&self, echec: bool) {
         self.modifier(|e| {
+            e.activation_locale = false;
             if let Some(o) = e.mise_a_jour.as_mut()
                 && o.installation
             {
@@ -2335,10 +2346,9 @@ mod tests {
         };
         let lire =
             || c.traiter_demande(&json!({"demande":"etat"}), &s)["donnees"]["mise_a_jour"].clone();
-        c.publier_mise_a_jour(Some(Offre {
-            installation: true,
-            ..offre.clone()
-        }));
+        c.publier_mise_a_jour(Some(offre.clone()));
+        assert!(c.reserver_activation().is_ok());
+        assert!(c.reserver_activation().is_err());
         c.publier_mise_a_jour(Some(offre));
         assert_eq!(lire()["installation"], true);
         c.publier_mise_a_jour(None);
@@ -2346,6 +2356,32 @@ mod tests {
         c.fin_activation(true);
         assert_eq!(lire()["installation"], false);
         assert_eq!(lire()["erreur"], true);
+    }
+
+    #[test]
+    fn le_service_redemarre_libere_le_bureau_uniquement_apres_confirmation() {
+        let c = coeur(Path::new("."));
+        let s = sortie();
+        let lire = || c.traiter_demande(&json!({"demande":"etat"}), &s)["donnees"].clone();
+        let mut offre = Offre {
+            version: "1.1.0".into(),
+            obligatoire: false,
+            installation: true,
+            erreur: false,
+            ..Offre::indisponible()
+        };
+        c.publier_mise_a_jour(Some(offre.clone()));
+        c.modifier(|e| e.moteur.etat = "pret");
+        let avant = lire();
+        assert_eq!(avant["acces"]["etat"], "demarrage");
+        assert_eq!(avant["mise_a_jour"]["installation"], true);
+        assert!(avant["mise_a_jour"]["sequence_compte"].is_null());
+        offre.installation = false;
+        offre.sequence_compte = Some(2);
+        c.publier_mise_a_jour(Some(offre));
+        let apres = lire();
+        assert_eq!(apres["mise_a_jour"]["installation"], false);
+        assert_eq!(apres["mise_a_jour"]["sequence_compte"], 2);
     }
 
     #[test]

@@ -72,7 +72,7 @@ fn actualiser(e: &mut EtatApp, v: &Value) -> Result<(), String> {
     let echeance = a["expiration"].as_u64().unwrap_or_default();
     e.acces = match a["etat"].as_str() {
         Some("actif") => Acces::Actif { compte, echeance },
-        Some("approbation-requise") => Acces::Connexion,
+        Some("demarrage" | "approbation-requise") => Acces::Connexion,
         Some("connexion-requise") if !compte.is_empty() => Acces::AReconnecter { compte, echeance },
         Some("indisponible") if !compte.is_empty() => Acces::SansInternet { compte, echeance },
         _ => Acces::Desactive,
@@ -174,6 +174,17 @@ fn actualiser(e: &mut EtatApp, v: &Value) -> Result<(), String> {
                 }
                 None => EtatMaj::Recherche,
             }
+        } else if e.maj.etat == EtatMaj::Installation
+            && e.pc == EtatPc::Demarrage
+            && !e.maj.obligatoire
+            && e.maj.nouvelle.is_none()
+            && m.get("sequence_compte")
+                .and_then(Value::as_u64)
+                .is_some_and(|n| n > 0)
+        {
+            // Le reçu peut être validé avant le démarrage du moteur. Le bureau
+            // doit encore attendre « prêt » ou « pause » pour passer le relais.
+            EtatMaj::Installation
         } else if e.maj.nouvelle.is_none() {
             EtatMaj::AJour
         } else if e.pc == EtatPc::Session {
@@ -973,6 +984,69 @@ mod tests {
             ));
             assert_eq!(e.pc, EtatPc::Indisponible);
         }
+        Ok(())
+    }
+
+    #[test]
+    fn le_retour_du_canal_ne_montre_pas_un_accueil_local_provisoire() -> Result<(), String> {
+        let rendu = crate::rendu::Rendu::installer()?;
+        let (tx, _) = mpsc::sync_channel(1);
+        let ui =
+            Interface::nouvelle(Rc::new(Canal(tx, Rc::default()))).map_err(|e| e.to_string())?;
+        let fenetre = ui.fenetre.window();
+        fenetre.show().map_err(|e| e.to_string())?;
+        fenetre.set_size(slint::PhysicalSize::new(430, 600));
+        ui.fenetre.global::<crate::Mouvement>().set_vivant(false);
+        let image = |e: &EtatApp, nom: &str| -> Result<_, String> {
+            ui.appliquer(e);
+            rendu.avancer(Duration::from_secs(1));
+            if let Some(d) = std::env::var_os("ACCIO_APERCUS") {
+                rendu.photographier(
+                    430.,
+                    600.,
+                    1.,
+                    &std::path::PathBuf::from(d).join(format!("{nom}.png")),
+                )?;
+            }
+            fenetre.take_snapshot().map_err(|e| e.to_string())
+        };
+        let mut e = initial();
+        let mut v = json!({"session":{"active":false},"pc":{"nom":"PC du salon"},
+            "appareils":[{"nom":"Téléphone"}],"moteur":{"etat":"pret"},"acces":{"etat":"actif"},
+            "mise_a_jour":{"version":"1.0.0","installation":true,"nouvelle":"1.1.0","obligatoire":false}});
+        actualiser(&mut e, &v)?;
+        let reference = image(&e, "installation")?;
+        assert!(canal_interrompu(&mut e, &mut None, Instant::now()));
+        v["mise_a_jour"] = json!({"version":"1.1.0","installation":true,"sequence_compte":null,
+            "erreur":false,"obligatoire":false,"preparation":false});
+        v["acces"]["etat"] = json!("demarrage");
+        for moteur in ["demarrage", "pret"] {
+            v["moteur"]["etat"] = json!(moteur);
+            actualiser(&mut e, &v)?;
+            assert_eq!(e.acces, Acces::Connexion);
+            assert_eq!(e.maj.etat, EtatMaj::Installation);
+            assert!(reference.as_bytes() == image(&e, moteur)?.as_bytes());
+        }
+        // Ordre inverse, le reçu est confirmé avant le moteur.
+        v["mise_a_jour"]["installation"] = json!(false);
+        v["mise_a_jour"]["sequence_compte"] = json!(2);
+        v["moteur"]["etat"] = json!("demarrage");
+        actualiser(&mut e, &v)?;
+        assert_eq!(e.maj.etat, EtatMaj::Installation);
+        assert!(reference.as_bytes() == image(&e, "recu")?.as_bytes());
+        v["moteur"]["etat"] = json!("pret");
+        actualiser(&mut e, &v)?;
+        assert_eq!(e.maj.etat, EtatMaj::AJour);
+        assert_eq!(e.acces, Acces::Connexion);
+        assert!(reference.as_bytes() != image(&e, "connexion")?.as_bytes());
+        v["acces"]["etat"] = json!("actif");
+        actualiser(&mut e, &v)?;
+        assert!(matches!(e.acces, Acces::Actif { .. }));
+        image(&e, "actif")?;
+        v["acces"]["etat"] = json!("connexion-requise");
+        actualiser(&mut e, &v)?;
+        assert_eq!(e.acces, Acces::Desactive);
+        image(&e, "local")?;
         Ok(())
     }
 

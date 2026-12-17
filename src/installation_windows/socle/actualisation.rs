@@ -42,13 +42,15 @@ fn numero(Version(a, b, c): Version) -> String {
 pub fn offre_installee() -> Result<Option<Offre>, String> {
     let exe = std::env::current_exe().map_err(|e| e.to_string())?;
     let version = exe.parent().ok_or("Emplacement du service inconnu.")?;
-    let versions = dossiers::Emplacements::systeme(false)?
-        .programmes
-        .join("Versions");
+    let lieux = dossiers::Emplacements::systeme(false)?;
+    let versions = lieux.programmes.join("Versions");
     if version.parent() != Some(&versions) {
         return Ok(None);
     }
     let windows = crate::materiel::version_windows()?.build;
+    // Le verrou disparaît à la sortie du processus, même en cas d’arrêt brutal.
+    // Le lire avant le reçu pour ne pas prendre une fin normale pour un abandon.
+    let verrouille = existe(&super::chemin_verrou(&lieux.programmes))?;
     let etat = Etat::lire(&versions.join("installation.json"))?;
     let mut offre = offre_dans(
         version,
@@ -57,12 +59,30 @@ pub fn offre_installee() -> Result<Option<Offre>, String> {
         crate::mises_a_jour::CLES,
         etat.refusee,
     )?;
-    if etat.verifier_installation_complete().is_ok()
+    appliquer_transition(&mut offre, &etat, version, &versions, verrouille);
+    Ok(Some(offre))
+}
+
+fn appliquer_transition(
+    offre: &mut Offre,
+    etat: &Etat,
+    version: &Path,
+    versions: &Path,
+    verrouille: bool,
+) {
+    // Le service cible démarre avant la confirmation du nouveau reçu. Tant que
+    // le socle travaille, même un moteur prêt ne doit pas rouvrir l’accueil.
+    if let Some(t) = &etat.transition
+        && t.bascule_commencee
+        && version == versions.join(t.sequence.to_string())
+    {
+        offre.installation = verrouille;
+        offre.erreur |= !verrouille;
+    } else if etat.verifier_installation_complete().is_ok()
         && version == versions.join(etat.sequence.to_string())
     {
         offre.sequence_compte = Some(etat.sequence);
     }
-    Ok(Some(offre))
 }
 
 fn offre_dans(
@@ -622,6 +642,63 @@ mod essai;
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn le_service_cible_attend_le_recu_avant_de_rendre_la_main() -> Result<(), String> {
+        let programmes = std::env::temp_dir().join(format!("accio-relais-{}", std::process::id()));
+        let lieux = dossiers::Emplacements {
+            programmes,
+            donnees: Default::default(),
+            nom_service: "Essai",
+            essai: true,
+        };
+        let versions = lieux.programmes.join("Versions");
+        let lire = |etat: &Etat, sequence: u64| -> Result<Offre, String> {
+            let mut offre = Offre {
+                obligatoire: false,
+                erreur: false,
+                ..Offre::indisponible()
+            };
+            let verrouille = existe(&super::super::chemin_verrou(&lieux.programmes))?;
+            appliquer_transition(
+                &mut offre,
+                etat,
+                &versions.join(sequence.to_string()),
+                &versions,
+                verrouille,
+            );
+            Ok(offre)
+        };
+        let mut etat = Etat::nouveau(7, 0, false, false, false);
+        etat.composants = ["service", "pare-feu"]
+            .map(|nom| crate::installation::Recu {
+                composant: nom.into(),
+                termine: true,
+            })
+            .into();
+        let verrou = verrou(&lieux)?;
+        // Un verrou seul (recherche, préparation) ne signale jamais une installation.
+        assert!(!lire(&etat, 7)?.installation);
+        etat.transition = Some(Transition {
+            sequence: 8,
+            creee: true,
+            bascule_commencee: true,
+        });
+        assert!(!lire(&etat, 7)?.installation);
+        let cible = lire(&etat, 8)?;
+        assert!(cible.installation && !cible.erreur);
+        assert_eq!(cible.sequence_compte, None);
+        drop(verrou);
+        let abandon = lire(&etat, 8)?;
+        assert!(!abandon.installation && abandon.erreur);
+        assert_eq!(abandon.sequence_compte, None);
+        etat.transition = None;
+        etat.sequence = 8;
+        let fin = lire(&etat, 8)?;
+        assert!(!fin.installation && !fin.erreur);
+        assert_eq!(fin.sequence_compte, Some(8));
+        Ok(())
+    }
+
     #[test]
     fn offre_du_socle_exige_un_recu_hybride_et_un_seuil_authentique() -> Result<(), String> {
         use crate::mises_a_jour::{

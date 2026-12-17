@@ -117,7 +117,7 @@ component Heros inherits VerticalLayout {
 
     property <bool> partout: acces.etat == EtatAcces.actif || acces.etat == EtatAcces.bientot;
     property <EtatFoyer> foyer: pc.etat == EtatPc.pret ? (aucun-appareil ? EtatFoyer.non-associe : EtatFoyer.allume) : pc.etat == EtatPc.session ? EtatFoyer.session : pc.etat == EtatPc.pause ? EtatFoyer.dormant : pc.etat == EtatPc.demarrage ? EtatFoyer.recherche : pc.etat == EtatPc.reparation ? EtatFoyer.reparation : EtatFoyer.panne;
-    property <string> detail: pc.etat == EtatPc.pret ? (partout ? @tr("Accessible à distance") : acces.etat == EtatAcces.sans-internet ? @tr("Réseau local uniquement · Internet indisponible") : @tr("Réseau local uniquement")) : pc.etat == EtatPc.session ? (Rapports.masquer ? "" : pc.session) : pc.etat == EtatPc.pause ? @tr("Aucun appareil ne peut se connecter.") : pc.etat == EtatPc.indisponible ? @tr("Le service ne répond pas. Réparez Accio PC pour rétablir les connexions.") : pc.etat == EtatPc.echec-reparation ? @tr("La réparation a échoué. Réessayez ou envoyez un rapport.") : pc.etat == EtatPc.hors-ligne ? @tr("Connectez ce PC à un réseau pour le rendre accessible.") : "";
+    property <string> detail: pc.etat == EtatPc.pret ? (partout ? @tr("Accessible à distance") : acces.etat == EtatAcces.connexion ? TextesPrincipale.acces(acces) : acces.etat == EtatAcces.sans-internet ? @tr("Réseau local uniquement · Internet indisponible") : @tr("Réseau local uniquement")) : pc.etat == EtatPc.session ? (Rapports.masquer ? "" : pc.session) : pc.etat == EtatPc.pause ? @tr("Aucun appareil ne peut se connecter.") : pc.etat == EtatPc.indisponible ? @tr("Le service ne répond pas. Réparez Accio PC pour rétablir les connexions.") : pc.etat == EtatPc.echec-reparation ? @tr("La réparation a échoué. Réessayez ou envoyez un rapport.") : pc.etat == EtatPc.hors-ligne ? @tr("Connectez ce PC à un réseau pour le rendre accessible.") : "";
     property <string> action1: pc.etat == EtatPc.pret && aucun-appareil ? @tr("Associer un appareil") : pc.etat == EtatPc.session ? @tr("Terminer la session") : pc.etat == EtatPc.pause ? @tr("Reprendre") : pc.etat == EtatPc.indisponible ? @tr("Réparer") : pc.etat == EtatPc.echec-reparation ? @tr("Réessayer") : "";
     property <Ton> ton: pc.etat == EtatPc.pret || pc.etat == EtatPc.session ? Ton.accent : pc.etat == EtatPc.indisponible || pc.etat == EtatPc.echec-reparation ? Ton.rouge : Ton.normal;
 
@@ -130,7 +130,7 @@ component Heros inherits VerticalLayout {
         Foyer {
             limite-haute: root.limite-haute;
             etat: foyer;
-            mur: !partout && pc.etat == EtatPc.pret;
+            mur: !partout && acces.etat != EtatAcces.connexion && pc.etat == EtatPc.pret;
             taille: taille-foyer;
         }
     }

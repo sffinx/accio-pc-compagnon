@@ -63,7 +63,7 @@ pub enum Connexion {
 #[derive(Clone, Debug, PartialEq)]
 pub enum Acces {
     Desactive,
-    /// Page de connexion au compte ouverte dans le navigateur
+    /// Démarrage de l’accès distant ou approbation en attente dans le navigateur.
     Connexion,
     /// Accès relié. L'interface déduit « bientôt fini » (14 derniers jours) et « arrêté » de l'échéance.
     Actif {

@@ -384,6 +384,7 @@ fn suivre_sessions(
     };
     let mut diffusion = None;
     let mut suivi = None;
+    let mut bascule = false;
     loop {
         if let Some(chemin) = r.canal.natif.as_ref().and_then(|_| r.moteur.parent())
             && let Some(versions) = chemin.parent()
@@ -405,21 +406,20 @@ fn suivre_sessions(
                     .and_then(|m| m.modified())
                     .ok(),
             );
-            if suivi != Some(date) {
-                match crate::installation_windows::socle::actualisation::offre_installee() {
-                    Ok(offre) => {
-                        coeur.publier_mise_a_jour(offre);
-                        suivi = Some(date);
-                    }
-                    Err(e) => {
+            // Un arrêt du processus de mise à jour libère son verrou sans
+            // forcément réécrire le reçu. Dans ce cas, relire aussi à date égale.
+            if bascule || suivi != Some(date) {
+                let offre = crate::installation_windows::socle::actualisation::offre_installee()
+                    .unwrap_or_else(|e| {
                         journaliser(r, &e);
-                        coeur.publier_mise_a_jour(Some(
+                        Some(
                             crate::installation_windows::socle::actualisation::Offre::indisponible(
                             ),
-                        ));
-                        suivi = Some(date);
-                    }
-                }
+                        )
+                    });
+                bascule = offre.as_ref().is_some_and(|o| o.installation);
+                coeur.publier_mise_a_jour(offre);
+                suivi = Some(date);
             }
         }
         let objets = [arret.0, signal.0, session.0];
