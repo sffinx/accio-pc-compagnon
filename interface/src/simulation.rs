@@ -434,6 +434,26 @@ pub fn scenarios() -> Vec<Scenario> {
 
     p("p01-pret", false, 960.0, 600.0, accueil(b()));
     p(
+        "p01-acces",
+        false,
+        458.0,
+        548.0,
+        page(b(), crate::Page::Acces),
+    );
+    p(
+        "p01-acces-local",
+        true,
+        420.0,
+        440.0,
+        page(
+            EtatApp {
+                acces: Acces::Desactive,
+                ..b()
+            },
+            crate::Page::Acces,
+        ),
+    );
+    p(
         "p02-session",
         false,
         960.0,

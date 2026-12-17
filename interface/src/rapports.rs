@@ -30,7 +30,10 @@ pub fn echec_demarrage() {
     contexte.noter(Evenement::nouveau(Domaine::Demarrage, Etat::Echec, None));
     let cible = file.hote();
     let action = match &cible {
-        Some(h) => format!("Envoyer un rapport technique sans capture à {h} ?"),
+        Some(_) => {
+            "Envoyer un rapport de diagnostic au développeur d’Accio PC, sans capture d’écran ?"
+                .to_string()
+        }
         None => "Enregistrer un rapport de diagnostic sur ce PC ?".into(),
     };
     let message = HSTRING::from(format!(
@@ -85,27 +88,31 @@ fn manuel(
         ));
     }
     if file.hote() != cible {
-        return Err("La destination a changé. Vérifiez le destinataire avant de réessayer.".into());
+        return Err(
+            "Le service d’envoi a changé. Rouvrez le rapport pour confirmer l’envoi.".into(),
+        );
     }
     let id = file.deposer(
         c,
         png,
         false,
-        cible.as_deref().ok_or("Aucune destination confirmée.")?,
+        cible.as_deref().ok_or("Envoi indisponible.")?,
     )?;
     Ok(if file.reprendre().is_ok_and(|recus| recus.contains(&id)) {
-        format!("Rapport reçu. Référence {id}")
+        format!("Rapport transmis au développeur d’Accio PC.\nRéférence {id}")
     } else {
-        "Rapport en attente. Accio PC réessaiera pendant 72 h à l’ouverture ou tant qu’il est en cours d’exécution.".into()
+        "Rapport en attente. Accio PC réessaiera pendant 72 h dès que la connexion sera rétablie."
+            .into()
     })
 }
 
 fn capture(f: &slint::Window) -> Option<(Image, Vec<u8>)> {
-    let pixels = f.take_snapshot().ok()?;
+    let pixels = crate::rendu::capturer_fenetre(f)?;
     if pixels.width() == 0 || pixels.height() == 0 || pixels.as_bytes().len() > 40_000_000 {
         return None;
     }
     let mut png = Vec::new();
+    // La pièce jointe et l’image affichée doivent rester identiques.
     {
         let mut encodeur = png::Encoder::new(&mut png, pixels.width(), pixels.height());
         encodeur.set_color(png::ColorType::Rgba);
@@ -189,37 +196,32 @@ impl Suivi {
         let pieces = Rc::new(RefCell::new(None));
         let g = f.global::<Rapports>();
         let cible = Rc::new(RefCell::new(file.hote()));
-        g.set_destinataire(cible.borrow().as_deref().unwrap_or_default().into());
-        g.set_disponible(cible.borrow().is_some() || file.autorise());
+        g.set_disponible(cible.borrow().is_some());
         g.set_automatique(file.autorise());
         g.on_oublier_capture({
             let pieces = pieces.clone();
             move || *pieces.borrow_mut() = None
         });
         g.on_preparer({
-            let tx=canal.clone();
-            let faible=f.as_weak();
-            let pieces=pieces.clone();
-            let cible=cible.clone();
-            move||{
-                let Some(f)=faible.upgrade() else{return};
-                let g=f.global::<Rapports>();
-                if g.get_ouvert(){return}
+            let tx = canal.clone();
+            let faible = f.as_weak();
+            let pieces = pieces.clone();
+            move || {
+                let Some(f) = faible.upgrade() else { return };
+                let g = f.global::<Rapports>();
+                if g.get_ouvert() {
+                    return;
+                }
                 let _ = tx.try_send(Travail::Actualiser);
                 g.set_masquer(true);
-                let image=autoriser_capture(&f).then(||capture(f.window())).flatten();
+                let image = autoriser_capture(&f).then(|| capture(f.window())).flatten();
                 g.set_masquer(false);
                 g.set_termine(false);
                 g.set_joindre(image.is_some());
-                let mut note=match &*cible.borrow(){
-                    Some(h)=>format!("Destinataire : {h}."),
-                    None=>"Collecte indisponible. Vous pouvez enregistrer une copie sur ce PC. Elle ne sera pas envoyée.".into(),
-                };
-                if image.is_none(){note.push_str(" Aucune capture jointe.");}
-                else {note.push_str(" Vérifiez la capture avant de continuer.");}
-                g.set_retour(note.into());
-                g.set_capture(image.as_ref().map(|(i,_)|i.clone()).unwrap_or_default());
-                *pieces.borrow_mut()=image.map(|(_,octets)|octets);
+                g.set_echec(false);
+                g.set_retour(slint::SharedString::default());
+                g.set_capture(image.as_ref().map(|(i, _)| i.clone()).unwrap_or_default());
+                *pieces.borrow_mut() = image.map(|(_, octets)| octets);
                 g.set_ouvert(true);
             }
         });
@@ -234,14 +236,15 @@ impl Suivi {
                     cible
                         .borrow()
                         .as_deref()
-                        .ok_or_else(|| "Destination indisponible.".to_string())
+                        .ok_or_else(|| "Envoi indisponible.".to_string())
                         .and_then(|h| file.consentir(Some(h)))
                 } else {
                     file.consentir(None)
                 };
                 if accord.is_err() {
+                    g.set_echec(true);
                     g.set_retour(
-                        "Impossible de confirmer ce choix. Vérifiez la destination et réessayez."
+                        "Votre choix n’a pas été enregistré. Vérifiez votre connexion, puis réessayez."
                             .into(),
                     );
                     g.set_termine(true);
@@ -292,19 +295,21 @@ impl Suivi {
                 let Some(f) = faible.upgrade() else { return };
                 let g = f.global::<Rapports>();
                 while let Ok(r) = messages.try_recv() {
-                    if *cible.borrow()!=r.cible && (g.get_confirmer() || (g.get_ouvert() && !g.get_attente() && !g.get_termine())) {
+                    let en_preparation = g.get_ouvert() && !g.get_attente() && !g.get_termine();
+                    if *cible.borrow() != r.cible && (g.get_confirmer() || en_preparation) {
                         g.set_confirmer(false);
+                        g.set_echec(true);
                         g.set_ouvert(true);
                         g.set_termine(true);
-                        g.set_retour("La destination a changé. Rouvrez le rapport pour vérifier le destinataire.".into());
+                        g.set_retour("Le service d’envoi a changé. Rouvrez le rapport pour confirmer l’envoi.".into());
                     }
                     *cible.borrow_mut() = r.cible;
-                    g.set_destinataire(cible.borrow().as_deref().unwrap_or_default().into());
                     g.set_disponible(cible.borrow().is_some());
                     g.set_automatique(controle.autorise());
                     if let Some(resultat) = r.resultat {
                         g.set_attente(false);
                         g.set_termine(resultat.is_ok());
+                        g.set_echec(resultat.is_err());
                         g.set_retour(
                             resultat
                                 .unwrap_or_else(|e| format!("Rapport non envoyé. {e}"))

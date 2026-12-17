@@ -523,6 +523,13 @@ fn commande(client: &Client, e: &mut EtatApp, c: Commande) -> Result<Option<Bref
     let image =
         nom == "reglages.ecrire" && matches!(params["cle"].as_str(), Some("ecran_pc" | "qualite"));
     let reponse = demander(client, e, nom, params)?;
+    if nom == "reparer" {
+        if reponse.get("modifie") == Some(&Value::Bool(false)) {
+            retour = Some(Bref::AucuneReparation);
+        } else if reponse.get("redemarrage") == Some(&Value::Bool(true)) {
+            retour = Some(Bref::RedemarrageDemande);
+        }
+    }
     if nom == "reglages.ecrire" {
         // L’événement d’état peut précéder ou suivre l’accusé de réception.
         let v = demander(client, e, "etat", json!({}))?;
@@ -640,6 +647,8 @@ fn suivre(
                                         Bref::ReinitialisationIncomplete
                                     }
                                     Commande::EnvoyerRapport => Bref::RapportImpossible,
+                                    Commande::Reparer => Bref::ReparationImpossible,
+                                    Commande::TerminerSession => Bref::FinImpossible,
                                     Commande::ActiverAcces
                                     | Commande::ProlongerAcces
                                     | Commande::DeconnecterAcces => Bref::AccesImpossible,

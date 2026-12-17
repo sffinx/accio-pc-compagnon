@@ -171,6 +171,7 @@ pub enum Page {
     Accueil,
     Association,
     Reglages,
+    Acces,
     Licences,
 }
 
@@ -231,6 +232,10 @@ pub enum Bref {
     MaintenanceIndisponible,
     IconeIndisponible,
     Repare,
+    AucuneReparation,
+    RedemarrageDemande,
+    ReparationImpossible,
+    FinImpossible,
     Reinitialise,
     ReinitialisationIncomplete,
     AppareilRetire(String),
@@ -253,12 +258,20 @@ impl EtatApp {
         {
             return false;
         }
+        if matches!(commande, Commande::Reparer)
+            && matches!(
+                self.pc,
+                EtatPc::Reparation | EtatPc::Demarrage | EtatPc::Pause
+            )
+        {
+            return false;
+        }
         if matches!(commande, Commande::Reinitialiser { .. }) && self.pc != EtatPc::Pret {
             return false;
         }
         if matches!(
             commande,
-            Commande::InstallerMaj | Commande::Reinitialiser { .. }
+            Commande::InstallerMaj | Commande::Reinitialiser { .. } | Commande::Reparer
         ) && (self.pc == EtatPc::Session
             || self.session.is_some()
             || matches!(
@@ -430,6 +443,27 @@ pub trait MoteurInstallation: 'static {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn reparation_exclue_pendant_une_session_ou_une_mise_a_jour() {
+        let mut e = crate::simulation::etat_base();
+        assert!(e.autorise(&Commande::Reparer));
+        for etat in [
+            EtatPc::Session,
+            EtatPc::Reparation,
+            EtatPc::Demarrage,
+            EtatPc::Pause,
+        ] {
+            e.pc = etat;
+            assert!(!e.autorise(&Commande::Reparer));
+        }
+        e.pc = EtatPc::Pret;
+        e.session = Some("Tablette".into());
+        assert!(!e.autorise(&Commande::Reparer));
+        e.session = None;
+        e.maj.etat = EtatMaj::Installation;
+        assert!(!e.autorise(&Commande::Reparer));
+    }
+
     #[test]
     fn modification_de_politique_exige_un_etat_connu_et_aucune_session() {
         let mut etat = crate::simulation::etat_base();

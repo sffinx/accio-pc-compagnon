@@ -213,12 +213,14 @@ pub fn habiller(fenetre: &slint::Window, choix: Apparence, installateur: bool) {
             &mode as *const _ as *const _,
             4,
         );
-        if sys.contraste.is_none() {
-            // Couleur du foyer (0x00BBGGRR) et du texte
-            let (fond, texte) = if sombre {
-                (COLORREF(0x0012150F), COLORREF(0x00FFFFFF))
+        {
+            // Couleur du foyer (0x00BBGGRR). En contraste élevé, rendre les couleurs à Windows.
+            let (fond, texte) = if sys.contraste.is_some() {
+                (COLORREF(u32::MAX), COLORREF(u32::MAX))
+            } else if sombre {
+                (COLORREF(0x001C2018), COLORREF(0x00FFFFFF))
             } else {
-                (COLORREF(0x00F7F2F2), COLORREF(0x00000000))
+                (COLORREF(0x00F8F9F8), COLORREF(0x00000000))
             };
             let _ =
                 DwmSetWindowAttribute(hwnd, DWMWA_CAPTION_COLOR, &fond as *const _ as *const _, 4);
@@ -337,16 +339,42 @@ macro_rules! suivre {
                     EventResult, WinitWindowAccessor, winit::event::WindowEvent,
                 };
                 let vue = f.as_weak();
+                let reduite = std::cell::Cell::new(false);
+                let premiere_image = std::cell::Cell::new(true);
                 f.window().on_winit_window_event(move |fenetre, evenement| {
-                    // Le rendu logiciel réutilise le tampon après une réduction. Une simple
-                    // demande de dessin ne repeint que les éléments animés du foyer.
-                    if matches!(
-                        evenement,
-                        WindowEvent::Resized(_)
-                            | WindowEvent::Focused(true)
-                            | WindowEvent::Occluded(false)
-                    ) && let Some(vue) = vue.upgrade()
-                    {
+                    let Some(vue) = vue.upgrade() else {
+                        return EventResult::Propagate;
+                    };
+                    let palette = vue.global::<crate::Palette>();
+                    match evenement {
+                        // La poignée native peut encore être absente au premier show().
+                        WindowEvent::RedrawRequested if premiere_image.replace(false) => {
+                            let apparence = match palette.get_apparence() {
+                                crate::Apparence::Clair => Apparence::Clair,
+                                crate::Apparence::Sombre => Apparence::Sombre,
+                                crate::Apparence::Contraste => Apparence::Systeme,
+                            };
+                            habiller(fenetre, apparence, $installateur);
+                        }
+                        WindowEvent::KeyboardInput { event, .. } if event.state.is_pressed() => {
+                            palette.set_navigation_clavier(true);
+                        }
+                        WindowEvent::MouseInput { .. } | WindowEvent::Touch(_) => {
+                            palette.set_navigation_clavier(false);
+                        }
+                        _ => {}
+                    }
+                    // Ne pas reconstruire le fond à chaque pixel d’un redimensionnement.
+                    let restaurer = match evenement {
+                        WindowEvent::Resized(taille) if taille.width == 0 || taille.height == 0 => {
+                            reduite.set(true);
+                            false
+                        }
+                        WindowEvent::Resized(_) => reduite.replace(false),
+                        WindowEvent::Focused(true) | WindowEvent::Occluded(false) => true,
+                        _ => false,
+                    };
+                    if restaurer {
                         vue.set_nouvelle_surface(!vue.get_nouvelle_surface());
                         fenetre.request_redraw();
                     }
@@ -354,12 +382,19 @@ macro_rules! suivre {
                 });
             }
             let faible = f.as_weak();
+            let derniere = std::cell::Cell::new(None);
             let appliquer = move || {
                 if let Some(f) = faible.upgrade() {
                     let a = choix();
                     appliquer_apparence(&f.global::<crate::Palette>(), a);
                     appliquer_mouvement(&f.global::<crate::Mouvement>());
-                    habiller(f.window(), a, $installateur);
+                    let theme = f.global::<crate::Palette>().get_apparence();
+                    if derniere
+                        .replace(Some(theme))
+                        .is_some_and(|ancienne| ancienne != theme)
+                    {
+                        habiller(f.window(), a, $installateur);
+                    }
                 }
             };
             appliquer();

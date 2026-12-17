@@ -170,10 +170,6 @@ fn images(dossier: &Path, echelles: &[f32], filtre: Option<&str>) -> Result<(), 
                     if p.confirmation == accio_pc_interface::Confirmation::Rapport {
                         let r = i.fenetre.global::<accio_pc_interface::Rapports>();
                         r.set_disponible(true);
-                        r.set_destinataire("exemple.invalid".into());
-                        r.set_retour(
-                            "Destinataire : exemple.invalid. Aucune capture jointe.".into(),
-                        );
                         r.set_ouvert(true);
                     } else {
                         i.fenetre.set_confirmation(p.confirmation);

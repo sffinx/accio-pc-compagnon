@@ -37,20 +37,53 @@ fn reglages_reels_du_bureau() -> Result<(), String> {
     ui.appliquer(&session);
     fenetre.set_size(PhysicalSize::new(430, 679));
     rendu.avancer(Duration::from_secs(1));
-    let position = LogicalPosition::new(126., 570.);
-    let button = PointerEventButton::Left;
-    fenetre.dispatch_event(WindowEvent::PointerMoved { position });
-    fenetre.dispatch_event(WindowEvent::PointerPressed { position, button });
-    fenetre.dispatch_event(WindowEvent::PointerReleased { position, button });
-    rendu.avancer(Duration::from_millis(300));
-    assert_eq!(actions.0.take(), [Commande::PageOuverte(Page::Reglages)]);
+    let appui = |x, y| {
+        let position = LogicalPosition::new(x, y);
+        let button = PointerEventButton::Left;
+        fenetre.dispatch_event(WindowEvent::PointerMoved { position });
+        fenetre.dispatch_event(WindowEvent::PointerPressed { position, button });
+        fenetre.dispatch_event(WindowEvent::PointerReleased { position, button });
+    };
+    let clic = |x, y| {
+        appui(x, y);
+        rendu.avancer(Duration::from_millis(300));
+    };
+    clic(215., 297.);
+    assert_eq!(actions.0.take(), [Commande::TerminerSession]);
+    assert!(ui.fenetre.get_fermeture());
+    clic(215., 297.);
+    assert!(actions.0.take().is_empty());
+    ui.bref(&accio_pc_interface::contrat::Bref::FinImpossible);
+    assert!(!ui.fenetre.get_fermeture());
+    clic(126., 570.);
+    assert_eq!(actions.0.take(), [Commande::PageOuverte(Page::Acces)]);
+    assert_eq!(ui.fenetre.get_page(), accio_pc_interface::Page::Acces);
     ui.ouvrir_page(Page::Accueil);
     assert_eq!(actions.0.take(), [Commande::PageOuverte(Page::Accueil)]);
 
     // L'utilisateur avait choisi le thème du système.
     etat.reglages.apparence = Apparence::Systeme;
     ui.appliquer(&etat);
-    ui.ouvrir_page(Page::Reglages);
+    rendu.avancer(Duration::from_secs(1));
+    let roue = || -> Result<Vec<u8>, String> {
+        let image = fenetre.take_snapshot().map_err(|e| e.to_string())?;
+        Ok(image
+            .as_slice()
+            .chunks(430)
+            .skip(14)
+            .take(24)
+            .flat_map(|ligne| ligne[366..394].iter().map(|p| p.g))
+            .collect())
+    };
+    appui(390., 26.);
+    rendu.avancer(Duration::from_millis(30));
+    let debut = roue()?;
+    rendu.avancer(Duration::from_millis(75));
+    let milieu = roue()?;
+    assert!(debut.iter().any(|&v| v > 160) && milieu.iter().any(|&v| v > 160));
+    assert_ne!(debut, milieu, "La roue doit tourner après le clic");
+    rendu.avancer(Duration::from_millis(250));
+    assert!(roue()?.iter().all(|&v| v < 160));
     assert_eq!(actions.0.take(), [Commande::PageOuverte(Page::Reglages)]);
     for scale_factor in [1.0, 1.25, 1.5, 2.0] {
         fenetre.dispatch_event(WindowEvent::ScaleFactorChanged { scale_factor });
@@ -59,14 +92,6 @@ fn reglages_reels_du_bureau() -> Result<(), String> {
             (1520. * scale_factor) as u32,
         ));
         rendu.avancer(Duration::from_secs(1));
-        let clic = |x, y| {
-            let position = LogicalPosition::new(x, y);
-            let button = PointerEventButton::Left;
-            fenetre.dispatch_event(WindowEvent::PointerMoved { position });
-            fenetre.dispatch_event(WindowEvent::PointerPressed { position, button });
-            fenetre.dispatch_event(WindowEvent::PointerReleased { position, button });
-            rendu.avancer(Duration::from_millis(300));
-        };
         for (y, choix) in [
             (180., ReglageModifie::DemarrerAvecWindows(false)),
             (236., ReglageModifie::IconeNotification(false)),

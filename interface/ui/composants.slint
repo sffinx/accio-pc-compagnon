@@ -16,7 +16,7 @@ export global Tons {
     }
 }
 
-// Anneau de focus du clavier (visible seulement au clavier : un clic ne donne pas le focus)
+// Le focus reste accessible, sans anneau autour du dernier choix à la souris.
 component Anneau inherits Rectangle {
     in property <length> rayon;
     in property <length> largeur;
@@ -27,7 +27,7 @@ component Anneau inherits Rectangle {
     height: hauteur + 8px;
     border-radius: rayon + 4px;
     border-width: 2px;
-    border-color: Palette.texte;
+    border-color: Palette.contraste ? Palette.texte : Palette.accent;
 }
 
 // Le FocusScope superposé sert au clavier. S’il consomme la première pression,
@@ -119,7 +119,7 @@ export component Bouton inherits Rectangle {
             return reject;
         }
     }
-    if fs.has-focus: Anneau {
+    if fs.has-focus && (Palette.navigation-clavier || Palette.contraste): Anneau {
         largeur: root.width;
         hauteur: root.height;
         rayon: h / 2;
@@ -132,13 +132,14 @@ export component BoutonIcone inherits Rectangle {
     in property <float> epaisseur: 1.8;
     // Sans verre : le ⋯ d'une ligne
     in property <bool> discret: false;
+    in property <bool> sans-verre: false;
     in property <bool> pleine: false;
     callback clic();
     width: discret ? 32px : 36px;
     height: self.width;
     border-radius: self.width / 2;
-    background: discret ? transparent : Palette.verre;
-    border-width: discret ? 0px : 1px;
+    background: discret || sans-verre ? transparent : Palette.verre;
+    border-width: discret || sans-verre ? 0px : 1px;
     border-color: Palette.lisere-verre;
     accessible-role: button;
     accessible-label: nom;
@@ -154,7 +155,7 @@ export component BoutonIcone inherits Rectangle {
         chemin: chemin;
         epaisseur: epaisseur;
         pleine: pleine;
-        taille: 18px;
+        taille: sans-verre ? 22px : 18px;
         couleur: discret ? Palette.second : Palette.texte;
     }
     zone := TouchArea {
@@ -174,7 +175,7 @@ export component BoutonIcone inherits Rectangle {
             return reject;
         }
     }
-    if fs.has-focus: Anneau {
+    if fs.has-focus && (Palette.navigation-clavier || Palette.contraste): Anneau {
         largeur: root.width;
         hauteur: root.height;
         rayon: root.width / 2;
@@ -322,14 +323,14 @@ export component Ligne inherits Rectangle {
             return reject;
         }
     }
-    if fs.has-focus: Rectangle {
+    if fs.has-focus && (Palette.navigation-clavier || Palette.contraste): Rectangle {
         x: 4px;
         y: 4px;
         width: parent.width - 8px;
         height: parent.height - 8px;
         border-radius: 10px;
         border-width: 2px;
-        border-color: Palette.texte;
+        border-color: Palette.contraste ? Palette.texte : Palette.accent;
     }
 }
 
@@ -382,7 +383,7 @@ export component Interrupteur inherits Rectangle {
             return reject;
         }
     }
-    if fs.has-focus: Anneau {
+    if fs.has-focus && (Palette.navigation-clavier || Palette.contraste): Anneau {
         largeur: root.width;
         hauteur: root.height;
         rayon: 10px;
@@ -511,7 +512,7 @@ export component Selecteur inherits Rectangle {
             return reject;
         }
     }
-    if fs.has-focus: Anneau {
+    if fs.has-focus && (Palette.navigation-clavier || Palette.contraste): Anneau {
         largeur: root.width;
         hauteur: root.height;
         rayon: 15px;

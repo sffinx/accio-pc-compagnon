@@ -45,6 +45,7 @@ impl Interface {
             qr_svg: String::new(),
             qr: Image::default(),
         }));
+        f.on_engrenage(engrenage);
         brancher(&f, moteur, cache.clone());
         // Chaque seconde : compte à rebours, « Il y a 3 jours » après minuit, échéance de l'accès
         let minuterie = slint::Timer::default();
@@ -75,11 +76,32 @@ impl Interface {
         if etat.maj.obligatoire && self.fenetre.get_confirmation() != crate::Confirmation::Rapport {
             self.fenetre.set_confirmation(crate::Confirmation::Aucune);
         }
+        if etat.pc != c::EtatPc::Session {
+            self.fenetre.set_fermeture(false);
+        }
         self.cache.borrow_mut().etat = Some(etat.clone());
         appliquer(&self.fenetre, &self.cache, etat);
     }
 
     pub fn bref(&self, b: &c::Bref) {
+        if matches!(
+            b,
+            c::Bref::FinImpossible | c::Bref::ServiceOccupe | c::Bref::ServiceIndisponible
+        ) {
+            self.fenetre.set_fermeture(false);
+        }
+        if matches!(
+            b,
+            c::Bref::Repare
+                | c::Bref::AucuneReparation
+                | c::Bref::RedemarrageDemande
+                | c::Bref::ReparationImpossible
+                | c::Bref::MaintenanceIndisponible
+                | c::Bref::ServiceOccupe
+                | c::Bref::ServiceIndisponible
+        ) {
+            self.fenetre.set_verification(false);
+        }
         let texte = match b {
             c::Bref::RapportEnvoye => "Rapport enregistré".to_string(),
             c::Bref::RapportImpossible => {
@@ -97,6 +119,15 @@ impl Interface {
                 "Pour réparer Accio PC, ouvrez le dernier installateur.".to_string()
             }
             c::Bref::Repare => "Réparation terminée".to_string(),
+            c::Bref::RedemarrageDemande => "Redémarrage des connexions demandé".to_string(),
+            c::Bref::AucuneReparation => "Aucune réparation nécessaire".to_string(),
+            c::Bref::ReparationImpossible => {
+                "Réparation incomplète. Réessayez hors session ou ouvrez le dernier installateur."
+                    .to_string()
+            }
+            c::Bref::FinImpossible => {
+                "Fermeture non confirmée. Vérifiez la session sur l’appareil.".to_string()
+            }
             c::Bref::Reinitialise => "Réglages réinitialisés".to_string(),
             c::Bref::ReinitialisationIncomplete => "Réinitialisation incomplète".to_string(),
             c::Bref::AppareilRetire(nom) => format!("{nom} retiré"),
@@ -116,11 +147,35 @@ impl Interface {
     }
 }
 
+// Slint 1.16 en rendu logiciel ne transforme pas les chemins. La roue est
+// construite dans la grille des icônes, seulement pendant les 300 ms du geste.
+fn engrenage(tour: f32) -> slint::SharedString {
+    use std::fmt::Write;
+    let mut trace = String::with_capacity(640);
+    for dent in 0..8 {
+        for (angle, rayon) in [(-16., 8.), (-8., 10.5), (8., 10.5), (16., 8.)] {
+            let (sin, cos) = (tour * 135. + dent as f32 * 45. + angle)
+                .to_radians()
+                .sin_cos();
+            let instruction = if trace.is_empty() { 'M' } else { 'L' };
+            let _ = write!(
+                trace,
+                "{instruction}{:.2} {:.2}",
+                12. + rayon * cos,
+                12. + rayon * sin
+            );
+        }
+    }
+    trace.push_str("ZM15 12A3 3 0 1 1 9 12A3 3 0 1 1 15 12Z");
+    trace.into()
+}
+
 fn page(p: c::Page) -> crate::Page {
     match p {
         c::Page::Accueil => crate::Page::Accueil,
         c::Page::Association => crate::Page::Association,
         c::Page::Reglages => crate::Page::Reglages,
+        c::Page::Acces => crate::Page::Acces,
         c::Page::Licences => crate::Page::Licences,
     }
 }
@@ -150,6 +205,7 @@ fn brancher(f: &crate::FenetrePrincipale, m: Rc<dyn Moteur>, cache: Rc<RefCell<C
                 crate::Page::Accueil => c::Page::Accueil,
                 crate::Page::Association => c::Page::Association,
                 crate::Page::Reglages => c::Page::Reglages,
+                crate::Page::Acces => c::Page::Acces,
                 crate::Page::Licences => c::Page::Licences,
             }))
         });

@@ -141,6 +141,15 @@ pub fn regles_natives(p: &Programmes) -> Result<Vec<Regle>, String> {
     Ok(liste)
 }
 
+pub(crate) fn regles_du_service(p: &Programmes, socle: bool) -> Result<Vec<Regle>, String> {
+    if !socle {
+        return regles_natives(p);
+    }
+    let mut regles = regles_installation_natives(p, false)?;
+    regles.push(regle_collage(&p.compagnon, p.base)?);
+    Ok(regles)
+}
+
 pub fn regles_installation_natives(p: &Programmes, essai: bool) -> Result<Vec<Regle>, String> {
     nommer_installation(regles_natives(p)?, p, essai)
 }
@@ -624,6 +633,37 @@ mod tests {
         assert!(canal.local);
         assert_eq!(regles_installation_natives(&p, true).unwrap().len(), 2);
         assert!(regles_natives(&programmes(65530)).is_err());
+    }
+
+    #[test]
+    fn reparation_native_conserve_les_noms_du_socle_et_du_collage() -> Result<(), String> {
+        let p = programmes(48989);
+        let regles = regles_du_service(&p, true)?;
+        assert_eq!(regles.len(), 3);
+        assert_eq!(regles[0].nom, "Accio PC - socle - 1");
+        assert_eq!(regles[1].nom, "Accio PC - socle - 2");
+        assert_eq!(regles[2].nom, regle_collage(&p.compagnon, p.base)?.nom);
+        Ok(())
+    }
+
+    #[test]
+    #[ignore = "lecture seule des règles d’une version installée"]
+    fn verifier_regles_du_socle_actif() -> Result<(), String> {
+        let dossier = std::env::var_os("ACCIO_VERSION_ACTIVE")
+            .map(std::path::PathBuf::from)
+            .ok_or("Version absente")?;
+        let p = Programmes {
+            moteur: dossier.join("engine").join("punktfunk-host.exe"),
+            compagnon: dossier.join("accio-pc.exe"),
+            pont: dossier.join("accio-pc-reseau.exe"),
+            base: std::env::var("ACCIO_PORT_BASE")
+                .map_err(|e| e.to_string())?
+                .parse::<u16>()
+                .map_err(|e| e.to_string())?,
+        };
+        let regles = regles_du_service(&p, true)?;
+        assert!(presentes_precises(&regles)?);
+        Ok(())
     }
 
     /// Lecture seule : marche sans droits d'administrateur

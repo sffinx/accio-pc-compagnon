@@ -926,8 +926,20 @@ impl Coeur {
             return Err("Service requis.".into());
         }
         let moteur = self.moteur_natif().ok_or("Moteur indisponible.")?;
+        let debut = Instant::now();
         moteur.fermer_bureau()?;
-        crate::service::terminer_session_native()?;
+        let commande = debut.elapsed().as_millis();
+        let resultat = crate::service::terminer_session_native();
+        self.journal(&format!(
+            "Fin depuis le compagnon : moteur {commande} ms, écran {} ms, restauration {}",
+            debut.elapsed().as_millis().saturating_sub(commande),
+            if resultat.is_ok() {
+                "confirmée"
+            } else {
+                "incomplète"
+            }
+        ));
+        resultat?;
         Ok(json!({}))
     }
 
@@ -1633,40 +1645,86 @@ impl Coeur {
         if self.autonome() {
             return Err("Cette commande nécessite le service.".into());
         }
-        let mut problemes = Vec::new();
-        match self.programmes().and_then(|p| {
-            if self.config.moteur_natif {
-                crate::pare_feu::installer_natif(&p)
-            } else {
-                crate::pare_feu::installer(&p)
+        let disponible = || -> Result<(bool, bool), String> {
+            let e = self.etat.lock().map_err(|_| "État indisponible.")?;
+            if e.session.active
+                || e.reglages.pause
+                || e.moteur.etat == "en_session"
+                || e.mise_a_jour
+                    .as_ref()
+                    .is_some_and(|m| m.installation || m.obligatoire || m.preparation)
+            {
+                return Err(
+                    "Réparation indisponible pendant une session, une pause ou une mise à jour."
+                        .into(),
+                );
             }
-        }) {
-            Ok((posees, retirees)) => self.journal(&format!(
-                "Réparation : pare-feu remis en état ({posees} règles, {retirees} retirées avant)"
-            )),
-            Err(e) => {
-                self.journal(&format!("Réparation : pare-feu : {e}"));
-                problemes.push("pare-feu");
+            Ok((
+                e.moteur.etat == "pret",
+                !self.config.reseau || e.acces.etat != "erreur",
+            ))
+        };
+        disponible()?;
+        // Même exclusion qu’une réinitialisation. Une association ou une session
+        // peut avoir commencé entre le clic et la réception sur le canal.
+        let _reservation = if self.config.moteur_natif {
+            if !self.config.racine.join("Punktfunk").is_dir() {
+                return Err("Profil du moteur indisponible.".into());
             }
-        }
-        if let Err(e) = crate::dossiers::proteger(&self.config.racine, crate::dossiers::SYSTEME) {
-            self.journal(&format!("Réparation : dossier du service : {e}"));
-            problemes.push("dossier");
-        }
-        // Moteur et pont relancés par le service
-        self.service.relancer_moteur();
-        if let Ok(mut pont) = self.pont.lock()
-            && let Some(p) = pont.as_mut()
-            && let Err(e) = p.arreter(Duration::from_secs(10))
-        {
-            self.journal(&format!("Réparation : arrêt du pont réseau : {e}"));
-        }
-        self.journal("Réparation : moteur et pont réseau relancés");
-        if problemes.is_empty() {
-            Ok(json!({}))
+            Some(
+                crate::installation_windows::maintenance::reserver_natif(&self.config.racine)?
+                    .ok_or("Une session ou une mise à jour est en cours.")?,
+            )
         } else {
-            Err("Réparation incomplète.".into())
+            None
+        };
+        let (moteur_pret, reseau_pret) = disponible()?;
+        let p = self.programmes()?;
+        if self.config.moteur_natif {
+            let socle = actualisation::offre_installee()?.is_some();
+            let regles = crate::pare_feu::regles_du_service(&p, socle)?;
+            let reseau_pret = reseau_pret
+                && (!self.config.reseau
+                    || self
+                        .pont
+                        .lock()
+                        .map_err(|_| "Pont réseau inaccessible.")?
+                        .is_some());
+            let mut modifie = false;
+            for regle in &regles {
+                let cible = std::slice::from_ref(regle);
+                if !crate::pare_feu::presentes_precises(cible)? {
+                    // Ajouter seulement une règle manquante. Refuser toute règle modifiée.
+                    crate::pare_feu::installer_precises(cible)?;
+                    modifie = true;
+                }
+            }
+            if !crate::pare_feu::presentes_precises(&regles)? {
+                return Err("Règles de connexion incomplètes.".into());
+            }
+            if moteur_pret && reseau_pret {
+                self.journal(if modifie {
+                    "Réparation : règles de connexion rétablies."
+                } else {
+                    "Vérification : service et règles de connexion opérationnels."
+                });
+                return Ok(json!({"modifie": modifie}));
+            }
+        } else {
+            crate::pare_feu::installer(&p)?;
         }
+        crate::dossiers::proteger(&self.config.racine, crate::dossiers::SYSTEME)?;
+        self.service.relancer_moteur();
+        if let Some(p) = self
+            .pont
+            .lock()
+            .map_err(|_| "Pont réseau inaccessible.")?
+            .as_mut()
+        {
+            p.arreter(Duration::from_secs(10))?;
+        }
+        self.journal("Réparation : redémarrage du moteur et du pont demandé.");
+        Ok(json!({"modifie":true, "redemarrage":true}))
     }
 
     /// Échec de la copie d'un rapport pour l'utilisateur de la console (le rapport est gardé)
@@ -2046,6 +2104,21 @@ mod tests {
         assert_eq!(c.traiter_demande(&demande, &s)["ok"], true);
         assert!(lire_preferences(&d)? == Persistant::default());
         assert_ne!(c.vue_pc()["nom"], "Essai");
+        std::fs::remove_dir_all(&d).map_err(|e| e.to_string())
+    }
+
+    #[test]
+    fn reparation_refusee_avant_toute_action_sur_une_session_ou_son_verrou() -> Result<(), String> {
+        let d = std::env::temp_dir().join(format!("accio-verif-{}", std::process::id()));
+        std::fs::create_dir_all(d.join("Punktfunk")).map_err(|e| e.to_string())?;
+        let c = coeur_configure(&d, false, true);
+        c.modifier(|e| e.session.active = true);
+        assert!(c.reparer().is_err());
+        c.modifier(|e| e.session.active = false);
+        let verrou = crate::installation_windows::maintenance::reserver_natif(&d)?
+            .ok_or("Verrou absent.")?;
+        assert!(c.reparer().is_err());
+        drop(verrou);
         std::fs::remove_dir_all(&d).map_err(|e| e.to_string())
     }
 

@@ -385,6 +385,11 @@ fn session_ecran(args: &[String]) -> Result<(), String> {
             .open(dossier.join("accio-session.lock"))
             .map_err(|e| e.to_string())?;
         garde.lock().map_err(|e| e.to_string())?;
+        // Le moteur restaure lui-même le bureau avant de libérer ce verrou.
+        // Après un échec ou une interruption, le service doit encore le faire.
+        if ecran_session::lire_session(&dossier_ecran()?).restauration_confirmee() {
+            return Ok(());
+        }
         ecran_virtuel::preparer_fin_native()?;
         return session_ecran_pour(&["fin".into()], None);
     }
@@ -515,6 +520,7 @@ fn session_ecran_pour(args: &[String], appareil_natif: Option<&str>) -> Result<(
             };
             let mut session = ecran_session::lire_session(&dossier);
             session.active = true;
+            session.ecran_restaure = false;
             session.definition = Some(format!("{l} × {h} à {f} Hz"));
             session.mode = Some(mode);
             if let Some(a) = &appareil {
@@ -541,10 +547,7 @@ fn session_ecran_pour(args: &[String], appareil_natif: Option<&str>) -> Result<(
         Some("fin") => {
             let r = ecran_virtuel::fin_session(&dossier);
             let mut session = ecran_session::lire_session(&dossier);
-            session.active = false;
-            session.appareil = None;
-            session.definition = None;
-            session.mode = None;
+            session.cloturer(r.is_ok());
             let ecrite = ecran_session::ecrire_session(&dossier, &session);
             ecran_session::signaler();
             r.and_then(|m| ecrite.map(|()| m))

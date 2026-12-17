@@ -5,6 +5,8 @@
 export enum Apparence { sombre, clair, contraste }
 
 export global Palette {
+    // Le clic conserve le focus pour les raccourcis. Seul le clavier affiche son repère.
+    in property <bool> navigation-clavier: false;
     in property <Apparence> apparence: Apparence.sombre;
     // Contraste élevé de Windows : couleurs du thème choisi par l'utilisateur, lues par le Rust.
     in property <color> hc-fond: #000000;

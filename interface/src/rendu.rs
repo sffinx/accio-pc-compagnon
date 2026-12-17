@@ -12,6 +12,18 @@ use slint::platform::software_renderer::{
 use slint::platform::{Platform, WindowAdapter, WindowEvent};
 use slint::{PhysicalSize, PlatformError};
 
+/// Le moteur logiciel 1.16 copie les trois composantes RVB, mais laisse
+/// l’alpha à zéro. L’aperçu et le PNG partagent la même fenêtre opaque.
+pub fn capturer_fenetre(
+    fenetre: &slint::Window,
+) -> Option<slint::SharedPixelBuffer<slint::Rgba8Pixel>> {
+    let mut image = fenetre.take_snapshot().ok()?;
+    for pixel in image.make_mut_slice() {
+        pixel.a = 255;
+    }
+    Some(image)
+}
+
 struct PlateformeImages {
     fenetre: RefCell<Option<Rc<MinimalSoftwareWindow>>>,
     temps: Rc<Cell<Duration>>,

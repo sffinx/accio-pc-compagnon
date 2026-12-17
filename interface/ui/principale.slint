@@ -8,7 +8,7 @@ import { Icone, Icones } from "icones.slint";
 import { Bouton, BoutonIcone, StyleBouton, Ton, Carte, Ligne, LigneInterrupteur, TitreSection, Selecteur, MenuActions, ElementMenu, EnTete, Defilement, ChampTexte, Dialogue, Bref, Barre, Pastille } from "composants.slint";
 import { Scene, BarreTitre } from "scene.slint";
 
-export enum Page { accueil, association, reglages, licences }
+export enum Page { accueil, association, reglages, acces, licences }
 export enum EtatPc { demarrage, pret, session, pause, indisponible, reparation, echec-reparation, hors-ligne }
 export enum EtatAcces { actif, bientot, expire, desactive, connexion, sans-internet, a-reconnecter }
 export enum EtatAppareil { connecte, session, absent, jamais, trop-ancien }
@@ -102,6 +102,7 @@ export global TextesPrincipale {
 
 // Colonne du foyer : nom du PC, état, conséquence, action
 component Heros inherits VerticalLayout {
+    in property <bool> fermeture;
     in property <VuePc> pc;
     in property <VueAcces> acces;
     in property <VueMaj> maj;
@@ -180,7 +181,8 @@ component Heros inherits VerticalLayout {
             alignment: center;
             spacing: 10px;
             Bouton {
-                texte: action1;
+                texte: fermeture && pc.etat == EtatPc.session ? @tr("Fermeture…") : action1;
+                actif: !fermeture;
                 style: pc.etat == EtatPc.session ? StyleBouton.simple : StyleBouton.principal;
                 clic => {
                     if pc.etat == EtatPc.session {
@@ -207,6 +209,7 @@ component Heros inherits VerticalLayout {
 
 // Mise à jour facultative et réglages, en haut à droite
 component Actions inherits HorizontalLayout {
+    in property <string> roue;
     in property <VueMaj> maj;
     callback reglages();
     callback installer-maj();
@@ -244,7 +247,8 @@ component Actions inherits HorizontalLayout {
         }
     }
     BoutonIcone {
-        chemin: Icones.reglages;
+        chemin: roue;
+        sans-verre: true;
         nom: @tr("Réglages");
         clic => {
             reglages();
@@ -257,7 +261,6 @@ component Cote inherits VerticalLayout {
     in property <[Appareil]> appareils;
     in property <VueAcces> acces;
     in property <VueMaj> maj;
-    in property <bool> avec-actions: true;
     callback reglages();
     callback associer();
     callback installer-maj();
@@ -265,15 +268,6 @@ component Cote inherits VerticalLayout {
     callback prolonger-acces();
     callback action-appareil(int, int);
 
-    if avec-actions: Actions {
-        maj: maj;
-        reglages => {
-            reglages();
-        }
-        installer-maj => {
-            installer-maj();
-        }
-    }
     if appareils.length > 0: HorizontalLayout {
         padding-left: 4px;
         TitreSection {
@@ -577,7 +571,73 @@ component Section inherits VerticalLayout {
     }
 }
 
+component GestionAcces inherits Section {
+    in property <VueAcces> acces;
+    in property <bool> unique;
+    callback activer-acces();
+    callback prolonger-acces();
+    callback fermer-acces();
+    titre: unique ? @tr("Connexion") : @tr("Accès partout");
+    premiere: unique;
+    property <bool> compte: acces.etat != EtatAcces.desactive && acces.etat != EtatAcces.connexion;
+    if !compte: Ligne {
+        titre: acces.etat == EtatAcces.connexion ? @tr("Connexion…") : @tr("Désactivé");
+        titre-gras: false;
+        if acces.etat == EtatAcces.desactive: Bouton {
+            texte: @tr("Activer");
+            style: StyleBouton.secondaire;
+            petit: true;
+            clic => {
+                activer-acces();
+            }
+        }
+    }
+    if compte: Ligne {
+        titre: @tr("Compte");
+        valeur: Rapports.masquer ? "" : acces.compte;
+        sous-titre: acces.etat == EtatAcces.a-reconnecter ? @tr("À reconnecter") : "";
+        ton-sous-titre: Ton.rouge;
+        if acces.etat == EtatAcces.a-reconnecter: Bouton {
+            texte: @tr("Reconnecter");
+            style: StyleBouton.secondaire;
+            petit: true;
+            clic => {
+                activer-acces();
+            }
+        }
+    }
+    if compte && acces.etat != EtatAcces.a-reconnecter && acces.echeance != "": Ligne {
+        premiere: false;
+        titre: acces.etat == EtatAcces.expire ? @tr("Arrêté le") : @tr("Valable jusqu'au");
+        sous-titre: acces.echeance;
+        ton-sous-titre: acces.etat == EtatAcces.bientot || acces.etat == EtatAcces.expire ? Ton.rouge : Ton.normal;
+        Bouton {
+            texte: @tr("Prolonger");
+            style: StyleBouton.secondaire;
+            petit: true;
+            clic => {
+                prolonger-acces();
+            }
+        }
+    }
+    if compte: Ligne {
+        premiere: false;
+        titre: @tr("Se déconnecter");
+        ton-titre: Ton.rouge;
+        cliquable: true;
+        clic => {
+            fermer-acces();
+        }
+    }
+}
+
 component PageReglages inherits Defilement {
+    in property <bool> verification;
+    property <bool> maj-en-cours: maj.etat == EtatMaj.telechargement || maj.etat == EtatMaj.installation;
+    property <string> attente-reparation: verification || pc.etat == EtatPc.reparation ? @tr("Vérification en cours…") :
+        pc.etat == EtatPc.session ? @tr("Disponible après la session") : maj-en-cours ? @tr("Disponible après la mise à jour") :
+        pc.etat == EtatPc.pause ? @tr("Reprenez les connexions avant de réparer.") :
+        pc.etat == EtatPc.demarrage ? @tr("Disponible après le démarrage") : "";
     in property <VuePc> pc;
     in property <VueAcces> acces;
     in property <VueMaj> maj;
@@ -592,14 +652,6 @@ component PageReglages inherits Defilement {
     callback reparer();
     callback licences();
     callback desinstaller();
-
-    in property <bool> cibler-acces;
-    init => {
-        if cibler-acces {
-            root.montrer(partout.y);
-        }
-    }
-    property <bool> compte: acces.etat != EtatAcces.desactive && acces.etat != EtatAcces.connexion;
 
     Section {
         titre: @tr("Général");
@@ -667,58 +719,11 @@ component PageReglages inherits Defilement {
             }
         }
     }
-    partout := Section {
-        titre: @tr("Accès partout");
-        if !compte: Ligne {
-            titre: acces.etat == EtatAcces.connexion ? @tr("Connexion…") : @tr("Désactivé");
-            titre-gras: false;
-            ton-titre: acces.etat == EtatAcces.connexion ? Ton.normal : Ton.normal;
-            if acces.etat == EtatAcces.desactive: Bouton {
-                texte: @tr("Activer");
-                style: StyleBouton.secondaire;
-                petit: true;
-                clic => {
-                    activer-acces();
-                }
-            }
-        }
-        if compte: Ligne {
-            titre: @tr("Compte");
-            valeur: Rapports.masquer ? "" : acces.compte;
-            sous-titre: acces.etat == EtatAcces.a-reconnecter ? @tr("À reconnecter") : "";
-            ton-sous-titre: Ton.rouge;
-            if acces.etat == EtatAcces.a-reconnecter: Bouton {
-                texte: @tr("Reconnecter");
-                style: StyleBouton.secondaire;
-                petit: true;
-                clic => {
-                    activer-acces();
-                }
-            }
-        }
-        if compte && acces.etat != EtatAcces.a-reconnecter && acces.echeance != "": Ligne {
-            premiere: false;
-            titre: acces.etat == EtatAcces.expire ? @tr("Arrêté le") : @tr("Valable jusqu'au");
-            sous-titre: acces.echeance;
-            ton-sous-titre: acces.etat == EtatAcces.bientot || acces.etat == EtatAcces.expire ? Ton.rouge : Ton.normal;
-            Bouton {
-                texte: @tr("Prolonger");
-                style: StyleBouton.secondaire;
-                petit: true;
-                clic => {
-                    prolonger-acces();
-                }
-            }
-        }
-        if compte: Ligne {
-            premiere: false;
-            titre: @tr("Se déconnecter");
-            ton-titre: Ton.rouge;
-            cliquable: true;
-            clic => {
-                confirmer(Confirmation.deconnecter);
-            }
-        }
+    GestionAcces {
+        acces: root.acces;
+        activer-acces => { root.activer-acces(); }
+        prolonger-acces => { root.prolonger-acces(); }
+        fermer-acces => { confirmer(Confirmation.deconnecter); }
     }
     Section {
         titre: @tr("Mises à jour");
@@ -770,15 +775,15 @@ component PageReglages inherits Defilement {
     Section {
         titre: @tr("Dépannage");
         Ligne {
-            titre: @tr("Envoyer un rapport…");
+            titre: @tr("Envoyer un rapport");
             valeur: @tr("Ctrl + Maj + D");
             chevron: true;
             clic => {
                 Rapports.preparer();
             }
         }
-        if Rapports.disponible: LigneInterrupteur {
-            titre: @tr("Envoi automatique des erreurs");
+        if Rapports.disponible || Rapports.automatique: LigneInterrupteur {
+            titre: @tr("Rapports automatiques");
             premiere: false;
             actif: Rapports.automatique;
             change(v) => { Rapports.changer(v); }
@@ -786,7 +791,8 @@ component PageReglages inherits Defilement {
         Ligne {
             titre: @tr("Réparer");
             premiere: false;
-            chevron: true;
+            sous-titre: attente-reparation;
+            chevron: attente-reparation == "";
             clic => {
                 reparer();
             }
@@ -832,6 +838,8 @@ component PageReglages inherits Defilement {
 export component FenetrePrincipale inherits Window {
     in-out property <Page> page: Page.accueil;
     in property <bool> reduite: false;
+    in-out property <bool> fermeture;
+    in-out property <bool> verification;
     in property <VuePc> pc: { etat: EtatPc.demarrage, nom: "PC" };
     in property <[Appareil]> appareils;
     in property <VueAcces> acces: { etat: EtatAcces.desactive };
@@ -871,7 +879,7 @@ export component FenetrePrincipale inherits Window {
     preferred-height: 600px;
     min-width: 420px;
     min-height: 440px;
-    background: @radial-gradient(circle, Palette.foyer2 0%, Palette.foyer 64%);
+    background: Palette.foyer2;
     // Après restauration, le compositeur a perdu le fond des zones statiques.
     in-out property <bool> nouvelle-surface;
     if nouvelle-surface: Rectangle {
@@ -880,10 +888,10 @@ export component FenetrePrincipale inherits Window {
     default-font-family: Police.texte;
     icon: @image-url("../ressources/accio-pc-256.png");
 
-    property <bool> cibler-acces: false;
-    changed page => {
-        if page != Page.reglages { cibler-acces = false; }
-    }
+    pure callback engrenage(float) -> string;
+    property <bool> ouverture-reglages;
+    property <duration> debut-ouverture;
+    property <float> tour: ouverture-reglages ? min(1, (animation-tick() - debut-ouverture) / Mouvement.moyenne) : 0;
     public function aller(p: Page) {
         if page != p {
             page = p;
@@ -922,7 +930,10 @@ export component FenetrePrincipale inherits Window {
             marge-bas: 14px;
             Actions {
                 maj: maj;
+                roue: root.engrenage(0);
                 reglages => {
+                    root.debut-ouverture = animation-tick();
+                    root.ouverture-reglages = !Mouvement.reduit;
                     aller(Page.reglages);
                 }
                 installer-maj => {
@@ -930,6 +941,7 @@ export component FenetrePrincipale inherits Window {
                 }
             }
             Heros {
+                fermeture: root.fermeture;
                 pc: pc;
                 acces: acces;
                 maj: maj;
@@ -940,6 +952,7 @@ export component FenetrePrincipale inherits Window {
                     root.associer();
                 }
                 terminer-session => {
+                    root.fermeture = true;
                     root.terminer-session();
                 }
                 reprendre => {
@@ -956,10 +969,8 @@ export component FenetrePrincipale inherits Window {
                 appareils: appareils;
                 acces: acces;
                 maj: maj;
-                avec-actions: false;
                 reglages => {
-                    root.cibler-acces = true;
-                    root.aller(Page.reglages);
+                    root.aller(Page.acces);
                 }
                 associer => {
                     root.associer();
@@ -994,6 +1005,44 @@ export component FenetrePrincipale inherits Window {
                 }
             }
         }
+        if !bloque && page == Page.acces: VerticalLayout {
+            EnTete {
+                titre: @tr("Accès partout");
+                revenir => { aller(Page.accueil); }
+            }
+            Defilement {
+                largeur-max: 500px;
+                VerticalLayout {
+                    spacing: 18px;
+                    HorizontalLayout {
+                        alignment: center;
+                        Foyer {
+                            taille: 104px;
+                            etat: acces.etat == EtatAcces.connexion ? EtatFoyer.recherche : EtatFoyer.allume;
+                            mur: acces.etat != EtatAcces.actif && acces.etat != EtatAcces.bientot;
+                        }
+                    }
+                    Text {
+                        text: acces.etat == EtatAcces.actif || acces.etat == EtatAcces.bientot
+                            ? @tr("Accessible à distance") : acces.etat == EtatAcces.desactive
+                            ? @tr("Réseau local uniquement") : TextesPrincipale.acces(acces);
+                        color: acces.etat == EtatAcces.actif ? Palette.accent : Palette.texte;
+                        font-family: Police.titre;
+                        font-weight: 600;
+                        font-size: 20px;
+                        wrap: word-wrap;
+                        horizontal-alignment: center;
+                    }
+                    GestionAcces {
+                        unique: true;
+                        acces: root.acces;
+                        activer-acces => { root.activer-acces(); }
+                        prolonger-acces => { root.prolonger-acces(); }
+                        fermer-acces => { confirmation = Confirmation.deconnecter; }
+                    }
+                }
+            }
+        }
         if !bloque && page == Page.reglages: VerticalLayout {
             EnTete {
                 titre: @tr("Réglages");
@@ -1002,7 +1051,7 @@ export component FenetrePrincipale inherits Window {
                 }
             }
             PageReglages {
-                cibler-acces: root.cibler-acces;
+                verification: root.verification;
                 pc: pc;
                 acces: acces;
                 maj: maj;
@@ -1030,7 +1079,7 @@ export component FenetrePrincipale inherits Window {
                     root.installer-maj();
                 }
                 reparer => {
-                    aller(Page.accueil);
+                    root.verification = pc.etat != EtatPc.indisponible;
                     root.reparer();
                 }
                 licences => {
@@ -1040,6 +1089,19 @@ export component FenetrePrincipale inherits Window {
                     root.desinstaller();
                 }
             }
+        }
+        // La roue reste à sa place pendant l’ouverture, sans retarder la navigation.
+        if ouverture-reglages && page == Page.reglages: Icone {
+            x: (parent.width + min(600px, parent.width - 48px)) / 2 - 29px;
+            y: 15px;
+            taille: 22px;
+            chemin: root.engrenage(root.tour * (2 - root.tour));
+            opacity: min(1, 2 * (1 - root.tour));
+        }
+        Timer {
+            running: ouverture-reglages;
+            interval: Mouvement.moyenne;
+            triggered => { ouverture-reglages = false; }
         }
         if !bloque && page == Page.licences: VerticalLayout {
             EnTete {

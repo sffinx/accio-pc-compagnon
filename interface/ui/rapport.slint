@@ -1,15 +1,16 @@
+import { PetiteFlamme } from "foyer.slint";
 import { Palette, Police } from "theme.slint";
-import { Bouton, StyleBouton, Defilement, LigneInterrupteur, Dialogue, Carte } from "composants.slint";
+import { Bouton, StyleBouton, Defilement, Ligne, LigneInterrupteur, Dialogue, Carte } from "composants.slint";
 
 export global Rapports {
     in-out property <bool> ouvert;
     in-out property <bool> masquer;
     in-out property <bool> disponible;
-    in-out property <string> destinataire;
     in-out property <bool> automatique;
     in-out property <bool> confirmer;
     in-out property <bool> attente;
     in-out property <bool> termine;
+    in-out property <bool> echec;
     in-out property <bool> joindre;
     property <image> vide;
     in-out property <image> capture;
@@ -37,6 +38,10 @@ export component CadreRapport inherits FocusScope {
             Rapports.preparer();
             return accept;
         }
+        if e.text == Key.Escape && Rapports.confirmer {
+            Rapports.confirmer = false;
+            return accept;
+        }
         if e.text == Key.Escape && Rapports.ouvert && !Rapports.attente {
             Rapports.fermer();
             return accept;
@@ -47,36 +52,71 @@ export component CadreRapport inherits FocusScope {
         visible: !Rapports.ouvert;
         @children
     }
-    if Rapports.ouvert: Rectangle {
-        background: Palette.foyer;
+    if Rapports.ouvert && !Rapports.termine: VerticalLayout {
         Defilement {
-            largeur-max: 480px;
-            marge-bas: 20px;
+            largeur-max: 500px;
+            marge-haut: 22px;
+            marge-bas: 14px;
             VerticalLayout {
-                spacing: 12px;
-                Text {
-                    text: @tr("Rapport de diagnostic");
-                    color: Palette.texte;
-                    font-family: Police.titre;
-                    font-size: 24px;
-                    font-weight: 600;
+                spacing: 14px;
+                HorizontalLayout {
+                    alignment: start;
+                    spacing: 10px;
+                    VerticalLayout {
+                        alignment: center;
+                        PetiteFlamme { hauteur: 22px; }
+                    }
+                    Text {
+                        text: @tr("Rapport de diagnostic");
+                        font-family: Police.titre;
+                        font-size: 21px;
+                        font-weight: 600;
+                        color: Palette.texte;
+                    }
                 }
-                if !Rapports.termine: Text {
-                    text: @tr("Le rapport contient les versions, la configuration du système, les événements récents et les codes d’erreur.");
+                Text {
+                    text: Rapports.disponible
+                        ? @tr("Le développeur d’Accio PC recevra les erreurs récentes, les versions et les réglages techniques du PC.")
+                        : @tr("L’envoi est indisponible. Vous pouvez conserver une copie du diagnostic sur ce PC.");
                     color: Palette.second;
                     font-size: 14px;
                     wrap: word-wrap;
                 }
-                if Rapports.joindre && !Rapports.termine: Image {
-                    height: min(164px, root.height * 0.32);
-                    source: Rapports.capture;
-                    image-fit: contain;
-                    accessible-label: @tr("Aperçu de la fenêtre Accio PC");
+                if Rapports.capture.width > 0: Carte {
+                    LigneInterrupteur {
+                        titre: @tr("Joindre une capture");
+                        sous-titre: @tr("Fenêtre d’Accio PC uniquement");
+                        actif: Rapports.joindre;
+                        change(v) => { if !Rapports.attente { Rapports.joindre = v; } }
+                    }
+                    if Rapports.joindre: Rectangle {
+                        height: min(244px, max(125px, root.height - 340px));
+                        Rectangle {
+                            x: 14px;
+                            y: 4px;
+                            width: parent.width - 28px;
+                            height: parent.height - 18px;
+                            border-radius: 9px;
+                            background: Palette.foyer;
+                            border-width: 1px;
+                            border-color: Palette.cadre;
+                            Image {
+                                x: 6px;
+                                y: 6px;
+                                width: parent.width - 12px;
+                                height: parent.height - 12px;
+                                source: Rapports.capture;
+                                image-fit: contain;
+                                accessible-label: @tr("Aperçu de la capture jointe");
+                            }
+                        }
+                    }
                 }
-                if !Rapports.termine && Rapports.capture.width > 0: LigneInterrupteur {
-                    titre: @tr("Joindre la capture de cette fenêtre");
-                    actif: Rapports.joindre;
-                    change(v) => { if !Rapports.attente { Rapports.joindre = v; } }
+                if Rapports.capture.width == 0: Carte {
+                    Ligne {
+                        titre: @tr("Sans capture d’écran");
+                        sous-titre: @tr("Seules les données techniques seront incluses.");
+                    }
                 }
                 if Rapports.retour != "": Text {
                     text: Rapports.retour;
@@ -85,34 +125,75 @@ export component CadreRapport inherits FocusScope {
                     wrap: word-wrap;
                     accessible-role: text;
                 }
-                HorizontalLayout {
-                    alignment: end;
-                    spacing: 10px;
-                    Bouton {
-                        texte: Rapports.termine ? @tr("Fermer") : @tr("Annuler");
-                        style: StyleBouton.simple;
-                        actif: !Rapports.attente;
-                        clic => { Rapports.fermer(); }
-                    }
-                    if !Rapports.termine: Bouton {
-                        texte: Rapports.attente ? (Rapports.disponible ? @tr("Envoi…") : @tr("Enregistrement…")) : Rapports.disponible ? @tr("Envoyer") : @tr("Enregistrer");
-                        actif: !Rapports.attente;
-                        clic => { Rapports.envoyer(Rapports.joindre); }
-                    }
-                }
-                if Rapports.disponible: Carte {
+                if Rapports.disponible || Rapports.automatique: Carte {
                     LigneInterrupteur {
-                        titre: @tr("Envoi automatique des erreurs");
+                        titre: @tr("Rapports automatiques");
+                        sous-titre: @tr("Pour les prochains incidents, sans capture");
                         actif: Rapports.automatique;
-                        change(v) => { Rapports.changer(v); }
+                        change(v) => { if !Rapports.attente { Rapports.changer(v); } }
                     }
                 }
+            }
+        }
+        HorizontalLayout {
+            padding-left: 24px;
+            padding-right: 24px;
+            padding-top: 8px;
+            padding-bottom: 20px;
+            alignment: center;
+            spacing: 12px;
+            Bouton {
+                texte: @tr("Annuler");
+                style: StyleBouton.simple;
+                actif: !Rapports.attente;
+                clic => { Rapports.fermer(); }
+            }
+            Bouton {
+                texte: Rapports.attente ? (Rapports.disponible ? @tr("Envoi…") : @tr("Enregistrement…")) : Rapports.disponible ? @tr("Envoyer le rapport") : @tr("Enregistrer");
+                actif: !Rapports.attente;
+                clic => { Rapports.envoyer(Rapports.joindre); }
+            }
+        }
+    }
+    if Rapports.ouvert && Rapports.termine: VerticalLayout {
+        alignment: center;
+        spacing: 16px;
+        padding-left: 32px;
+        padding-right: 32px;
+        HorizontalLayout {
+            alignment: center;
+            PetiteFlamme { hauteur: 38px; }
+        }
+        Text {
+            text: Rapports.echec ? @tr("Action interrompue") : @tr("Rapport de diagnostic");
+            color: Palette.texte;
+            font-family: Police.titre;
+            font-size: 22px;
+            font-weight: 600;
+            horizontal-alignment: center;
+        }
+        HorizontalLayout {
+            alignment: center;
+            Text {
+                max-width: 420px;
+                text: Rapports.retour;
+                color: Palette.second;
+                font-size: 14px;
+                wrap: char-wrap;
+                horizontal-alignment: center;
+            }
+        }
+        HorizontalLayout {
+            alignment: center;
+            Bouton {
+                texte: @tr("Fermer");
+                clic => { Rapports.fermer(); }
             }
         }
     }
     if Rapports.confirmer: Dialogue {
         titre: @tr("Autoriser l’envoi automatique ?");
-        texte: @tr("En cas d’incident, Accio PC enverra à {} les versions, la configuration, les erreurs et les mesures de performance du PC et des appareils qui l’autorisent. Aucune capture ne sera jointe. Les envois en attente expirent après 72 h. Vous pouvez retirer votre accord dans Réglages.", Rapports.destinataire);
+        texte: @tr("En cas de problème, Accio PC enverra au développeur les versions, les erreurs et les performances du PC et des appareils qui l’autorisent. Aucune capture ne sera jointe. Les envois en attente expirent après 72 h. Vous pouvez retirer votre accord dans Réglages.");
         action: @tr("Autoriser");
         init => { self.focus(); }
         valider => {

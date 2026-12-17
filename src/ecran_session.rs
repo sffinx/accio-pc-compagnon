@@ -93,6 +93,8 @@ impl EtatEcran {
 #[serde(default)]
 pub struct Session {
     pub active: bool,
+    /// Une session inactive peut encore nécessiter la remise en état des écrans.
+    pub ecran_restaure: bool,
     /// Nom de l'appareil dans le moteur
     pub appareil: Option<String>,
     /// « 2796 × 1290 à 120 Hz »
@@ -103,6 +105,18 @@ pub struct Session {
 }
 
 impl Session {
+    pub fn cloturer(&mut self, ecran_restaure: bool) {
+        self.active = false;
+        self.ecran_restaure = ecran_restaure;
+        self.appareil = None;
+        self.definition = None;
+        self.mode = None;
+    }
+
+    pub fn restauration_confirmee(&self) -> bool {
+        !self.active && self.ecran_restaure
+    }
+
     /// Le pilote annonce un seul mode à son activation. Une sortie gardée pour la
     /// reconnexion ne peut pas servir un autre mode sans repasser par la fin normale.
     pub fn doit_recreer_sortie(&self, definition: &str) -> bool {
@@ -278,6 +292,23 @@ mod tests {
             hauteur: 1440,
             ..Default::default()
         }
+    }
+
+    #[test]
+    fn seule_une_fin_reussie_evite_le_second_retrait() -> Result<(), String> {
+        let mut session: super::Session =
+            serde_json::from_str(r#"{"active":false}"#).map_err(|e| e.to_string())?;
+        assert!(!session.restauration_confirmee());
+        session.active = true;
+        session.connexions.insert("Tablette".into(), 42);
+        session.cloturer(false);
+        assert!(!session.restauration_confirmee());
+        session.cloturer(true);
+        assert!(session.restauration_confirmee());
+        assert_eq!(session.connexions.get("Tablette"), Some(&42));
+        session.active = true;
+        assert!(!session.restauration_confirmee());
+        Ok(())
     }
 
     #[test]
