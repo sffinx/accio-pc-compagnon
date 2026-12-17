@@ -42,6 +42,7 @@ pub(crate) struct Vue {
     pub etat: Etat,
     pub autorise: bool,
     pub fin: Option<u64>,
+    pub limite_hors_ligne: Option<u64>,
     pub poste: Option<u64>,
     pub code: Option<i64>,
 }
@@ -68,6 +69,7 @@ impl Vue {
             etat,
             autorise: matches!(etat, Libre | Active | HorsLigne),
             fin: None,
+            limite_hors_ligne: None,
             poste: None,
             code,
         }
@@ -304,6 +306,11 @@ fn statut(t: Option<&Ticket>, date: u64, dernier: u64, erreur: Option<Etat>) -> 
     v.fin = t.fin;
     v.poste = t.poste;
     if let Some(e) = erreur {
+        // Si la licence elle-même expire avant la fin du délai, se reconnecter
+        // ne suffit pas. L’interface indique alors la vraie date d’expiration.
+        if t.fin != Some(t.limite) {
+            v.limite_hors_ligne = Some(t.limite);
+        }
         v.code = Vue::de(e).code
     }
     v

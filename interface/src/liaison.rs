@@ -306,11 +306,21 @@ fn appliquer(f: &crate::FenetrePrincipale, cache: &Rc<RefCell<Cache>>, e: &c::Et
         .unwrap_or_default()));
     f.set_etat_licence(s(&e.licence.etat));
     f.set_activation_requise(e.licence.bloquee());
-    f.set_fin_licence(s(e
-        .licence
-        .fin
-        .map(|t| textes::date_longue(horloge::locale(t.saturating_sub(1))))
-        .unwrap_or_default()));
+    let echeance = |secondes: Option<u64>| {
+        secondes
+            .map(|t| {
+                let d = horloge::locale(t);
+                s(format!(
+                    "{} à {:02}:{:02}",
+                    textes::date_longue(d),
+                    d.heure,
+                    d.minute
+                ))
+            })
+            .unwrap_or_default()
+    };
+    f.set_fin_licence(echeance(e.licence.fin));
+    f.set_limite_hors_ligne(echeance(e.licence.limite_hors_ligne));
     f.set_pc(crate::VuePc {
         etat: match e.pc {
             c::EtatPc::Demarrage => crate::EtatPc::Demarrage,

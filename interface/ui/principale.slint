@@ -654,6 +654,7 @@ component PageActivation inherits Scene {
         etat == "transferee" ? @tr("Licence transférée") :
         etat == "connexion" ? @tr("Connexion nécessaire") :
         etat == "horloge" ? @tr("Date à vérifier") :
+        etat == "deja_active" ? @tr("PC déjà activé") :
         etat == "profil" ? @tr("Licence illisible") : @tr("Vérification impossible");
     texte: attente ? "" :
         etat == "initiale" ? @tr("L’activation de ce PC nécessite une connexion Internet.") :
@@ -663,6 +664,7 @@ component PageActivation inherits Scene {
         etat == "revoquee" ? @tr("Cette licence ne peut plus être utilisée. Saisissez un autre code ou contactez le support Accio PC.") :
         etat == "transferee" ? @tr("Ce PC n’est plus associé à la licence. Pour le réactiver, saisissez un nouveau code.") :
         etat == "connexion" ? @tr("Le service d’activation est inaccessible. Vérifiez votre connexion Internet, puis réessayez.") :
+        etat == "deja_active" ? @tr("Une autre licence est active sur ce PC. Réessayez pour vérifier son état.") :
         etat == "horloge" ? @tr("Vérifiez la date et l’heure de Windows, puis réessayez.") :
         etat == "profil" ? @tr("Windows ne peut pas lire la licence de ce PC. Envoyez un rapport au support pour récupérer l’accès.") :
         etat == "configuration" ? @tr("Cette version ne peut pas vérifier les licences. Envoyez un rapport au support Accio PC.") :
@@ -701,6 +703,7 @@ component PageActivation inherits Scene {
 component PageReglages inherits Defilement {
     in property <string> etat-licence;
     in property <string> fin-licence;
+    in property <string> limite-hors-ligne;
     in property <string> numero-poste;
     in property <bool> verification;
     property <bool> maj-en-cours: maj.etat == EtatMaj.telechargement || maj.etat == EtatMaj.installation;
@@ -880,9 +883,10 @@ component PageReglages inherits Defilement {
     Section {
         titre: @tr("À propos");
         if etat-licence == "active" || etat-licence == "hors_ligne": Ligne {
-            titre: @tr("Licence du PC nº {}", numero-poste);
+            titre: Rapports.masquer ? @tr("Licence du PC") : @tr("Licence du PC nº {}", numero-poste);
             valeur: etat-licence == "hors_ligne" ? @tr("Hors ligne") : @tr("Active");
-            sous-titre: fin-licence == "" ? @tr("Sans date d’expiration") : @tr("Valable jusqu’au {}", fin-licence);
+            sous-titre: limite-hors-ligne != "" ? @tr("Reconnectez ce PC avant le {}", limite-hors-ligne) :
+                fin-licence == "" ? @tr("Sans date d’expiration") : @tr("Expire le {}", fin-licence);
         }
         Ligne {
             titre: @tr("Conditions et licences");
@@ -926,6 +930,7 @@ export component FenetrePrincipale inherits Window {
     in property <bool> activation-requise;
     in property <string> etat-licence;
     in property <string> fin-licence;
+    in property <string> limite-hors-ligne;
     in property <string> numero-poste;
     callback activer-licence(string);
     // Message bref en bas : effacé seul après 2,6 s
@@ -1148,6 +1153,7 @@ export component FenetrePrincipale inherits Window {
             PageReglages {
                 etat-licence: root.etat-licence;
                 fin-licence: root.fin-licence;
+                limite-hors-ligne: root.limite-hors-ligne;
                 numero-poste: root.numero-poste;
                 verification: root.verification;
                 pc: pc;

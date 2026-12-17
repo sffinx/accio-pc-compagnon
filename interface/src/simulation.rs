@@ -446,6 +446,8 @@ pub fn scenarios() -> Vec<Scenario> {
         ("licence-date", "horloge", false),
         ("licence-integrite", "signature", false),
         ("licence-profil", "profil", false),
+        ("licence-configuration", "configuration", true),
+        ("licence-existante", "deja_active", false),
     ] {
         let mut exemple = b();
         exemple.licence.etat = etat.into();
@@ -803,6 +805,32 @@ pub fn scenarios() -> Vec<Scenario> {
     );
 
     let reglages = |etat| page(etat, crate::Page::Reglages);
+    for (nom, etat, fin, limite) in [
+        ("licence-permanente", "active", None, None),
+        (
+            "licence-temporaire",
+            "active",
+            Some(MAINTENANT + 30 * JOUR),
+            None,
+        ),
+        (
+            "licence-hors-ligne",
+            "hors_ligne",
+            None,
+            Some(MAINTENANT + 6 * JOUR),
+        ),
+    ] {
+        let mut exemple = b();
+        exemple.licence = Licence {
+            etat: etat.into(),
+            autorise: true,
+            fin,
+            limite_hors_ligne: limite,
+            poste: Some(12),
+            code: None,
+        };
+        p(nom, false, 420.0, 1780.0, reglages(exemple));
+    }
     p("r01-reglages", false, 960.0, 600.0, reglages(b()));
     p("r02-reglages-entiers", false, 960.0, 1520.0, reglages(b()));
     p(

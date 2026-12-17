@@ -47,6 +47,21 @@ fn un_arret_du_serveur_ne_prolonge_jamais_les_droits() {
 }
 
 #[test]
+fn la_limite_du_mode_hors_ligne_ne_remplace_pas_la_fin_de_licence() {
+    let (a, e) = signe("poste", "defi", 1000 + BAIL);
+    let mut t = e.verifier(&a, "poste", None).expect("bail valide");
+    let vue = |t: &Ticket| statut(Some(t), 1200, 1100, Some(Etat::Connexion));
+    assert_eq!(vue(&t).limite_hors_ligne, Some(t.limite));
+    assert_eq!(vue(&t).fin, None);
+    t.fin = Some(t.limite + JOUR);
+    assert_eq!(vue(&t).limite_hors_ligne, Some(t.limite));
+    assert_eq!(statut(Some(&t), 1200, 1100, None).limite_hors_ligne, None);
+    t.fin = Some(t.limite);
+    assert_eq!(vue(&t).limite_hors_ligne, None);
+    assert_eq!(vue(&t).fin, t.fin);
+}
+
+#[test]
 fn saisie_compatible_avec_le_copier_coller() {
     let exemple = "A".repeat(26);
     assert_eq!(

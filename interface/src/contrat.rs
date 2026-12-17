@@ -14,6 +14,7 @@ pub struct Licence {
     pub etat: String,
     pub autorise: bool,
     pub fin: Option<u64>,
+    pub limite_hors_ligne: Option<u64>,
     pub poste: Option<u64>,
     pub code: Option<i64>,
 }
