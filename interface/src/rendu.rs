@@ -154,6 +154,65 @@ mod tests {
     }
 
     #[test]
+    fn ouvrir_un_menu_ne_repeint_pas_deux_fois_la_carte() -> Result<(), String> {
+        struct SansService;
+        impl crate::contrat::Moteur for SansService {
+            fn commande(&self, _: crate::contrat::Commande) {}
+        }
+        let rendu = Rendu::installer()?;
+        let ui =
+            crate::liaison::Interface::nouvelle(Rc::new(SansService)).map_err(|e| e.to_string())?;
+        ui.appliquer(&crate::simulation::etat_base());
+        ui.ouvrir_page(crate::contrat::Page::Reglages);
+        ui.fenetre.show().map_err(|e| e.to_string())?;
+        let fenetre = rendu
+            .plateforme
+            .fenetre
+            .borrow()
+            .clone()
+            .ok_or("Fenêtre absente")?;
+        fenetre.set_size(PhysicalSize::new(960, 1000));
+        rendu.avancer(Duration::from_secs(1));
+        let mut pixels = vec![PremultipliedRgbaColor::default(); 960 * 1000];
+        let dessiner = |pixels: &mut [PremultipliedRgbaColor]| {
+            fenetre.draw_if_needed(|r| {
+                r.set_repaint_buffer_type(RepaintBufferType::ReusedBuffer);
+                r.render(pixels, 960);
+            })
+        };
+        assert!(dessiner(&mut pixels));
+        let couleurs = |pixels: &[PremultipliedRgbaColor]| {
+            pixels
+                .chunks_exact(960)
+                .skip(277)
+                .take(34)
+                .flat_map(|l| l[554..690].iter().map(|p| (p.red, p.green, p.blue)))
+                .collect::<Vec<_>>()
+        };
+        let avant = couleurs(&pixels);
+        let position = LogicalPosition::new(760., 292.);
+        let button = PointerEventButton::Left;
+        fenetre.dispatch_event(WindowEvent::PointerMoved { position });
+        fenetre.dispatch_event(WindowEvent::PointerPressed { position, button });
+        fenetre.dispatch_event(WindowEvent::PointerReleased { position, button });
+        rendu.avancer(Duration::from_millis(250));
+        assert!(dessiner(&mut pixels));
+        assert!(
+            couleurs(&pixels) == avant,
+            "Surimpression au-dessus du menu"
+        );
+        assert!(
+            pixels
+                .chunks_exact(960)
+                .skip(320)
+                .take(26)
+                .any(|l| l[585..740].iter().any(|p| p.green > 140)),
+            "Menu absent"
+        );
+        Ok(())
+    }
+
+    #[test]
     fn chaque_ecran_reagit_au_premier_clic() -> Result<(), String> {
         let rendu = Rendu::installer()?;
         let actions = Rc::new(Observateur::default());

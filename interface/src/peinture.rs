@@ -1,21 +1,62 @@
 //! Surfaces partagées par le compagnon et l’installateur.
-use slint::{Color, Image, Rgba8Pixel, SharedPixelBuffer, SharedString};
+use slint::{Color, Image, Rgba8Pixel, SharedPixelBuffer};
 
 pub(crate) fn installer(palette: crate::Palette<'_>) {
     palette.on_halo(halo);
-    palette.on_contour(contour);
+    palette.on_surface(surface);
 }
 
-// Un seul tracé anticrénelé. Le demi-trait reste à l’intérieur de la surface.
-fn contour(largeur: f32, hauteur: f32, rayon: f32, epaisseur: f32) -> SharedString {
-    let marge = epaisseur * 0.5;
-    let r = (rayon.min(largeur.min(hauteur) * 0.5) - marge).max(0.0);
-    let x = largeur - marge;
-    let y = hauteur - marge;
-    let a = marge + r;
-    let b = x - r;
-    let c = y - r;
-    format!("M{a} {marge}H{b}A{r} {r} 0 0 1 {x} {a}V{c}A{r} {r} 0 0 1 {b} {y}H{a}A{r} {r} 0 0 1 {marge} {c}V{a}A{r} {r} 0 0 1 {a} {marge}Z").into()
+// Le moteur logiciel dessine un Path dans le rectangle englobant des zones
+// sales. Entre deux zones disjointes il mélange alors deux fois les pixels
+// translucides. Les images respectent chaque intervalle de la zone à repeindre.
+// Cette surface n’est calculée que lorsque la géométrie ou les couleurs changent.
+fn surface(largeur: i32, hauteur: i32, rayon: f32, filet: f32, fond: Color, bord: Color) -> Image {
+    if largeur <= 0 || hauteur <= 0 {
+        return Image::default();
+    }
+    let (w, h) = (largeur as usize, hauteur as usize);
+    let r = rayon.min(w.min(h) as f32 * 0.5);
+    let mut image = SharedPixelBuffer::<Rgba8Pixel>::new(w as u32, h as u32);
+    let pixels = image.make_mut_slice();
+    // Couverture sur un pixel physique. Le filet recouvre le fond, pas une
+    // seconde couche entière aux bords. La sortie est déjà prémultipliée.
+    let couleur = |d: f32| {
+        let couverture = (d + 0.5).clamp(0.0, 1.0);
+        let interieur = (d + 0.5 - filet).clamp(0.0, 1.0);
+        let b = (couverture - interieur) * bord.alpha() as f32 / 255.0;
+        let f = (couverture - b) * fond.alpha() as f32 / 255.0;
+        let canal = |a: u8, c: u8| (a as f32 * f + c as f32 * b).round() as u8;
+        Rgba8Pixel::new(
+            canal(fond.red(), bord.red()),
+            canal(fond.green(), bord.green()),
+            canal(fond.blue(), bord.blue()),
+            ((b + f) * 255.0).round() as u8,
+        )
+    };
+    let coin = (r.max(filet).ceil() as usize).min(w / 2);
+    // Calculer une seule fois les coins et répliquer les lignes droites.
+    let bande = (r.max(filet).ceil() as usize).min(h / 2);
+    for y in 0..h.div_ceil(2) {
+        if y > bande {
+            pixels.copy_within(bande * w..(bande + 1) * w, y * w);
+        } else {
+            let py = y as f32 + 0.5;
+            let ligne = &mut pixels[y * w..(y + 1) * w];
+            ligne[coin..w - coin].fill(couleur(py));
+            for x in 0..coin {
+                let px = x as f32 + 0.5;
+                let d = if px < r && py < r {
+                    r - ((r - px) * (r - px) + (r - py) * (r - py)).sqrt()
+                } else {
+                    px.min(py)
+                };
+                ligne[x] = couleur(d);
+                ligne[w - 1 - x] = ligne[x];
+            }
+        }
+        pixels.copy_within(y * w..(y + 1) * w, (h - y - 1) * w);
+    }
+    Image::from_rgba8_premultiplied(image)
 }
 
 fn fondu(distance: f32) -> f32 {

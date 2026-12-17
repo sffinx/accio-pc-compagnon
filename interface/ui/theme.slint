@@ -5,7 +5,7 @@ export enum Apparence { sombre, clair, contraste }
 
 export global Palette {
     pure callback halo(int, int, color, color, float, color) -> image;
-    pure callback contour(float, float, float, float) -> string;
+    pure callback surface(int, int, float, float, color, color) -> image;
     // Le clic conserve le focus pour les raccourcis. Seul le clavier affiche son repère.
     in property <bool> navigation-clavier: false;
     in property <Apparence> apparence: Apparence.sombre;
