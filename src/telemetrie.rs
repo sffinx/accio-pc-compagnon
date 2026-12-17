@@ -177,12 +177,17 @@ impl Rapport {
 }
 
 fn transmettre(url: &str, corps: &[u8], id: &str) -> Result<bool, String> {
-    Ok(recu(&poster(url, corps, "128")?, id))
+    Ok(poster(url, corps, 128, &[b"200", b"201"])? == id.as_bytes())
 }
 
 /// Corps sur l’entrée standard, aucun secret dans la ligne de commande.
-/// Le code HTTP est ajouté à la fin pour refuser une redirection même sans corps.
-pub(crate) fn poster(url: &str, corps: &[u8], limite: &str) -> Result<Vec<u8>, String> {
+/// Même lecture bornée des en-têtes que pour le téléchargement des mises à jour.
+pub(crate) fn poster(
+    url: &str,
+    corps: &[u8],
+    limite: u64,
+    acceptes: &[&[u8; 3]],
+) -> Result<Vec<u8>, String> {
     let racine = crate::installation_windows::dossiers::windows()?;
     let systeme = racine.join("System32");
     let mut commande = Command::new(systeme.join("curl.exe"));
@@ -202,13 +207,13 @@ pub(crate) fn poster(url: &str, corps: &[u8], limite: &str) -> Result<Vec<u8>, S
             "--max-time",
             "15",
             "--max-filesize",
-            limite,
+            &limite.to_string(),
             "--header",
             "Content-Type: application/json",
             "--data-binary",
             "@-",
-            "--write-out",
-            "\\n%{http_code}",
+            "--include",
+            "--suppress-connect-headers",
             "--url",
             url,
         ]);
@@ -230,14 +235,28 @@ pub(crate) fn poster(url: &str, corps: &[u8], limite: &str) -> Result<Vec<u8>, S
         .take()
         .ok_or("Canal d’envoi indisponible.")?
         .write_all(corps);
-    let sortie = enfant.wait_with_output().map_err(|e| e.to_string())?;
-    if ecrit.is_err() || !sortie.status.success() {
+    let mut reponse = Vec::new();
+    let lecture = enfant
+        .stdout
+        .take()
+        .ok_or_else(|| "Canal de réponse indisponible.".to_string())
+        .and_then(|flux| {
+            crate::mises_a_jour::telechargement::lire_reponse_https(
+                flux,
+                limite,
+                &mut reponse,
+                acceptes,
+            )
+        });
+    if lecture.is_err() && enfant.try_wait().is_ok_and(|s| s.is_none()) {
+        let _ = enfant.kill();
+    }
+    let statut = enfant.wait().map_err(|e| e.to_string())?;
+    lecture?;
+    if ecrit.is_err() || !statut.success() {
         return Err("Envoi HTTPS interrompu.".into());
     }
-    Ok(sortie.stdout)
-}
-fn recu(sortie: &[u8], id: &str) -> bool {
-    sortie == format!("{id}\n201").as_bytes() || sortie == format!("{id}\n200").as_bytes()
+    Ok(reponse)
 }
 
 #[derive(Clone)]
@@ -482,9 +501,28 @@ mod tests {
     use super::*;
     #[test]
     fn jamais_de_redirection_ni_de_faux_acquittement() {
-        assert!(!recu(b"autre\n201", "rapport"));
-        assert!(!recu(b"rapport\n301", "rapport"));
-        assert!(recu(b"rapport\n201", "rapport"));
+        use crate::mises_a_jour::telechargement::lire_reponse_https;
+        let recu = |flux: &[u8]| {
+            let mut corps = Vec::new();
+            lire_reponse_https(flux, 128, &mut corps, &[b"200", b"201"]).is_ok()
+                && corps == b"rapport"
+        };
+        assert!(!recu(b"HTTP/2 201\r\n\r\nautre"));
+        assert!(!recu(b"HTTP/1.1 301 Moved\r\n\r\nrapport"));
+        assert!(recu(
+            b"HTTP/1.1 100 Continue\r\n\r\nHTTP/2 201\r\n\r\nrapport"
+        ));
+        assert!(recu(b"HTTP/2 200\r\n\r\nrapport"));
+        assert!(!recu(b"HTTP/2 200\r\n\r\nrapport\n201"));
+        assert!(
+            lire_reponse_https(
+                &b"HTTP/2 201\r\n\r\n{}"[..],
+                2048,
+                &mut Vec::new(),
+                &[b"200"],
+            )
+            .is_err()
+        );
     }
     #[test]
     fn hors_ligne_reprise_expiration_et_retrait() -> Result<(), String> {

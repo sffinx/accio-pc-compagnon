@@ -9,6 +9,7 @@ use serde::{Deserialize, Serialize};
 use std::io::{ErrorKind, Write};
 use std::os::windows::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
 use windows::Win32::Storage::FileSystem::FILE_FLAG_DELETE_ON_CLOSE;
 
 pub mod actualisation;
@@ -172,13 +173,42 @@ pub(crate) fn chemin_verrou(programmes: &Path) -> PathBuf {
 }
 
 pub(crate) fn verrou(lieux: &dossiers::Emplacements) -> Result<std::fs::File, String> {
-    std::fs::OpenOptions::new()
-        .create_new(true)
-        .write(true)
-        .share_mode(0)
-        .custom_flags(FILE_FLAG_DELETE_ON_CLOSE.0)
-        .open(chemin_verrou(&lieux.programmes))
-        .map_err(|e| format!("Verrou de l'installation du socle : {e}"))
+    prendre_verrou(&chemin_verrou(&lieux.programmes), Duration::ZERO)
+}
+
+// Une recherche planifiée peut encore vérifier le canal pendant le clic sur Installer.
+// Seul l'assistant attend. Les tâches automatiques et le service restent non bloquants.
+fn verrou_assistant(lieux: &dossiers::Emplacements) -> Result<std::fs::File, String> {
+    prendre_verrou(&chemin_verrou(&lieux.programmes), Duration::from_secs(90))
+}
+
+fn prendre_verrou(chemin: &Path, attente: Duration) -> Result<std::fs::File, String> {
+    let debut = Instant::now();
+    loop {
+        let erreur = match std::fs::OpenOptions::new()
+            .create_new(true)
+            .write(true)
+            .share_mode(0)
+            .custom_flags(FILE_FLAG_DELETE_ON_CLOSE.0)
+            .open(chemin)
+        {
+            Ok(fichier) => return Ok(fichier),
+            Err(e) => e,
+        };
+        // Windows peut aussi renvoyer ERROR_ACCESS_DENIED pour un fichier
+        // ouvert en suppression à la fermeture. Ne jamais le supprimer nous-mêmes.
+        let occupe = erreur.kind() == ErrorKind::AlreadyExists
+            || erreur.raw_os_error() == Some(32)
+            || (erreur.kind() == ErrorKind::PermissionDenied && chemin.is_file());
+        if !occupe {
+            return Err(format!("Verrou de l’installation du socle : {erreur}"));
+        }
+        let restant = attente.saturating_sub(debut.elapsed());
+        if restant.is_zero() {
+            return Err("Maintenance déjà en cours. Réessayez dans quelques instants.".into());
+        }
+        std::thread::sleep(restant.min(Duration::from_millis(200)));
+    }
 }
 
 const MARQUE: &[u8] = b"Accio PC - donnees du socle v1\n";
@@ -691,7 +721,7 @@ pub(crate) fn installer_verifie(
     if let Some(empreinte) = consentement {
         super::certificat_alpha::verifier_consentement(paquet.manifeste(), empreinte)?;
     }
-    let _verrou = verrou(lieux)?;
+    let _verrou = verrou_assistant(lieux)?;
     let versions = lieux.programmes.join("Versions");
     let inventaire = versions.join("installation.json");
     if paquet.manifeste().moteur_natif {
@@ -806,7 +836,7 @@ pub(crate) fn installer_verifie(
 
 pub fn retirer(supprimer_donnees: bool, suivre: &mut dyn FnMut(Progression)) -> Result<(), String> {
     let lieux = dossiers::Emplacements::systeme(false)?;
-    let _verrou = verrou(&lieux)?;
+    let _verrou = verrou_assistant(&lieux)?;
     if !existe(&lieux.programmes)? {
         return Ok(());
     }
@@ -852,6 +882,26 @@ pub fn retirer(supprimer_donnees: bool, suivre: &mut dyn FnMut(Progression)) -> 
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn attendre_la_maintenance_sans_supprimer_son_verrou() -> Result<(), String> {
+        let chemin = std::env::temp_dir().join(format!(
+            "accio-test-maintenance-{}.lock",
+            std::process::id()
+        ));
+        let garde = prendre_verrou(&chemin, Duration::ZERO)?;
+        assert!(prendre_verrou(&chemin, Duration::from_millis(10)).is_err());
+        assert!(chemin.is_file());
+        let fin = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(50));
+            drop(garde);
+        });
+        let suivant = prendre_verrou(&chemin, Duration::from_secs(3))?;
+        fin.join()
+            .map_err(|_| "Fin de la maintenance interrompue")?;
+        drop(suivant);
+        assert!(!chemin.exists());
+        Ok(())
+    }
     #[test]
     fn ne_pas_superposer_deux_services_apres_un_retour_incomplet() {
         let mut etat = Etat::nouveau(12, reprise::BASE, true, true, false);

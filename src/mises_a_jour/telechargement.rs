@@ -195,6 +195,15 @@ fn recevoir(
 // dès que --write-out est utilisé (curl/curl#13845). Lire les en-têtes fournis
 // par curl, sans les écrire dans le paquet ni accepter de redirection.
 fn copier_reponse(source: impl Read, limite: u64, cible: &mut dyn Write) -> Result<(), String> {
+    lire_reponse_https(source, limite, cible, &[b"200"])
+}
+
+pub(crate) fn lire_reponse_https(
+    source: impl Read,
+    limite: u64,
+    cible: &mut dyn Write,
+    acceptes: &[&[u8; 3]],
+) -> Result<(), String> {
     let mut lecteur = BufReader::new(source);
     // Borner aussi les en-têtes, y compris les réponses provisoires successives.
     let mut entetes = lecteur.by_ref().take(MANIFESTE_MAX as u64);
@@ -214,7 +223,7 @@ fn copier_reponse(source: impl Read, limite: u64, cible: &mut dyn Write) -> Resu
             return Err("Statut HTTPS absent ou invalide.".into());
         }
         let provisoire = statut[0] == b'1' && statut != b"101";
-        if !provisoire && statut != b"200" {
+        if !provisoire && !acceptes.iter().any(|&code| statut == code) {
             return Err(format!(
                 "Réponse HTTP {} refusée.",
                 String::from_utf8_lossy(statut)

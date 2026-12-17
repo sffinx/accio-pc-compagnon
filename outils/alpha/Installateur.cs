@@ -447,7 +447,7 @@ internal static class Installateur
                         }
                         redemarrageRequis = code == 5;
                         if (code != 0) {
-                            p.StandardInput.WriteLine(code == 2 ? "session" : code == 3 ? "paquet" : code == 4 ? "profil-incompatible" : code == 5 ? "redemarrage" : code == 6 ? "pilote-refuse" : "echec-" + unchecked((uint)code).ToString("X8"));
+                            p.StandardInput.WriteLine(code == 2 ? "session" : code == 3 ? "paquet" : code == 4 ? "profil-incompatible" : code == 5 ? "redemarrage" : code == 6 ? "pilote-refuse" : code == 7 ? "maintenance" : "echec-" + unchecked((uint)code).ToString("X8"));
                             continue;
                         }
                         if (retrait) LibererLanceur(lanceur);
@@ -562,6 +562,7 @@ internal static class Installateur
                 ex.Message.IndexOf("demande un redémarrage", StringComparison.OrdinalIgnoreCase) >= 0) return 5;
             if (ex.Message.IndexOf("diffusion en cours", StringComparison.OrdinalIgnoreCase) >= 0) return 2;
             if (ex.Message.IndexOf("Reprise du profil impossible", StringComparison.OrdinalIgnoreCase) >= 0) return 4;
+            if (ex.Message.IndexOf("Maintenance déjà en cours", StringComparison.OrdinalIgnoreCase) >= 0) return 7;
             return 1;
         } finally { Directory.Delete(dossier, true); }
     }

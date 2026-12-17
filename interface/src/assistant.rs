@@ -74,6 +74,9 @@ impl Assistant {
             "session" => Ecran::AttenteSession,
             "paquet" => Ecran::Probleme(Probleme::FichierAbime),
             "pilote-refuse" => Ecran::Probleme(Probleme::PiloteRefuse{code:Some("0xC0000428".into())}),
+            "maintenance" => Ecran::Probleme(Probleme::Operation {
+                message: "Accio PC effectue déjà une opération de maintenance. Attendez la fin de cette opération, puis réessayez.".into(),
+            }),
             "interrompu" => Ecran::Probleme(Probleme::Interrompue{code:None}),
             v if v.starts_with("echec-") => Ecran::Probleme(Probleme::Interrompue{
                 code:v.strip_prefix("echec-").filter(|s|s.len()==8 && s.bytes().all(|b|b.is_ascii_hexdigit())).map(|s|format!("0x{s}"))

@@ -692,7 +692,6 @@ component PageActivation inherits Scene {
             ChampTexte {
                 nom: @tr("Code de licence");
                 confidentiel: true;
-                init => { self.tout-choisir(); }
                 texte <=> root.code-pc;
                 valide => { if root.actif1 { root.envoyer(root.code-pc); } }
             }
@@ -1310,9 +1309,6 @@ export component FenetrePrincipale inherits Window {
                 champ := ChampTexte {
                     texte <=> saisie;
                     nom: @tr("Nom");
-                    init => {
-                        self.tout-choisir();
-                    }
                 }
             }
         }

@@ -247,10 +247,9 @@ impl Profil {
             self.demande = true;
             self.sauver(path)?;
         }
-        let sortie =
-            crate::telemetrie::poster(a.url, &corps, "2048").map_err(|_| Etat::Connexion)?;
-        let donnees = sortie.strip_suffix(b"\n200").ok_or(Etat::Connexion)?;
-        let enveloppe: Enveloppe = serde_json::from_slice(donnees).map_err(|_| Etat::Signature)?;
+        let donnees = crate::telemetrie::poster(a.url, &corps, 2048, &[b"200"])
+            .map_err(|_| Etat::Connexion)?;
+        let enveloppe: Enveloppe = serde_json::from_slice(&donnees).map_err(|_| Etat::Signature)?;
         let t = enveloppe.verifier(a, &self.pc(), Some(&defi))?;
         self.demande = matches!(t.etat, Etat::Active | Etat::Expiree | Etat::DejaActive);
         self.dernier = t.emis;
