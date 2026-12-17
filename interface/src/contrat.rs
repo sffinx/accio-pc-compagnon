@@ -8,9 +8,35 @@
 
 pub type MesuresMobile = (i64, [Option<u32>; 12], Option<[u32; 2]>);
 
+/// Seules ces données peuvent atteindre l’affichage ou un diagnostic.
+#[derive(Clone, Debug, Default, PartialEq, serde::Deserialize)]
+pub struct Licence {
+    pub etat: String,
+    pub autorise: bool,
+    pub fin: Option<u64>,
+    pub poste: Option<u64>,
+    pub code: Option<i64>,
+}
+
+impl Licence {
+    pub fn bloquee(&self) -> bool {
+        !self.etat.is_empty() && !self.autorise
+    }
+}
+
+#[derive(Clone, PartialEq)]
+pub struct CodeLicence(pub String);
+
+impl std::fmt::Debug for CodeLicence {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("[confidentiel]")
+    }
+}
+
 /// État complet de la fenêtre principale et de l'icône de notification.
 #[derive(Clone, Debug, PartialEq)]
 pub struct EtatApp {
+    pub licence: Licence,
     pub mesures_mobile: Option<MesuresMobile>,
     pub pc: EtatPc,
     pub nom_pc: String,
@@ -180,6 +206,7 @@ pub enum Page {
 pub enum Commande {
     /// Page ouverte. `Association` : démarrer l'association ; la quitter : l'annuler.
     PageOuverte(Page),
+    ActiverLicence(CodeLicence),
     NouveauCode,
     TerminerSession,
     MettreEnPause,
@@ -240,6 +267,7 @@ pub enum Bref {
     ReinitialisationIncomplete,
     AppareilRetire(String),
     MajImpossible,
+    LicenceImpossible,
     ReglageImpossible,
     ImageEnregistree,
 }
@@ -249,6 +277,20 @@ impl EtatApp {
     pub fn autorise(&self, commande: &Commande) -> bool {
         if self.maj.etat == EtatMaj::Installation {
             return matches!(commande, Commande::EnvoyerRapport);
+        }
+        if self.licence.bloquee()
+            && !matches!(
+                commande,
+                Commande::ActiverLicence(_)
+                    | Commande::RechercherMaj
+                    | Commande::InstallerMaj
+                    | Commande::EnvoyerRapport
+                    | Commande::Desinstaller
+                    | Commande::TerminerSession
+                    | Commande::Reparer
+            )
+        {
+            return false;
         }
         if let Commande::Reglage(ReglageModifie::Protection(nouveau)) = commande
             && (!matches!(self.pc, EtatPc::Pret | EtatPc::Pause)
@@ -440,6 +482,20 @@ pub trait MoteurInstallation: 'static {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn activation_discrete_et_priorite_a_la_mise_a_jour() {
+        let mut app = crate::simulation::etat_base();
+        app.licence.etat = "initiale".into();
+        let activer = Commande::ActiverLicence(CodeLicence("valeur confidentielle".into()));
+        assert!(!format!("{activer:?}").contains("valeur confidentielle"));
+        assert!(!app.autorise(&Commande::NouveauCode));
+        assert!(app.autorise(&Commande::EnvoyerRapport));
+        assert!(app.autorise(&activer));
+        app.maj.obligatoire = true;
+        assert!(!app.autorise(&activer));
+        assert!(app.autorise(&Commande::InstallerMaj));
+    }
+
     #[test]
     fn reparation_exclue_pendant_une_session_ou_une_mise_a_jour() {
         let mut e = crate::simulation::etat_base();

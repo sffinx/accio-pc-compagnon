@@ -137,6 +137,9 @@ impl Interface {
             c::Bref::MajImpossible => {
                 "Mise à jour interrompue. Réessayez dans Réglages.".to_string()
             }
+            c::Bref::LicenceImpossible => {
+                "Activation indisponible. Réessayez dans un instant.".to_string()
+            }
             c::Bref::ReglageImpossible => {
                 "Réglage non appliqué. Réessayez dans un instant.".to_string()
             }
@@ -211,6 +214,12 @@ fn brancher(f: &crate::FenetrePrincipale, m: Rc<dyn Moteur>, cache: Rc<RefCell<C
                 crate::Page::Acces => c::Page::Acces,
                 crate::Page::Licences => c::Page::Licences,
             }))
+        });
+    }
+    {
+        let e = e.clone();
+        f.on_activer_licence(move |code| {
+            e(Commande::ActiverLicence(c::CodeLicence(code.to_string())))
         });
     }
     simple!(on_nouveau_code, Commande::NouveauCode);
@@ -290,6 +299,18 @@ fn appliquer(f: &crate::FenetrePrincipale, cache: &Rc<RefCell<Cache>>, e: &c::Et
     let maintenant = horloge::maintenant();
     let ici = horloge::locale(maintenant);
 
+    f.set_numero_poste(s(e
+        .licence
+        .poste
+        .map(|n| n.to_string())
+        .unwrap_or_default()));
+    f.set_etat_licence(s(&e.licence.etat));
+    f.set_activation_requise(e.licence.bloquee());
+    f.set_fin_licence(s(e
+        .licence
+        .fin
+        .map(|t| textes::date_longue(horloge::locale(t.saturating_sub(1))))
+        .unwrap_or_default()));
     f.set_pc(crate::VuePc {
         etat: match e.pc {
             c::EtatPc::Demarrage => crate::EtatPc::Demarrage,

@@ -223,8 +223,6 @@ pub fn heberger() -> Result<(), String> {
     if !occupes.is_empty() {
         return Err(format!("Ports déjà occupés : {}.", occupes.join(", ")));
     }
-    natif::preparer(&racine, &dossier)?;
-    let mut commande = natif::commande(&moteur, &racine.join("Natif"), base)?;
     let coeur = coeur::Coeur::nouveau(
         coeur::Config {
             racine: racine.clone(),
@@ -239,6 +237,49 @@ pub fn heberger() -> Result<(), String> {
         },
         Box::new(Local(journal.clone())),
     );
+    let arret = Arc::new(canal::evenement(true)?);
+    let session = canal::evenement(false)?;
+    let fil = canal::lancer(
+        Arc::new(coeur::Canal(coeur.clone())),
+        canal::Reglages {
+            nom: canal::nom_compte()?,
+            essai: true,
+        },
+        canal::Objet(arret.0),
+        canal::Objet(session.0),
+    );
+    let signal = arret.clone();
+    std::thread::spawn(move || {
+        let _ = std::io::stdin().read(&mut [0]);
+        let _ = unsafe { SetEvent(signal.0) };
+    });
+    let resultat = (|| loop {
+        // Le canal de l’interface reste ouvert même sans licence ou après un retrait.
+        if unsafe { WaitForSingleObject(arret.0, 250) } == WAIT_OBJECT_0 {
+            break Ok(());
+        }
+        if coeur.licence_valide() {
+            diffuser(&coeur, &paquet, &racine, &dossier, base, arret.0)?;
+        }
+    })();
+    let _ = unsafe { SetEvent(arret.0) };
+    fil.join()
+        .map_err(|_| "Arrêt du canal du compte interrompu.")?;
+    resultat
+}
+
+fn diffuser(
+    coeur: &Arc<coeur::Coeur>,
+    paquet: &Path,
+    racine: &Path,
+    dossier: &Path,
+    base: u16,
+    arret: HANDLE,
+) -> Result<(), String> {
+    let moteur = paquet.join("engine");
+    let journal = racine.join("autonome.log");
+    natif::preparer(racine, dossier)?;
+    let mut commande = natif::commande(&moteur, &racine.join("Natif"), base)?;
     coeur.journal("Démarrage autonome, moteur natif du compte");
     let mut enfant = MoteurCompte(
         commande
@@ -265,7 +306,7 @@ pub fn heberger() -> Result<(), String> {
         move |s| log.journal(s),
     )?;
     *coeur.pont.lock().map_err(|_| "Pont réseau inaccessible.")? = Some(pont);
-    let hote = natif::canal(&coeur, &mut enfant.0, &racine, &dossier, base)?;
+    let hote = natif::canal(coeur, &mut enfant.0, racine, dossier, base)?;
     let serveur = collage::Serveur::demarrer(
         Arc::new(hote),
         Arc::default(),
@@ -275,25 +316,9 @@ pub fn heberger() -> Result<(), String> {
         )
             .into(),
     )?;
-    let arret = Arc::new(canal::evenement(true)?);
-    let session = canal::evenement(false)?;
-    let fil = canal::lancer(
-        Arc::new(coeur::Canal(coeur.clone())),
-        canal::Reglages {
-            nom: canal::nom_compte()?,
-            essai: true,
-        },
-        canal::Objet(arret.0),
-        canal::Objet(session.0),
-    );
-    let signal = arret.clone();
-    std::thread::spawn(move || {
-        let _ = std::io::stdin().read(&mut [0]);
-        let _ = unsafe { SetEvent(signal.0) };
-    });
     let fin = (|| loop {
         // SÛRETÉ : le garde arret vit jusqu’à la fin du fil du canal.
-        if unsafe { WaitForSingleObject(arret.0, 300) } == WAIT_OBJECT_0 {
+        if unsafe { WaitForSingleObject(arret, 300) } == WAIT_OBJECT_0 || !coeur.licence_valide() {
             break Ok(());
         }
         if let Some(fin) = enfant.0.try_wait().map_err(|e| e.to_string())? {
@@ -309,8 +334,6 @@ pub fn heberger() -> Result<(), String> {
             break Err("Le pont réseau autonome s’est arrêté.".into());
         }
     })();
-    // SÛRETÉ : l’événement reste ouvert pendant la fermeture des clients.
-    let _ = unsafe { SetEvent(arret.0) };
     coeur.moteur_arrete(fin.is_err());
     drop(enfant);
     serveur.arreter();
@@ -322,8 +345,6 @@ pub fn heberger() -> Result<(), String> {
             Some(mut pont) => pont.arreter(Duration::from_secs(2)),
             None => Ok(()),
         });
-    fil.join()
-        .map_err(|_| "Arrêt du canal du compte interrompu.")?;
     coeur.journal("Hébergement autonome arrêté");
     arret_pont.and(fin)
 }

@@ -22,6 +22,8 @@ pub mod installation;
 #[cfg(windows)]
 pub mod installation_windows;
 pub mod journal;
+#[cfg(windows)]
+mod licence;
 pub mod materiel;
 pub mod mises_a_jour;
 pub mod moteur;

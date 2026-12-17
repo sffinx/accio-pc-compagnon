@@ -41,6 +41,8 @@ pub enum Commande {
     RechercherMaj,
     #[serde(rename = "mise_a_jour.installer")]
     InstallerMaj,
+    #[serde(rename = "licence.activer")]
+    ActiverLicence,
     #[serde(rename = "reparer")]
     Reparer,
 }
@@ -64,6 +66,7 @@ impl Commande {
             Self::Diagnostic => "diagnostic",
             Self::Terminer => "fin_session",
             Self::RechercherMaj | Self::InstallerMaj => "maj_signee",
+            Self::ActiverLicence => "licence",
             Self::Reparer => "reparation",
         }
     }
@@ -165,6 +168,13 @@ impl Session {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn le_code_ne_part_jamais_sur_un_canal_historique() {
+        let mut session = Session::nouvelle(Offre::socle());
+        let refus = session.recevoir(&json!({"demande":"licence.activer","id":1}));
+        assert_eq!(refus.expect("refus")["ok"], false);
+    }
+
     #[test]
     fn inconnu_reste_inconnu_et_capacite_absente_refusee() {
         assert_eq!(Commande::lire(&json!({"demande": "future"})), None);

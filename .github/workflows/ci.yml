@@ -4,6 +4,12 @@ on:
   push:
   pull_request:
   workflow_dispatch:
+    inputs:
+      licences_pc:
+        description: "Compiler le compagnon avec activation par licence"
+        required: false
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -111,7 +117,21 @@ jobs:
           cargo test --locked --lib migration_protegee_ne_reimporte_pas_apres_revocation -- --ignored --nocapture
 
       - name: Compilation de production
-        run: cargo build --release --locked
+        shell: pwsh
+        env:
+          LICENCES_PC: ${{ inputs.licences_pc }}
+          ADRESSE_ACTIVATION: ${{ vars.ACCIO_LICENCE_URL }}
+          CLE_PUBLIQUE_LICENCE: ${{ vars.ACCIO_LICENCE_ED25519 }}
+        run: |
+          if ($env:LICENCES_PC -eq 'true') {
+            if ($env:ADRESSE_ACTIVATION -cnotmatch '^https://[a-zA-Z0-9.-]+(:[0-9]+)?/accio/v1/licences$' -or
+                [Convert]::FromBase64String($env:CLE_PUBLIQUE_LICENCE).Length -ne 32) {
+              throw "Adresse ou clé publique de licence absente ou incorrecte."
+            }
+            $env:ACCIO_LICENCE_URL = $env:ADRESSE_ACTIVATION
+            $env:ACCIO_LICENCE_ED25519 = $env:CLE_PUBLIQUE_LICENCE
+          }
+          cargo build --release --locked
 
       - name: Essai de l'exécutable
         run: ./target/release/accio-pc.exe materiel
@@ -122,7 +142,7 @@ jobs:
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: accio-pc
+          name: ${{ inputs.licences_pc && 'accio-pc-licences' || 'accio-pc' }}
           path: |
             target/release/accio-pc.exe
             target/release/accio-pc-bureau.exe

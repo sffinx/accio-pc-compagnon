@@ -704,6 +704,7 @@ export component Defilement inherits Rectangle {
 }
 
 export component ChampTexte inherits Rectangle {
+    in property <bool> confidentiel;
     in-out property <string> texte;
     in property <string> nom;
     callback valide();
@@ -717,12 +718,13 @@ export component ChampTexte inherits Rectangle {
     forward-focus: champ;
     accessible-role: text-input;
     accessible-label: nom;
-    accessible-value: texte;
+    accessible-value: confidentiel ? "" : texte;
     public function tout-choisir() {
         champ.focus();
         champ.select-all();
     }
     champ := TextInput {
+        input-type: root.confidentiel ? InputType.password : InputType.text;
         x: 12px;
         width: parent.width - 24px;
         height: parent.height;

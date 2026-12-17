@@ -177,9 +177,16 @@ impl Rapport {
 }
 
 fn transmettre(url: &str, corps: &[u8], id: &str) -> Result<bool, String> {
+    Ok(recu(&poster(url, corps, "128")?, id))
+}
+
+/// Corps sur l’entrée standard, aucun secret dans la ligne de commande.
+/// Le code HTTP est ajouté à la fin pour refuser une redirection même sans corps.
+pub(crate) fn poster(url: &str, corps: &[u8], limite: &str) -> Result<Vec<u8>, String> {
     let racine = crate::installation_windows::dossiers::windows()?;
     let systeme = racine.join("System32");
-    let mut enfant = Command::new(systeme.join("curl.exe"))
+    let mut commande = Command::new(systeme.join("curl.exe"));
+    commande
         .current_dir(&systeme)
         .env_clear()
         .env("SystemRoot", racine)
@@ -195,7 +202,7 @@ fn transmettre(url: &str, corps: &[u8], id: &str) -> Result<bool, String> {
             "--max-time",
             "15",
             "--max-filesize",
-            "128",
+            limite,
             "--header",
             "Content-Type: application/json",
             "--data-binary",
@@ -204,7 +211,14 @@ fn transmettre(url: &str, corps: &[u8], id: &str) -> Result<bool, String> {
             "\\n%{http_code}",
             "--url",
             url,
-        ])
+        ]);
+    #[cfg(test)]
+    if url.starts_with("https://127.0.0.1:")
+        && let Some(ca) = std::env::var_os("ACCIO_TEST_CA")
+    {
+        commande.arg("--cacert").arg(ca);
+    }
+    let mut enfant = commande
         .stdin(Stdio::piped())
         .stderr(Stdio::null())
         .stdout(Stdio::piped())
@@ -217,7 +231,10 @@ fn transmettre(url: &str, corps: &[u8], id: &str) -> Result<bool, String> {
         .ok_or("Canal d’envoi indisponible.")?
         .write_all(corps);
     let sortie = enfant.wait_with_output().map_err(|e| e.to_string())?;
-    Ok(ecrit.is_ok() && sortie.status.success() && recu(&sortie.stdout, id))
+    if ecrit.is_err() || !sortie.status.success() {
+        return Err("Envoi HTTPS interrompu.".into());
+    }
+    Ok(sortie.stdout)
 }
 fn recu(sortie: &[u8], id: &str) -> bool {
     sortie == format!("{id}\n201").as_bytes() || sortie == format!("{id}\n200").as_bytes()

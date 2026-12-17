@@ -196,6 +196,22 @@ fn boucle(r: &'static Reglages) -> Result<(), String> {
     if r.canal.natif.is_none() {
         return Err("Configuration native requise : mettre à jour le compagnon.".into());
     }
+    if crate::licence::initiale().etat != crate::licence::Etat::Libre {
+        let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+        let dossier = exe.parent().ok_or("Emplacement du service inconnu.")?;
+        let paquet = crate::mises_a_jour::PaquetVerifie::ouvrir_installe(
+            dossier,
+            crate::materiel::version_windows()?.build,
+        )?;
+        if paquet.ancien_format()
+            || !paquet.manifeste().moteur_natif
+            || exe != dossier.join("accio-pc.exe")
+            || r.moteur != dossier.join("engine")
+        {
+            return Err("Le service ne correspond pas au paquet signé.".into());
+        }
+        paquet.verifier_version(dossier)?;
+    }
     let arret = evenement(true)?;
     // Changement de session : un événement par destinataire (réarmement automatique)
     let session = evenement(false)?;
@@ -667,7 +683,7 @@ fn surveiller(
     let mut echecs = 0;
     let mut sans_console = false;
     loop {
-        if coeur.en_pause() {
+        if !coeur.licence_valide() || coeur.en_pause() {
             // Le canal de console reste ouvert pour « Reprendre ». Aucun moteur ni
             // canal téléphonique ne doit repartir lors d’un changement de session.
             // SAFETY: les événements restent détenus par la boucle du service.
@@ -705,7 +721,7 @@ fn surveiller(
             _ if signal == windows::Win32::Foundation::WAIT_TIMEOUT => {}
             _ => return Err("Attente de relance du moteur impossible.".into()),
         }
-        if coeur.en_pause() {
+        if !coeur.licence_valide() || coeur.en_pause() {
             coeur.moteur_arrete(false);
             continue;
         }

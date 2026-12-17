@@ -20,6 +20,7 @@ fn texte(v: &Value) -> String {
 
 fn initial() -> EtatApp {
     EtatApp {
+        licence: Licence::default(),
         mesures_mobile: None,
         pc: EtatPc::Demarrage,
         nom_pc: String::new(),
@@ -48,6 +49,11 @@ fn initial() -> EtatApp {
 }
 
 fn actualiser(e: &mut EtatApp, v: &Value) -> Result<(), String> {
+    e.licence = if v["licence"].is_null() {
+        Licence::default()
+    } else {
+        serde_json::from_value(v["licence"].clone()).map_err(|_| "État de licence illisible.")?
+    };
     e.mesures_mobile = serde_json::from_value(v["mesures_mobile"].clone()).unwrap_or_default();
     let session = &v["session"];
     let active = session["active"]
@@ -400,6 +406,7 @@ fn commande(client: &Client, e: &mut EtatApp, c: Commande) -> Result<Option<Bref
     }
     let mut retour = None;
     let (nom, params) = match c {
+        ActiverLicence(code) => ("licence.activer", json!({"code":code.0})),
         ActiverAcces | ProlongerAcces => {
             acces(client, e, matches!(c, ProlongerAcces))?;
             return Ok(None);
@@ -694,6 +701,7 @@ fn suivre(
                                     Commande::RechercherMaj | Commande::InstallerMaj => {
                                         Bref::MajImpossible
                                     }
+                                    Commande::ActiverLicence(_) => Bref::LicenceImpossible,
                                     _ => Bref::ReglageImpossible,
                                 };
                                 match commande(&client, &mut etat, c) {
@@ -817,6 +825,7 @@ fn ouvrir_bureau(association: bool, arriere_plan: bool, erreur_compte: bool) -> 
     ui.appliquer(&debut);
     let diagnostics = crate::rapports::Suivi::ouvrir(&ui.fenetre, |f| {
         f.get_confirmation() == crate::Confirmation::Aucune
+            && !f.get_activation_requise()
             && f.get_page() != crate::Page::Association
     });
     crate::systeme::placer(ui.fenetre.window(), false);

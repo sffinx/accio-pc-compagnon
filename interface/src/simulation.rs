@@ -55,6 +55,7 @@ fn aujourd_hui_14h02() -> u64 {
 
 pub fn etat_base() -> EtatApp {
     EtatApp {
+        licence: Licence::default(),
         mesures_mobile: None,
         pc: EtatPc::Pret,
         nom_pc: "PC du salon".into(),
@@ -433,6 +434,23 @@ pub fn scenarios() -> Vec<Scenario> {
     };
 
     p("p01-pret", false, 960.0, 600.0, accueil(b()));
+    for (nom, etat, clair) in [
+        ("licence-activation", "initiale", false),
+        ("licence-verification", "verification", false),
+        ("licence-code", "invalide", true),
+        ("licence-expiree", "expiree", false),
+        ("licence-revoquee", "revoquee", true),
+        ("licence-utilisee", "utilisee", false),
+        ("licence-transfert", "transferee", false),
+        ("licence-reseau", "connexion", true),
+        ("licence-date", "horloge", false),
+        ("licence-integrite", "signature", false),
+        ("licence-profil", "profil", false),
+    ] {
+        let mut exemple = b();
+        exemple.licence.etat = etat.into();
+        p(nom, clair, 420.0, 440.0, accueil(exemple));
+    }
     p(
         "p01-acces",
         false,
@@ -1107,6 +1125,10 @@ impl Moteur for MoteurSimule {
             Commande::PageOuverte(_) => {
                 s.minuteries.borrow_mut().clear();
                 s.etat.borrow_mut().association = None;
+                s.publier();
+            }
+            Commande::ActiverLicence(_) => {
+                s.etat.borrow_mut().licence.etat = "invalide".into();
                 s.publier();
             }
             Commande::NouveauCode => s.nouvelle_association(),

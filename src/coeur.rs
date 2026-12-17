@@ -183,6 +183,7 @@ type MesuresMobile = (i64, [Option<u32>; 12], Option<[u32; 2]>);
 /// L'état complet. Pas de `Debug` : il contient le lien de connexion.
 #[derive(Serialize, Clone, PartialEq)]
 struct Etat {
+    licence: crate::licence::Vue,
     mode: &'static str,
     pare_feu: &'static str,
     pc: Pc,
@@ -241,6 +242,7 @@ struct AssociationActive {
 }
 
 pub struct Coeur {
+    activation: std::sync::OnceLock<std::sync::mpsc::SyncSender<String>>,
     moi: Weak<Coeur>,
     config: Config,
     service: Box<dyn Service>,
@@ -312,6 +314,7 @@ impl Coeur {
             defaut
         });
         let etat = Etat {
+            licence: crate::licence::initiale(),
             mode: if config.autonome {
                 "autonome"
             } else {
@@ -370,6 +373,7 @@ impl Coeur {
         let (proprietaires, erreur_proprietaires) =
             crate::proprietaires::Registre::charger(config.racine.join("proprietaires.json"));
         let coeur = Arc::new_cyclic(|moi| Coeur {
+            activation: std::sync::OnceLock::new(),
             moi: moi.clone(),
             config,
             service,
@@ -389,9 +393,55 @@ impl Coeur {
                 "Clés de propriétaire illisibles, aucune admission par elles : {e}"
             ));
         }
+        if !coeur.licence_valide() {
+            let (vue, canal) = crate::licence::lancer(Arc::downgrade(&coeur), &coeur.config.racine);
+            if let Some(tx) = canal {
+                let _ = coeur.activation.set(tx);
+            } else {
+                coeur.publier_licence(vue);
+            }
+        }
         coeur.lire_ecran();
         coeur.lire_session();
         coeur
+    }
+
+    pub(crate) fn licence_valide(&self) -> bool {
+        self.etat.lock().is_ok_and(|e| e.licence.autorise)
+    }
+
+    pub(crate) fn publier_licence(&self, vue: crate::licence::Vue) {
+        let mut bascule = false;
+        let mut signal = None;
+        self.modifier(|e| {
+            bascule = e.licence.autorise != vue.autorise;
+            if e.licence.code != vue.code {
+                signal = vue.code;
+            }
+            e.licence = vue;
+        });
+        if let Some(code) = signal {
+            self.journal(&format!("Contrôle de la licence PC ({code})."));
+        }
+        if bascule {
+            self.service.relancer_moteur();
+        }
+    }
+
+    fn activer_licence(&self, demande: &Value) -> Result<Value, String> {
+        let code = demande["parametres"]["code"]
+            .as_str()
+            .filter(|s| s.len() <= 80)
+            .ok_or("Code de licence incorrect.")?;
+        if self.licence_valide() {
+            return Err("Ce PC est déjà activé.".into());
+        }
+        self.activation
+            .get()
+            .ok_or("Activation indisponible.")?
+            .try_send(code.to_owned())
+            .map_err(|_| "Vérification en cours.")?;
+        Ok(json!({}))
     }
 
     pub fn autonome(&self) -> bool {
@@ -869,7 +919,24 @@ impl Coeur {
         {
             return reponse_erreur(&id, "Mise à jour nécessaire.");
         }
+        if !self.licence_valide()
+            && !matches!(
+                commande,
+                Demande::Etat
+                    | Demande::Abonner
+                    | Demande::Diagnostic
+                    | Demande::AnnulerAssociation
+                    | Demande::RechercherMaj
+                    | Demande::InstallerMaj
+                    | Demande::Terminer
+                    | Demande::ActiverLicence
+                    | Demande::Reparer
+            )
+        {
+            return reponse_erreur(&id, "Activez la licence sur ce PC.");
+        }
         let resultat = match commande {
+            Demande::ActiverLicence => self.activer_licence(demande),
             Demande::Etat => Ok(self
                 .etat
                 .lock()
@@ -1201,7 +1268,7 @@ impl Coeur {
     }
 
     fn demarrer_association(&self) -> Result<Value, String> {
-        if self.en_pause() {
+        if !self.licence_valide() || self.en_pause() {
             return Err("PC en pause.".into());
         }
         let (moteur, generation) = {
@@ -1257,7 +1324,10 @@ impl Coeur {
             .association
             .lock()
             .map_err(|_| "verrou de l'association")?;
-        if self.en_pause() || self.generation_moteur.load(Ordering::Acquire) != generation {
+        if !self.licence_valide()
+            || self.en_pause()
+            || self.generation_moteur.load(Ordering::Acquire) != generation
+        {
             return Err("Le PC se prépare. Réessayez dans un instant.".into());
         }
         if let Some(ancienne) = place.replace(AssociationActive {
@@ -2044,6 +2114,47 @@ mod tests {
 
     fn sortie() -> Arc<Sortie> {
         crate::canal::tests_sortie()
+    }
+
+    #[test]
+    fn la_licence_bloque_le_moteur_et_les_commandes_des_deux_modes() {
+        use crate::licence::{Etat as Droit, Vue};
+        for autonome in [true, false] {
+            let c = coeur_mode(Path::new("."), autonome);
+            let s = sortie();
+            for etat in [
+                Droit::Initiale,
+                Droit::Expiree,
+                Droit::Revoquee,
+                Droit::Transferee,
+                Droit::Signature,
+            ] {
+                c.publier_licence(Vue::de(etat));
+                assert!(!c.licence_valide());
+                for commande in [
+                    "association.demarrer",
+                    "acces.connexion",
+                    "reglages.ecrire",
+                    "appareils.retirer",
+                ] {
+                    let r = c.traiter_demande(&json!({"demande":commande}), &s);
+                    assert_eq!(r["ok"], false);
+                }
+                let v = c.traiter_demande(&json!({"demande":"etat"}), &s);
+                assert_eq!(v["donnees"]["licence"]["autorise"], false);
+                assert!(v["donnees"]["licence"].get("secret").is_none());
+            }
+            c.publier_licence(Vue::de(Droit::Active));
+            assert!(c.licence_valide());
+            assert!(
+                c.offre()
+                    .negocier(&accio_pc_protocole::Offre::socle())
+                    .expect("accord")
+                    .capacites
+                    .iter()
+                    .any(|c| c == "licence")
+            );
+        }
     }
 
     #[test]

@@ -62,7 +62,7 @@ impl Offre {
                 CAPACITES_V1
                     .iter()
                     .copied()
-                    .chain(["maj_signee", "fin_session"])
+                    .chain(["maj_signee", "fin_session", "licence"])
                     .map(str::to_owned)
                     .collect(),
             ),
@@ -77,6 +77,7 @@ impl Offre {
                     "association",
                     "appareils",
                     "reglages",
+                    "licence",
                     "pont_reseau",
                     "collage",
                 ]

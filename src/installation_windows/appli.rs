@@ -67,6 +67,7 @@ pub(crate) fn composants(exe: &Path) -> Result<(PathBuf, bool), String> {
     if inclus.try_exists().map_err(|e| e.to_string())? {
         let paquet = PaquetVerifie::composants_compte(&inclus)?;
         paquet.verifier_version(&inclus)?;
+        paquet.verifier_executable_compte(&empreinte(exe)?)?;
         return Ok((inclus, paquet.manifeste().moteur_natif));
     }
     // Dossier du compagnon en cours d'exécution : sa propre version installée.

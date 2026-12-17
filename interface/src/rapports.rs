@@ -388,6 +388,8 @@ impl Suivi {
         };
         if app.maj.etat == EtatMaj::Installation {
             self.noter(Domaine::MiseAJour, Etat::EnCours, None);
+        } else if let Some(code) = app.licence.code {
+            self.noter(Domaine::Compagnon, Etat::Echec, Some(code));
         } else if app.maj.etat == EtatMaj::Erreur {
             self.noter(Domaine::MiseAJour, Etat::Echec, None);
         } else {

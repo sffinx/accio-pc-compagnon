@@ -635,7 +635,73 @@ component GestionAcces inherits Section {
     }
 }
 
+component PageActivation inherits Scene {
+    in property <string> etat;
+    callback envoyer(string);
+    property <string> code-pc;
+    property <bool> attente: etat == "verification";
+    property <bool> incident: etat == "configuration" || etat == "profil";
+    property <bool> reprise: etat == "connexion" || etat == "signature" || etat == "horloge" || etat == "deja_active";
+    property <bool> saisie: !attente && !incident && (!reprise || code-pc != "");
+    foyer: attente ? EtatFoyer.recherche : incident ? EtatFoyer.panne : EtatFoyer.eteint;
+    taille-foyer: 92px;
+    titre: attente ? @tr("Vérification en cours…") :
+        etat == "initiale" ? @tr("Activer Accio PC") :
+        etat == "invalide" ? @tr("Code non reconnu") :
+        etat == "utilisee" ? @tr("Limite de PC atteinte") :
+        etat == "expiree" ? @tr("Licence expirée") :
+        etat == "revoquee" ? @tr("Licence révoquée") :
+        etat == "transferee" ? @tr("Licence transférée") :
+        etat == "connexion" ? @tr("Connexion nécessaire") :
+        etat == "horloge" ? @tr("Date à vérifier") :
+        etat == "profil" ? @tr("Licence illisible") : @tr("Vérification impossible");
+    texte: attente ? "" :
+        etat == "initiale" ? @tr("L’activation de ce PC nécessite une connexion Internet.") :
+        etat == "invalide" ? @tr("Vérifiez les 26 caractères du code. Les espaces et les tirets sont facultatifs.") :
+        etat == "utilisee" ? @tr("Cette licence est déjà utilisée. Pour changer de PC, demandez un transfert au support Accio PC.") :
+        etat == "expiree" ? @tr("Après un renouvellement, choisissez « Vérifier ». Sinon, saisissez un nouveau code.") :
+        etat == "revoquee" ? @tr("Cette licence ne peut plus être utilisée. Saisissez un autre code ou contactez le support Accio PC.") :
+        etat == "transferee" ? @tr("Ce PC n’est plus associé à la licence. Pour le réactiver, saisissez un nouveau code.") :
+        etat == "connexion" ? @tr("Le service d’activation est inaccessible. Vérifiez votre connexion Internet, puis réessayez.") :
+        etat == "horloge" ? @tr("Vérifiez la date et l’heure de Windows, puis réessayez.") :
+        etat == "profil" ? @tr("Windows ne peut pas lire la licence de ce PC. Envoyez un rapport au support pour récupérer l’accès.") :
+        etat == "configuration" ? @tr("Cette version ne peut pas vérifier les licences. Envoyez un rapport au support Accio PC.") :
+        @tr("La réponse du service d’activation n’a pas pu être vérifiée. Réessayez ou envoyez un rapport.");
+    action1: attente ? "" : incident ? @tr("Envoyer un rapport") :
+        reprise ? @tr("Réessayer") : etat == "expiree" && code-pc == "" ? @tr("Vérifier") : @tr("Activer");
+    actif1: !saisie || etat == "expiree" || code-pc != "";
+    action2: attente || incident || etat == "initiale" ? "" : @tr("Envoyer un rapport");
+    clic1 => {
+        if incident { Rapports.preparer(); } else { envoyer(code-pc); }
+    }
+    clic2 => { Rapports.preparer(); }
+    if saisie: HorizontalLayout {
+        padding-top: 18px;
+        alignment: center;
+        VerticalLayout {
+            width: min(320px, root.width - 80px);
+            spacing: 6px;
+            Text {
+                text: @tr("Code de licence");
+                font-size: 13px;
+                font-weight: 600;
+                color: Palette.texte;
+            }
+            ChampTexte {
+                nom: @tr("Code de licence");
+                confidentiel: true;
+                init => { self.tout-choisir(); }
+                texte <=> root.code-pc;
+                valide => { if root.actif1 { root.envoyer(root.code-pc); } }
+            }
+        }
+    }
+}
+
 component PageReglages inherits Defilement {
+    in property <string> etat-licence;
+    in property <string> fin-licence;
+    in property <string> numero-poste;
     in property <bool> verification;
     property <bool> maj-en-cours: maj.etat == EtatMaj.telechargement || maj.etat == EtatMaj.installation;
     property <string> attente-reparation: verification || pc.etat == EtatPc.reparation ? @tr("Vérification en cours…") :
@@ -813,8 +879,14 @@ component PageReglages inherits Defilement {
     }
     Section {
         titre: @tr("À propos");
+        if etat-licence == "active" || etat-licence == "hors_ligne": Ligne {
+            titre: @tr("Licence du PC nº {}", numero-poste);
+            valeur: etat-licence == "hors_ligne" ? @tr("Hors ligne") : @tr("Active");
+            sous-titre: fin-licence == "" ? @tr("Sans date d’expiration") : @tr("Valable jusqu’au {}", fin-licence);
+        }
         Ligne {
             titre: @tr("Conditions et licences");
+            premiere: etat-licence != "active" && etat-licence != "hors_ligne";
             chevron: true;
             clic => {
                 licences();
@@ -851,6 +923,11 @@ export component FenetrePrincipale inherits Window {
     in property <VueMaj> maj: { etat: EtatMaj.a-jour, version: "0.1.0" };
     in property <VueReglages> reglages: { ecran-options: [""], qualite-options: [""], maj-auto: true, icone-notification: true, demarrer-avec-windows: true };
     in property <string> texte-licences;
+    in property <bool> activation-requise;
+    in property <string> etat-licence;
+    in property <string> fin-licence;
+    in property <string> numero-poste;
+    callback activer-licence(string);
     // Message bref en bas : effacé seul après 2,6 s
     in-out property <string> bref;
     // Confirmation ouverte ; le moteur peut aussi en ouvrir une (rapport depuis l'icône de notification)
@@ -908,7 +985,9 @@ export component FenetrePrincipale inherits Window {
 
     property <length> haut: barre-simulee ? 40px : 0px;
     property <bool> etroit: root.width < 760px;
-    property <bool> bloque: maj.obligatoire || maj.etat == EtatMaj.installation;
+    property <bool> blocage-maj: maj.obligatoire || maj.etat == EtatMaj.installation;
+    property <bool> bloque: blocage-maj || activation-requise;
+    changed bloque => { if bloque { confirmation = Confirmation.aucune; page = Page.accueil; } }
     in-out property <string> saisie;
     property <string> dernier-bref;
     changed bref => {
@@ -1067,6 +1146,9 @@ export component FenetrePrincipale inherits Window {
                 }
             }
             PageReglages {
+                etat-licence: root.etat-licence;
+                fin-licence: root.fin-licence;
+                numero-poste: root.numero-poste;
                 verification: root.verification;
                 pc: pc;
                 acces: acces;
@@ -1137,7 +1219,11 @@ export component FenetrePrincipale inherits Window {
         }
 
         // Pendant l’installation, la connexion au service est temporairement interrompue.
-        if bloque: Scene {
+        if activation-requise && !blocage-maj: PageActivation {
+            etat: root.etat-licence;
+            envoyer(code) => { root.activer-licence(code); }
+        }
+        if blocage-maj: Scene {
             property <bool> en-cours: maj.etat == EtatMaj.telechargement || maj.etat == EtatMaj.installation;
             property <bool> preparation: maj.etat == EtatMaj.recherche;
             property <bool> en-session: pc.etat == EtatPc.session || maj.etat == EtatMaj.apres-session;
