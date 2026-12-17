@@ -423,20 +423,29 @@ fn candidat(source: &Path, compte: &Path, sequence: u64) -> Result<PaquetVerifie
     Ok(paquet)
 }
 
+pub enum EtatBureau {
+    SansAction,
+    Ajour(crate::mises_a_jour::Version),
+    Synchroniser(PathBuf),
+}
+
 /// Le service annonce uniquement un numéro. Aucun chemin exécutable reçu sur le canal.
-pub fn preparer_bureau(sequence: u64) -> Result<Option<PathBuf>, String> {
+pub fn preparer_bureau(sequence: u64) -> Result<EtatBureau, String> {
     let compte = profil_du_bureau()?.join(DOSSIER);
     let dossier = compte.join(COMPOSANTS);
     if std::env::current_exe().map_err(|e| e.to_string())? != dossier.join(BUREAU) {
-        return Ok(None);
+        return Ok(EtatBureau::SansAction);
     }
     let local = PaquetVerifie::composants_compte(&dossier)?;
-    if local.manifeste().sequence >= sequence {
-        return Ok(None);
+    if local.manifeste().sequence == sequence {
+        return Ok(EtatBureau::Ajour(local.manifeste().version));
+    }
+    if local.manifeste().sequence > sequence {
+        return Ok(EtatBureau::SansAction);
     }
     let source = source_du_bureau(sequence)?;
     candidat(&source, &compte, sequence)?;
-    Ok(Some(source.join(BUREAU)))
+    Ok(EtatBureau::Synchroniser(source.join(BUREAU)))
 }
 
 /// Le nouveau bureau s’exécute temporairement depuis la version protégée.

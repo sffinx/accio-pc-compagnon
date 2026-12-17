@@ -39,8 +39,13 @@ pub(super) fn proposer(
         return Ok(false);
     }
     *examinee = Some(n);
-    let Some(source) = appli::preparer_bureau(n)? else {
-        return Ok(false);
+    let source = match appli::preparer_bureau(n)? {
+        appli::EtatBureau::SansAction => return Ok(false),
+        appli::EtatBureau::Ajour(version) => {
+            crate::preferences::actualiser_version(version)?;
+            return Ok(false);
+        }
+        appli::EtatBureau::Synchroniser(source) => source,
     };
     let mut enfant = commande(&source)?;
     enfant

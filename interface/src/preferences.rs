@@ -1,5 +1,6 @@
 //! Préférences locales du bureau. Les choix de diffusion restent côté service.
 use crate::contrat::{Apparence, Reglages};
+use accio_pc::mises_a_jour::Version;
 use windows::Win32::Foundation::{ERROR_FILE_NOT_FOUND, ERROR_PATH_NOT_FOUND};
 use windows::Win32::System::Registry::*;
 use windows::core::{HSTRING, w};
@@ -82,6 +83,42 @@ pub(crate) fn assistant_en_cours() -> Result<bool, String> {
 
 pub fn maintenance_disponible() -> bool {
     recu_maintenance().is_ok()
+}
+
+// La copie de maintenance reste celle de l’installation. Windows doit afficher
+// la version du bureau signé, une fois la même séquence confirmée par le service.
+pub(crate) fn actualiser_version(Version(a, b, c): Version) -> Result<(), String> {
+    let version = format!("{a}.{b}.{c}");
+    if valeur(RETRAIT, "DisplayVersion")?.as_deref() == Some(&version) {
+        return Ok(());
+    }
+    recu_maintenance()?;
+    let texte = HSTRING::from(version);
+    // SÛRETÉ : clé existante du compte uniquement. La chaîne UTF-16 inclut le zéro final.
+    unsafe {
+        let mut cle = HKEY::default();
+        RegOpenKeyExW(
+            HKEY_CURRENT_USER,
+            &HSTRING::from(RETRAIT),
+            None,
+            KEY_SET_VALUE,
+            &mut cle,
+        )
+        .ok()
+        .map_err(|e| format!("Ouverture du registre de maintenance : {e}"))?;
+        let resultat = RegSetKeyValueW(
+            cle,
+            None,
+            w!("DisplayVersion"),
+            REG_SZ.0,
+            Some(texte.as_ptr().cast()),
+            ((texte.len() + 1) * 2) as u32,
+        );
+        let _ = RegCloseKey(cle);
+        resultat
+            .ok()
+            .map_err(|e| format!("Version affichée par Windows : {e}"))
+    }
 }
 
 pub fn politique(choix: bool) -> Result<(), String> {
