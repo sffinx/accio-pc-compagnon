@@ -199,6 +199,8 @@ struct Etat {
     mesures_mobile: Option<MesuresMobile>,
     #[serde(skip)]
     recherche_maj: bool,
+    #[serde(skip)]
+    progression_maj: Option<u8>,
     association: EtatAssociation,
     reglages: Reglages,
 }
@@ -355,6 +357,7 @@ impl Coeur {
             mise_a_jour: None,
             mesures_mobile: None,
             recherche_maj: false,
+            progression_maj: None,
             association: EtatAssociation {
                 etat: "aucune",
                 appareil: None,
@@ -413,6 +416,9 @@ impl Coeur {
         if etat.recherche_maj && vue["mise_a_jour"].is_object() {
             let m = &mut vue["mise_a_jour"];
             m["preparation"] = json!(true);
+            if let Some(p) = etat.progression_maj {
+                m["pourcentage"] = json!(p);
+            }
             m["erreur"] = json!(false);
             m["nouvelle"] = Value::Null;
         }
@@ -973,8 +979,14 @@ impl Coeur {
                 }
             });
         } else {
-            self.lancer_recherche(offre, || {
-                let echec = actualisation::rechercher().is_err();
+            let service = Arc::downgrade(self);
+            self.lancer_recherche(offre, move || {
+                let echec = actualisation::rechercher(|pct| {
+                    if let Some(coeur) = service.upgrade() {
+                        coeur.modifier(|e| e.progression_maj = Some(pct));
+                    }
+                })
+                .is_err();
                 let mut resultat = actualisation::offre_installee()?.ok_or("Offre absente.")?;
                 resultat.erreur |= echec;
                 Ok(resultat)
@@ -1020,6 +1032,7 @@ impl Coeur {
                     }
                     coeur.modifier(|e| {
                         e.recherche_maj = false;
+                        e.progression_maj = None;
                         e.mise_a_jour = Some(offre);
                     });
                 }

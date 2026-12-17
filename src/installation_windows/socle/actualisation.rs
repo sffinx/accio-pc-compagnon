@@ -219,8 +219,8 @@ pub(crate) fn lancer_activation() -> Result<std::process::Child, String> {
         .map_err(|e| format!("Activation de la version : {e}"))
 }
 
-pub(crate) fn rechercher() -> Result<&'static str, String> {
-    recevoir(false, false)
+pub(crate) fn rechercher(progression: impl FnMut(u8)) -> Result<&'static str, String> {
+    recevoir(false, false, progression)
 }
 
 /// Propose sur ce seul PC un paquet signé, sans le publier ni lancer l’activation.
@@ -290,10 +290,14 @@ fn proposer_dans(
 }
 
 pub fn synchroniser(essai: bool) -> Result<&'static str, String> {
-    recevoir(essai, true)
+    recevoir(essai, true, |_| {})
 }
 
-fn recevoir(essai: bool, automatique: bool) -> Result<&'static str, String> {
+fn recevoir(
+    essai: bool,
+    automatique: bool,
+    progression: impl FnMut(u8),
+) -> Result<&'static str, String> {
     let lieux = dossiers::Emplacements::systeme(essai)?;
     let _installation = verrou(&lieux)?;
     let versions = lieux.programmes.join("Versions");
@@ -326,6 +330,7 @@ fn recevoir(essai: bool, automatique: bool) -> Result<&'static str, String> {
         etat.refusee,
         windows,
         cles,
+        progression,
     )?;
     if obtenu == dossier {
         return Ok("Version déjà active.");

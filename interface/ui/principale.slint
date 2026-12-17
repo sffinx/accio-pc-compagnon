@@ -1055,11 +1055,11 @@ export component FenetrePrincipale inherits Window {
             // Le service indique la phase, sans fournir de pourcentage de bascule.
             barre: en-cours && maj.progression > 0;
             valeur: maj.progression;
-            action1: en-cours || en-session || maj.etat == EtatMaj.hors-ligne || preparation ? "" :
-                maj.etat == EtatMaj.erreur ? @tr("Réessayer") : @tr("Mettre à jour");
-            action2: maj.etat == EtatMaj.erreur ? @tr("Envoyer un rapport") : "";
+            action1: en-cours || en-session || preparation ? "" :
+                maj.etat == EtatMaj.erreur || maj.etat == EtatMaj.hors-ligne ? @tr("Réessayer") : @tr("Mettre à jour");
+            action2: maj.etat == EtatMaj.erreur || maj.etat == EtatMaj.hors-ligne ? @tr("Envoyer un rapport") : "";
             clic1 => {
-                if maj.etat == EtatMaj.erreur && maj.nouvelle == "" {
+                if (maj.etat == EtatMaj.erreur || maj.etat == EtatMaj.hors-ligne) && maj.nouvelle == "" {
                     root.rechercher-maj();
                 } else {
                     root.installer-maj();

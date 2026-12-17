@@ -157,12 +157,23 @@ fn actualiser(e: &mut EtatApp, v: &Value) -> Result<(), String> {
             .into();
         e.maj.obligatoire = m.get("obligatoire").and_then(Value::as_bool) == Some(true);
         e.maj.nouvelle = m.get("nouvelle").and_then(Value::as_str).map(str::to_owned);
+        e.maj.progression = 0.0;
         e.maj.etat = if m.get("installation") == Some(&Value::Bool(true)) {
             EtatMaj::Installation
         } else if m.get("erreur") == Some(&Value::Bool(true)) {
             EtatMaj::Erreur
         } else if m.get("preparation") == Some(&Value::Bool(true)) {
-            EtatMaj::Recherche
+            match m
+                .get("pourcentage")
+                .and_then(Value::as_u64)
+                .filter(|p| *p <= 100)
+            {
+                Some(p) => {
+                    e.maj.progression = p as f32 / 100.0;
+                    EtatMaj::Telechargement
+                }
+                None => EtatMaj::Recherche,
+            }
         } else if e.maj.nouvelle.is_none() {
             EtatMaj::AJour
         } else if e.pc == EtatPc::Session {
@@ -534,6 +545,50 @@ fn commande(client: &Client, e: &mut EtatApp, c: Commande) -> Result<Option<Bref
 }
 
 type NotificationUi = (Box<EtatApp>, Option<Bref>);
+
+// L’indication de Windows ne remplace jamais une requête HTTPS. Elle sert seulement
+// à relancer une recherche déjà en échec, une fois la connectivité rétablie.
+fn connectivite() -> Option<bool> {
+    use windows::Win32::NetworkManagement::IpHelper::GetNetworkConnectivityHint;
+    use windows::Win32::Networking::WinSock::{
+        NL_NETWORK_CONNECTIVITY_HINT, NetworkConnectivityLevelHintInternetAccess,
+        NetworkConnectivityLevelHintLocalAccess, NetworkConnectivityLevelHintNone,
+    };
+    let mut information = NL_NETWORK_CONNECTIVITY_HINT::default();
+    // SÛRETÉ : le tampon est initialisé, fourni en écriture et valide pendant tout l’appel.
+    unsafe { GetNetworkConnectivityHint(&mut information) }
+        .ok()
+        .ok()?;
+    let niveau = information.ConnectivityLevel;
+    if niveau == NetworkConnectivityLevelHintInternetAccess {
+        Some(true)
+    } else if niveau == NetworkConnectivityLevelHintNone
+        || niveau == NetworkConnectivityLevelHintLocalAccess
+    {
+        Some(false)
+    } else {
+        None
+    }
+}
+
+fn reprendre_recherche(e: &mut EtatApp, internet: Option<bool>) -> bool {
+    if !matches!(e.maj.etat, EtatMaj::Erreur | EtatMaj::HorsLigne)
+        || e.maj.nouvelle.is_some()
+        || e.maj.version.is_empty()
+        || e.pc == EtatPc::Session
+        || e.session.is_some()
+    {
+        return false;
+    }
+    if internet == Some(false) {
+        e.maj.etat = EtatMaj::HorsLigne;
+    } else if internet == Some(true) && e.maj.etat == EtatMaj::HorsLigne {
+        e.maj.etat = EtatMaj::Recherche;
+        return true;
+    }
+    false
+}
+
 fn suivre(
     entree: Receiver<Commande>,
     sortie: SyncSender<NotificationUi>,
@@ -569,6 +624,7 @@ fn suivre(
                 let v = demander(&client, &mut etat, "etat", json!({}))?;
                 actualiser(&mut etat, &v)?;
                 let mut bref = None;
+                let mut prochaine_verification = Instant::now();
                 if verifier(&v, &etat, &mut bref) {
                     return Ok(());
                 }
@@ -601,10 +657,31 @@ fn suivre(
                             Err(mpsc::TryRecvError::Disconnected) => return Ok(()),
                             Err(mpsc::TryRecvError::Empty) => (),
                         }
+                        if matches!(etat.maj.etat, EtatMaj::Erreur | EtatMaj::HorsLigne)
+                            && Instant::now() >= prochaine_verification
+                        {
+                            prochaine_verification = Instant::now() + Duration::from_secs(3);
+                            let avant = etat.maj.etat;
+                            if reprendre_recherche(&mut etat, connectivite())
+                                && commande(&client, &mut etat, Commande::RechercherMaj).is_err()
+                            {
+                                etat.maj.etat = EtatMaj::Erreur;
+                            }
+                            if etat.maj.etat != avant {
+                                break;
+                            }
+                        }
                         if let Some(v) = client.recevoir(Duration::from_millis(100))?
                             && v["evenement"] == "etat"
                         {
+                            let en_attente = etat.maj.etat == EtatMaj::HorsLigne;
                             actualiser(&mut etat, &v)?;
+                            if en_attente
+                                && etat.maj.etat == EtatMaj::Erreur
+                                && etat.maj.nouvelle.is_none()
+                            {
+                                etat.maj.etat = EtatMaj::HorsLigne;
+                            }
                             if verifier(&v, &etat, &mut bref) {
                                 return Ok(());
                             }
@@ -822,6 +899,29 @@ mod tests {
     use super::*;
 
     #[test]
+    fn reprise_uniquement_apres_retour_du_reseau_et_hors_session() {
+        let mut e = initial();
+        e.pc = EtatPc::Pret;
+        e.maj.version = "1.0.0".into();
+        e.maj.obligatoire = true;
+        e.maj.etat = EtatMaj::Erreur;
+        assert!(!reprendre_recherche(&mut e, Some(true)));
+        assert!(!reprendre_recherche(&mut e, Some(false)));
+        assert_eq!(e.maj.etat, EtatMaj::HorsLigne);
+        assert!(!reprendre_recherche(&mut e, None));
+        e.pc = EtatPc::Session;
+        assert!(!reprendre_recherche(&mut e, Some(true)));
+        e.pc = EtatPc::Pret;
+        assert!(reprendre_recherche(&mut e, Some(true)));
+        assert!(!reprendre_recherche(&mut e, Some(true)));
+        assert!(e.maj.obligatoire);
+        e.maj.etat = EtatMaj::Erreur;
+        e.maj.nouvelle = Some("2.0.0".into());
+        assert!(!reprendre_recherche(&mut e, Some(false)));
+        assert_eq!(e.maj.etat, EtatMaj::Erreur);
+    }
+
+    #[test]
     fn association_initiale_requiert_un_service_pret_et_une_liste_vide() {
         let mut v = json!({"ok":true,"id":1,"donnees":{"session":{"active":false},"moteur":{"etat":"pret"},"appareils":[],"mise_a_jour":{"obligatoire":false}}});
         assert!(proposer_association(&v));
@@ -860,11 +960,16 @@ mod tests {
             "mise_a_jour":{"obligatoire":true, "preparation":true}});
         actualiser(&mut e, &v)?;
         assert_eq!(e.maj.etat, EtatMaj::Recherche);
+        v["mise_a_jour"]["pourcentage"] = json!(37);
+        actualiser(&mut e, &v)?;
+        assert_eq!(e.maj.etat, EtatMaj::Telechargement);
+        assert_eq!(e.maj.progression, 0.37);
         assert!(e.maj.nouvelle.is_none());
         assert!(!e.autorise(&Commande::NouveauCode));
         v["mise_a_jour"]["preparation"] = json!(false);
         v["mise_a_jour"]["erreur"] = json!(true);
         actualiser(&mut e, &v)?;
+        assert_eq!(e.maj.progression, 0.0);
         assert_eq!(e.maj.etat, EtatMaj::Erreur);
         assert!(e.autorise(&Commande::RechercherMaj));
         assert!(!e.autorise(&Commande::NouveauCode));

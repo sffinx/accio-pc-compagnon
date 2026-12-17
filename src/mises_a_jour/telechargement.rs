@@ -76,12 +76,30 @@ pub(crate) fn memoriser(
     crate::config_moteur::ecrire_atomique(&fichier, &paquet.recu())
 }
 
+// Le dénominateur vient du manifeste authentifié. La progression n’accorde
+// aucune confiance aux octets reçus, chaque fichier reste vérifié ensuite.
+struct Reception<'a> {
+    cible: &'a mut dyn Write,
+    suivi: &'a mut dyn FnMut(u64),
+}
+impl Write for Reception<'_> {
+    fn write(&mut self, octets: &[u8]) -> std::io::Result<usize> {
+        let n = self.cible.write(octets)?;
+        (self.suivi)(n as u64);
+        Ok(n)
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        self.cible.flush()
+    }
+}
+
 fn recevoir(
     versions: &Path,
     cles: ClesPublication<'_>,
     minimum: (u64, Version),
     windows: u32,
     installe: Option<(&super::PaquetVerifie, &Path)>,
+    mut progression: impl FnMut(u8),
     mut obtenir: impl FnMut(&str, u64, &mut dyn Write) -> Result<(), String>,
 ) -> Result<PathBuf, String> {
     let mut json = Vec::new();
@@ -116,7 +134,21 @@ fn recevoir(
     }
     annonce.verifier_progression(minimum.0, minimum.1)?;
     memoriser(versions, &paquet, cles, windows)?;
-    paquet.preparer_depuis(versions, true, |destination| {
+    let total: u128 = annonce.fichiers.iter().map(|f| u128::from(f.taille)).sum();
+    let mut recus = 0u128;
+    let mut dernier = 0;
+    let recu = paquet.preparer_depuis(versions, true, |destination| {
+        progression(0);
+        let mut avancer = |octets: u64| {
+            recus += u128::from(octets);
+            if recus < total {
+                let pct = (recus * 100 / total) as u8;
+                if pct != dernier {
+                    progression(pct);
+                    dernier = pct;
+                }
+            }
+        };
         for f in &paquet.manifeste().fichiers {
             let cible = destination.join(&f.chemin);
             // Les entrées de cette préparation privée ont été contrôlées sous le verrou.
@@ -125,6 +157,7 @@ fn recevoir(
                 .map_err(|e| format!("État du fichier téléchargé : {e}"))?
             {
                 if super::verifier_fichier(f, destination).is_ok() {
+                    avancer(f.taille);
                     continue;
                 }
                 std::fs::remove_file(&cible)
@@ -134,7 +167,14 @@ fn recevoir(
                 .map_err(|e| format!("Création du dossier du paquet : {e}"))?;
             let mut fichier = std::fs::File::create_new(&cible)
                 .map_err(|e| format!("Création du fichier du paquet : {e}"))?;
-            obtenir(&f.chemin, f.taille, &mut fichier)?;
+            obtenir(
+                &f.chemin,
+                f.taille,
+                &mut Reception {
+                    cible: &mut fichier,
+                    suivi: &mut avancer,
+                },
+            )?;
             fichier
                 .sync_all()
                 .map_err(|e| format!("Enregistrement du fichier du paquet : {e}"))?;
@@ -146,7 +186,9 @@ fn recevoir(
             }
         }
         Ok(())
-    })
+    })?;
+    progression(100);
+    Ok(recu)
 }
 
 // Le curl 8.8.0 livré avec certaines éditions de Windows échoue avec Schannel
@@ -266,7 +308,7 @@ pub fn preparer(adresse: &str) -> Result<PathBuf, String> {
     let versions = lieux.programmes.join("Versions");
     let minimum = socle::version_installee(&versions, windows)?;
     let cache = socle::cache_telechargement(&versions)?;
-    charger(adresse, &cache, CLES, minimum, windows, None)
+    charger(adresse, &cache, CLES, minimum, windows, None, |_| {})
 }
 
 /// Pour le service, l’adresse et la version proviennent du même manifeste vérifié.
@@ -277,6 +319,7 @@ pub(crate) fn depuis_installation(
     refusee: u64,
     windows: u32,
     cles: ClesPublication<'_>,
+    progression: impl FnMut(u8),
 ) -> Result<PathBuf, String> {
     let m = courant.manifeste();
     let adresse = m
@@ -290,6 +333,7 @@ pub(crate) fn depuis_installation(
         (m.sequence.max(refusee), m.version),
         windows,
         Some((courant, dossier)),
+        progression,
     )
 }
 
@@ -300,6 +344,7 @@ fn charger(
     minimum: (u64, Version),
     windows: u32,
     installe: Option<(&super::PaquetVerifie, &Path)>,
+    progression: impl FnMut(u8),
 ) -> Result<PathBuf, String> {
     let base = adresse_base(adresse)?;
     let systeme = dossiers::windows()?;
@@ -310,6 +355,7 @@ fn charger(
         minimum,
         windows,
         installe,
+        progression,
         |nom, taille, sortie| {
             let secondes = fin.saturating_duration_since(Instant::now()).as_secs();
             if secondes == 0 {
@@ -402,8 +448,9 @@ mod tests {
         let courant = verifier(json.clone(), sig.clone())?;
         m.source_mise_a_jour = Some("https://example.invalid/".into());
         assert!(verifier(serde_json::to_vec(&m).unwrap(), sig.clone()).is_err());
-        let chercher =
-            |refusee| depuis_installation(&courant, &source, &cache, refusee, 26100, c.cles());
+        let chercher = |refusee| {
+            depuis_installation(&courant, &source, &cache, refusee, 26100, c.cles(), |_| {})
+        };
         let servir = |json: &[u8], sig: &[u8]| {
             fs::write(source.join("manifeste.json"), json).unwrap();
             fs::write(source.join("manifeste.sig"), sig).unwrap();
@@ -483,6 +530,7 @@ mod tests {
                 (m.sequence, m.version),
                 26100,
                 Some((&actif, &version)),
+                |_| panic!("Aucun téléchargement attendu"),
                 |nom, _, cible| {
                     let octets = match nom {
                         "manifeste.json" => &json,
@@ -536,6 +584,7 @@ mod tests {
             (m.sequence, m.version),
             22000,
             Some((&courant, &source)),
+            |_| panic!("Paquet déjà installé"),
             |nom, _, cible| {
                 demandes.push(nom.to_string());
                 cible
@@ -549,12 +598,14 @@ mod tests {
         assert_eq!(demandes, ["manifeste.json", "manifeste.sig"]);
         let essai = |minimum, corrompre: &str| {
             let mut noms = Vec::new();
+            let mut progression = Vec::new();
             let resultat = recevoir(
                 &versions,
                 cle.cles(),
                 (minimum, Version::default()),
                 22000,
                 None,
+                |pct| progression.push(pct),
                 |nom, limite, cible| {
                     let mut contenu = std::fs::read(source.join(nom)).unwrap();
                     if nom == corrompre {
@@ -566,6 +617,8 @@ mod tests {
                     Ok(())
                 },
             );
+            assert!(progression.windows(2).all(|p| p[0] < p[1]));
+            assert_eq!(progression.last() == Some(&100), resultat.is_ok());
             (resultat, noms.len())
         };
         for (minimum, nom, requetes) in [
@@ -588,6 +641,7 @@ mod tests {
             (0, Version::default()),
             22000,
             None,
+            |pct| assert!(pct < 100),
             |nom, _, cible| {
                 demandes.push(nom.to_string());
                 if nom == m.fichiers[1].chemin {
