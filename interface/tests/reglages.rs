@@ -61,10 +61,7 @@ fn reglages_reels_du_bureau() -> Result<(), String> {
     ui.ouvrir_page(Page::Accueil);
     assert_eq!(actions.0.take(), [Commande::PageOuverte(Page::Accueil)]);
 
-    // L'utilisateur avait choisi le thème du système.
-    etat.reglages.apparence = Apparence::Systeme;
-    ui.appliquer(&etat);
-    rendu.avancer(Duration::from_secs(1));
+    // Contraste de la roue par rapport au fond voisin, quel que soit le thème du PC.
     let roue = || -> Result<Vec<u8>, String> {
         let image = fenetre.take_snapshot().map_err(|e| e.to_string())?;
         Ok(image
@@ -72,19 +69,35 @@ fn reglages_reels_du_bureau() -> Result<(), String> {
             .chunks(430)
             .skip(14)
             .take(24)
-            .flat_map(|ligne| ligne[366..394].iter().map(|p| p.g))
+            .flat_map(|ligne| {
+                ligne[366..406]
+                    .iter()
+                    .map(move |p| p.g.abs_diff(ligne[360].g))
+            })
             .collect())
     };
-    appui(390., 26.);
-    rendu.avancer(Duration::from_millis(30));
-    let debut = roue()?;
-    rendu.avancer(Duration::from_millis(75));
-    let milieu = roue()?;
-    assert!(debut.iter().any(|&v| v > 160) && milieu.iter().any(|&v| v > 160));
-    assert_ne!(debut, milieu, "La roue doit tourner après le clic");
-    rendu.avancer(Duration::from_millis(250));
-    assert!(roue()?.iter().all(|&v| v < 160));
-    assert_eq!(actions.0.take(), [Commande::PageOuverte(Page::Reglages)]);
+    for theme in [Apparence::Clair, Apparence::Sombre, Apparence::Systeme] {
+        if ui.fenetre.get_page() == accio_pc_interface::Page::Reglages {
+            ui.ouvrir_page(Page::Accueil);
+            assert_eq!(actions.0.take(), [Commande::PageOuverte(Page::Accueil)]);
+        }
+        etat.reglages.apparence = theme;
+        ui.appliquer(&etat);
+        rendu.avancer(Duration::from_secs(1));
+        appui(390., 26.);
+        rendu.avancer(Duration::from_millis(30));
+        let debut = roue()?;
+        rendu.avancer(Duration::from_millis(75));
+        let milieu = roue()?;
+        assert!(debut.iter().any(|&v| v > 128) && milieu.iter().any(|&v| v > 128));
+        assert_ne!(debut, milieu, "La roue doit tourner après le clic");
+        rendu.avancer(Duration::from_millis(250));
+        assert!(
+            roue()?.iter().all(|&v| v == 0),
+            "Le fond doit redevenir uniforme"
+        );
+        assert_eq!(actions.0.take(), [Commande::PageOuverte(Page::Reglages)]);
+    }
     for scale_factor in [1.0, 1.25, 1.5, 2.0] {
         fenetre.dispatch_event(WindowEvent::ScaleFactorChanged { scale_factor });
         fenetre.set_size(PhysicalSize::new(
