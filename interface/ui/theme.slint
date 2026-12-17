@@ -1,10 +1,11 @@
 // Jetons de la DA d'Accio PC (palette OKLCH 158 de l'appli iPhone, maquette du 2026-12-01).
-// Rendu logiciel de Slint : ni ombre portée, ni dégradé ni découpe sur une forme arrondie.
-// D'où des aplats avec un liseré d'un pixel, comme les contrôles Fluent de Windows 11.
+// Même composition des surfaces dans les deux fenêtres et les aperçus hors écran.
 
 export enum Apparence { sombre, clair, contraste }
 
 export global Palette {
+    pure callback halo(int, int, color, color, float, color) -> image;
+    pure callback contour(float, float, float, float) -> string;
     // Le clic conserve le focus pour les raccourcis. Seul le clavier affiche son repère.
     in property <bool> navigation-clavier: false;
     in property <Apparence> apparence: Apparence.sombre;
@@ -24,21 +25,23 @@ export global Palette {
     out property <color> tertiaire: contraste ? hc-inactif : sombre ? rgba(235, 235, 245, 0.38) : rgba(60, 60, 67, 0.42);
     out property <color> accent: contraste ? hc-accent : sombre ? #43D58F : #097B4C;
     out property <color> encre: contraste ? hc-texte-accent : sombre ? #0F1512 : #ffffff;
-    out property <color> carte: contraste ? hc-fond : sombre ? rgba(255, 255, 255, 0.055) : #ffffff;
-    out property <color> lisere-carte: contraste ? hc-texte : sombre ? rgba(255, 255, 255, 0.07) : rgba(0, 0, 0, 0.05);
-    out property <color> separateur: contraste ? hc-texte : sombre ? rgba(255, 255, 255, 0.08) : rgba(0, 0, 0, 0.07);
-    out property <color> remplissage: contraste ? hc-fond : sombre ? rgba(120, 120, 128, 0.30) : rgba(120, 120, 128, 0.14);
-    out property <color> verre: contraste ? hc-fond : sombre ? rgba(255, 255, 255, 0.11) : rgba(255, 255, 255, 0.85);
-    out property <color> lisere-verre: contraste ? hc-texte : sombre ? rgba(255, 255, 255, 0.16) : rgba(0, 0, 0, 0.08);
+    out property <color> carte: contraste ? hc-fond : sombre ? rgba(188, 226, 205, 0.07) : #ffffff;
+    out property <color> lisere-carte: contraste ? hc-texte : sombre ? rgba(166, 216, 189, 0.13) : rgba(18, 83, 55, 0.11);
+    out property <color> separateur: contraste ? hc-texte : sombre ? rgba(176, 214, 193, 0.10) : rgba(18, 83, 55, 0.10);
+    out property <color> remplissage: contraste ? hc-fond : sombre ? rgba(149, 189, 167, 0.18) : rgba(27, 105, 70, 0.08);
+    out property <color> verre: contraste ? hc-fond : sombre ? rgba(167, 215, 187, 0.13) : rgba(247, 255, 250, 0.89);
+    out property <color> lisere-verre: contraste ? hc-texte : sombre ? rgba(158, 219, 186, 0.22) : rgba(19, 98, 63, 0.19);
     out property <color> rouge: contraste ? hc-texte : sombre ? #FF6961 : #D70015;
-    out property <color> cadre: contraste ? hc-texte : sombre ? rgba(255, 255, 255, 0.10) : rgba(0, 0, 0, 0.14);
+    out property <color> cadre: contraste ? hc-texte : sombre ? rgba(158, 219, 186, 0.15) : rgba(19, 98, 63, 0.16);
     out property <color> lueur: contraste ? transparent : sombre ? rgba(37, 208, 134, 0.22) : rgba(2, 152, 95, 0.13);
     out property <color> lueur2: contraste ? transparent : sombre ? rgba(37, 208, 134, 0.06) : rgba(2, 152, 95, 0.04);
-    out property <color> menu: contraste ? hc-fond : sombre ? #2B2B2B : #F9F9F9;
-    out property <color> menu-survol: contraste ? hc-accent : sombre ? #383838 : #EAEAEA;
+    out property <color> menu: contraste ? hc-fond : sombre ? #222D27 : #F8FCFA;
+    out property <color> menu-survol: contraste ? hc-accent : sombre ? #2A493A : #D8F3E4;
     out property <color> tuile: sombre || contraste ? #EEF3F0 : #ffffff;
-    out property <color> survol: contraste ? transparent : sombre ? rgba(255, 255, 255, 0.06) : rgba(0, 0, 0, 0.04);
-    out property <color> appui: contraste ? transparent : sombre ? rgba(255, 255, 255, 0.10) : rgba(0, 0, 0, 0.07);
+    out property <color> survol: contraste ? transparent : sombre ? rgba(67, 213, 143, 0.13) : rgba(9, 123, 76, 0.09);
+    out property <color> appui: contraste ? transparent : sombre ? rgba(67, 213, 143, 0.22) : rgba(9, 123, 76, 0.16);
+    out property <color> verre-survol: contraste ? hc-fond : sombre ? #244737 : #E0F5EA;
+    out property <color> verre-appui: contraste ? hc-fond : sombre ? #285840 : #CDEAD9;
     out property <color> voile: sombre ? rgba(0, 0, 0, 0.55) : rgba(0, 0, 0, 0.28);
 
     // Foyer

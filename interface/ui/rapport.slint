@@ -1,6 +1,6 @@
 import { PetiteFlamme } from "foyer.slint";
 import { Palette, Police } from "theme.slint";
-import { Bouton, StyleBouton, Defilement, Ligne, LigneInterrupteur, Dialogue, Carte } from "composants.slint";
+import { Surface, Bouton, StyleBouton, Defilement, Ligne, LigneInterrupteur, Dialogue, Carte } from "composants.slint";
 
 export global Rapports {
     in-out property <bool> ouvert;
@@ -96,10 +96,7 @@ export component CadreRapport inherits FocusScope {
                             y: 4px;
                             width: parent.width - 28px;
                             height: parent.height - 18px;
-                            border-radius: 9px;
-                            background: Palette.foyer;
-                            border-width: 1px;
-                            border-color: Palette.cadre;
+                            Surface { rayon: 9px; fond: Palette.foyer; }
                             Image {
                                 x: 6px;
                                 y: 6px;

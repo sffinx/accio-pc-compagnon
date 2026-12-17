@@ -52,6 +52,7 @@ export component Foyer inherits Rectangle {
     // Accès partout coupé : le foyer derrière son mur
     in property <bool> mur: false;
     in property <length> taille: 132px;
+    in property <length> limite-haute: 0px;
     width: taille;
     height: taille;
     accessible-role: none;
@@ -78,15 +79,20 @@ export component Foyer inherits Rectangle {
     property <float> sx: echelle;
     property <float> sy: echelle * vacillement;
 
-    Rectangle {
+    Image {
         property <float> facteur: lueur-pleine ? 4 : 3;
         width: taille * facteur;
-        height: taille * facteur;
+        height: self.width;
         x: (taille - self.width) / 2;
         y: taille * 0.56 - self.height / 2;
         opacity: lueur-pleine ? (anime ? 0.86 + 0.14 * Math.cos(360deg * t-lueur) : 1) : lueur-faible ? 1 : 0;
         animate opacity { duration: Mouvement.moyenne; }
-        background: panne || reparation ? @radial-gradient(circle, couleur-flamme.with-alpha(0.16) 0%, transparent 52%) : lueur-pleine ? @radial-gradient(circle, Palette.lueur 0%, Palette.lueur2 34%, transparent 66%) : @radial-gradient(circle, Palette.lueur2 0%, transparent 60%);
+        property <color> centre: Palette.contraste ? transparent : panne ? Palette.rouge.with-alpha(0.16) : reparation ? #F5973C.with-alpha(0.16) : lueur-pleine ? Palette.lueur : Palette.lueur2;
+        property <length> disponible: root.absolute-position.y + taille * 0.56 - root.limite-haute;
+        source: Palette.halo(round(self.width / 1phx), round(min(disponible, self.height / 2) / 1phx),
+            centre, lueur-pleine && !panne && !reparation ? Palette.lueur2 : #00000000,
+            panne || reparation ? 0.52 : lueur-pleine ? 0.66 : 0.60, Palette.foyer2);
+        image-fit: fill;
     }
     if mur: Path {
         width: taille;

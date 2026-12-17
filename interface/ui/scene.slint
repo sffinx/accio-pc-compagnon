@@ -39,6 +39,7 @@ export component Scene inherits Rectangle {
         HorizontalLayout {
             alignment: center;
             Foyer {
+                limite-haute: root.absolute-position.y;
                 etat: foyer;
                 progression: avancement;
                 mur: mur;

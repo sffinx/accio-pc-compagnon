@@ -1,5 +1,18 @@
 //! Vérifie le raccourci et le masquage au niveau des pixels Slint, sans accès réseau.
-use accio_pc_interface::{FenetreInstallateur, FenetrePrincipale, Rapports, VuePc, rendu::Rendu};
+use accio_pc_interface::{
+    Rapports, VuePc,
+    contrat::{ActionInstallation, Commande, Moteur, MoteurInstallation},
+    liaison::{Interface, InterfaceInstallation},
+    rendu::Rendu,
+};
+
+struct HorsLigne;
+impl Moteur for HorsLigne {
+    fn commande(&self, _: Commande) {}
+}
+impl MoteurInstallation for HorsLigne {
+    fn action(&self, _: ActionInstallation) {}
+}
 use slint::platform::{Key, PointerEventButton, WindowEvent};
 use slint::{ComponentHandle, PhysicalSize};
 use std::cell::Cell;
@@ -18,7 +31,8 @@ fn raccourci(f: &slint::Window) {
 #[test]
 fn rapport_au_clavier_et_capture_sans_nom() -> Result<(), String> {
     let rendu = Rendu::installer()?;
-    let f = FenetrePrincipale::new().map_err(|e| e.to_string())?;
+    let compagnon = Interface::nouvelle(Rc::new(HorsLigne)).map_err(|e| e.to_string())?;
+    let f = &compagnon.fenetre;
     let vues = Rc::new(Cell::new(0));
     let g = f.global::<Rapports>();
     let v = vues.clone();
@@ -62,6 +76,12 @@ fn rapport_au_clavier_et_capture_sans_nom() -> Result<(), String> {
             .take(125)
             .any(|l| l[85..375].iter().any(|p| p.g > 90)),
         "L’aperçu de la capture doit être visible"
+    );
+    // Le libellé et le bouton peuvent rester cliquables même si leur fond est absent.
+    let bouton = image.as_slice()[509 * 458 + 214];
+    assert!(
+        bouton.g > 130 && bouton.g > bouton.r,
+        "Bouton d’envoi invisible"
     );
     let demande = Rc::new(Cell::new(None));
     let envoi = demande.clone();
@@ -110,7 +130,9 @@ fn rapport_au_clavier_et_capture_sans_nom() -> Result<(), String> {
     assert_eq!(g.get_capture().size().width, 0);
     g.set_masquer(false);
     f.hide().map_err(|e| e.to_string())?;
-    let i = FenetreInstallateur::new().map_err(|e| e.to_string())?;
+    let installation =
+        InterfaceInstallation::nouvelle(Rc::new(HorsLigne)).map_err(|e| e.to_string())?;
+    let i = &installation.fenetre;
     let v = vues.clone();
     i.global::<Rapports>()
         .on_preparer(move || v.set(v.get() + 1));

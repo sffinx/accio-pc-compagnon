@@ -58,6 +58,89 @@ fn reglages_reels_du_bureau() -> Result<(), String> {
     clic(126., 570.);
     assert_eq!(actions.0.take(), [Commande::PageOuverte(Page::Acces)]);
     assert_eq!(ui.fenetre.get_page(), accio_pc_interface::Page::Acces);
+    // La lueur se termine sous l’en-tête, même sur une grille fractionnaire.
+    let dossier = std::env::var_os("ACCIO_APERCUS").map(std::path::PathBuf::from);
+    for echelle in [2.0_f32, 1.75, 1.5, 1.25, 1.0] {
+        fenetre.dispatch_event(WindowEvent::ScaleFactorChanged {
+            scale_factor: echelle,
+        });
+        let largeur = (430.0 * echelle).round() as u32;
+        fenetre.set_size(PhysicalSize::new(largeur, (679.0 * echelle).round() as u32));
+        rendu.avancer(Duration::from_secs(1));
+        let echantillon = |nom: &str| -> Result<u8, String> {
+            if let Some(d) = &dossier {
+                rendu.photographier(
+                    430.,
+                    679.,
+                    echelle,
+                    &d.join(format!("retour-{nom}-{echelle}.png")),
+                )?;
+            }
+            let image = fenetre.take_snapshot().map_err(|e| e.to_string())?;
+            let largeur = largeur as usize;
+            let pixel = |x: f32, y: f32| {
+                image.as_slice()[(y * echelle) as usize * largeur + (x * echelle) as usize]
+            };
+            if nom == "normal" {
+                // Le filet suit les deux bords de la carte, sans retrait lié à sa hauteur.
+                for x in [24.0, 405.0] {
+                    assert!(
+                        pixel(x, 290.).g > pixel(16., 290.).g,
+                        "Bord à {x} absent à {echelle}×"
+                    );
+                }
+                let centre = largeur / 2;
+                let moyennes = image
+                    .as_slice()
+                    .chunks_exact(largeur)
+                    .skip((47. * echelle) as usize)
+                    .take((12. * echelle) as usize)
+                    .map(|ligne| {
+                        ligne[centre - 20..centre + 20]
+                            .iter()
+                            .map(|p| u32::from(p.g))
+                            .sum::<u32>() as f32
+                            / 40.
+                    })
+                    .collect::<Vec<_>>();
+                assert!(
+                    moyennes.windows(2).all(|m| (m[0] - m[1]).abs() < 2.0),
+                    "Coupure à {echelle}× : {moyennes:?}"
+                );
+                assert!(pixel(215., 100.).g > pixel(215., 47.).g, "Lueur absente");
+            }
+            let p = pixel(52., 32.);
+            assert!(p.g > p.b && p.b > p.r);
+            Ok(p.g)
+        };
+        let deplacer = |x| {
+            fenetre.dispatch_event(WindowEvent::PointerMoved {
+                position: LogicalPosition::new(x, 32.),
+            });
+            rendu.avancer(Duration::from_millis(150));
+        };
+        deplacer(92.);
+        let normal = echantillon("normal")?;
+        deplacer(42.);
+        let survol = echantillon("survol")?;
+        let button = PointerEventButton::Left;
+        fenetre.dispatch_event(WindowEvent::PointerPressed {
+            position: LogicalPosition::new(42., 32.),
+            button,
+        });
+        rendu.avancer(Duration::from_millis(150));
+        let presse = echantillon("appui")?;
+        deplacer(92.);
+        fenetre.dispatch_event(WindowEvent::PointerReleased {
+            position: LogicalPosition::new(92., 32.),
+            button,
+        });
+        assert!(
+            normal < survol && survol < presse,
+            "{normal}, {survol}, {presse}"
+        );
+        assert_eq!(ui.fenetre.get_page(), accio_pc_interface::Page::Acces);
+    }
     ui.ouvrir_page(Page::Accueil);
     assert_eq!(actions.0.take(), [Commande::PageOuverte(Page::Accueil)]);
 

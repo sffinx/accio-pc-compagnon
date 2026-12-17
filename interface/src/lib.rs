@@ -14,6 +14,7 @@ mod instance;
 pub mod liaison;
 #[cfg(windows)]
 mod notification;
+mod peinture;
 #[cfg(windows)]
 mod preferences;
 #[cfg(windows)]

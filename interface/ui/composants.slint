@@ -16,6 +16,26 @@ export global Tons {
     }
 }
 
+// Une seule silhouette, sans bordure blanche superposée à la zone de survol.
+export component Surface inherits Path {
+    in property <length> rayon;
+    in property <length> filet: Palette.contraste ? 1px : 1phx;
+    in property <color> fond;
+    in property <color> bord: Palette.cadre;
+    width: 100%;
+    height: 100%;
+    // Slint réserve déjà la largeur du trait lors de la mise à l’échelle.
+    // La boîte de vue suit donc l’axe du filet, quelle que soit la hauteur de la carte.
+    viewbox-x: filet / 2px;
+    viewbox-y: filet / 2px;
+    viewbox-width: (self.width - filet) / 1px;
+    viewbox-height: (self.height - filet) / 1px;
+    commands: Palette.contour(self.width / 1px, self.height / 1px, rayon / 1px, filet / 1px);
+    fill: fond;
+    stroke: filet > 0px ? bord : transparent;
+    stroke-width: filet;
+}
+
 // Le focus reste accessible, sans anneau autour du dernier choix à la souris.
 component Anneau inherits Rectangle {
     in property <length> rayon;
@@ -25,9 +45,11 @@ component Anneau inherits Rectangle {
     y: -4px;
     width: largeur + 8px;
     height: hauteur + 8px;
-    border-radius: rayon + 4px;
-    border-width: 2px;
-    border-color: Palette.contraste ? Palette.texte : Palette.accent;
+    Surface {
+        rayon: root.rayon + 4px;
+        filet: 2px;
+        bord: Palette.contraste ? Palette.texte : Palette.accent;
+    }
 }
 
 // Le FocusScope superposé sert au clavier. S’il consomme la première pression,
@@ -51,10 +73,12 @@ export component Bouton inherits Rectangle {
     preferred-width: contenu.preferred-width;
     horizontal-stretch: 0;
     vertical-stretch: 0;
-    border-radius: h / 2;
-    background: principal ? acc : Palette.verre;
-    border-width: principal ? (Palette.contraste ? 2px : 0px) : 1px;
-    border-color: principal ? Palette.texte : Palette.lisere-verre;
+    property <color> fond-normal: principal ? acc : Palette.verre;
+    property <color> fond: !actif || Palette.contraste ? fond-normal
+        : zone.pressed ? (principal ? acc.darker(0.10) : Palette.verre-appui)
+        : zone.has-hover ? (principal ? (Palette.sombre && !sur-tuile ? acc.brighter(0.09) : acc.darker(0.08)) : Palette.verre-survol)
+        : fond-normal;
+    animate fond { duration: Mouvement.appui; }
     opacity: actif ? 1 : 0.4;
     accessible-role: button;
     accessible-label: texte;
@@ -66,16 +90,11 @@ export component Bouton inherits Rectangle {
     }
     forward-focus: fs;
 
-    // Liseré clair du haut, à la manière d'un bouton d'accent Fluent
-    if principal && !Palette.contraste: Rectangle {
-        border-radius: h / 2;
-        border-width: 1px;
-        border-color: #ffffff.with-alpha(0.22);
-    }
-    Rectangle {
-        border-radius: h / 2;
-        background: !actif ? transparent : zone.pressed ? (principal ? #000000.with-alpha(0.10) : Palette.appui) : zone.has-hover ? (principal ? #ffffff.with-alpha(0.12) : Palette.survol) : transparent;
-        animate background { duration: Mouvement.appui; }
+    Surface {
+        rayon: root.h / 2;
+        fond: root.fond;
+        bord: Palette.contraste ? Palette.texte : principal ? root.encre.with-alpha(0.09) : Palette.lisere-verre;
+        filet: Palette.contraste ? 2px : 1phx;
     }
     contenu := HorizontalLayout {
         padding-left: petit ? 14px : 22px;
@@ -137,19 +156,22 @@ export component BoutonIcone inherits Rectangle {
     callback clic();
     width: discret ? 32px : 36px;
     height: self.width;
-    border-radius: self.width / 2;
-    background: discret || sans-verre ? transparent : Palette.verre;
-    border-width: discret || sans-verre ? 0px : 1px;
-    border-color: Palette.lisere-verre;
+    property <bool> nu: discret || sans-verre;
+    property <color> fond: zone.pressed ? (nu ? Palette.appui : Palette.verre-appui)
+        : zone.has-hover ? (nu ? Palette.survol : Palette.verre-survol)
+        : nu ? transparent : Palette.verre;
+    animate fond { duration: Mouvement.appui; }
     accessible-role: button;
     accessible-label: nom;
     accessible-action-default => {
         clic();
     }
     forward-focus: fs;
-    Rectangle {
-        border-radius: parent.border-radius;
-        background: zone.pressed ? Palette.appui : zone.has-hover ? Palette.survol : transparent;
+    Surface {
+        rayon: self.width / 2;
+        fond: root.fond;
+        bord: root.nu ? transparent : Palette.lisere-verre;
+        filet: root.nu ? 0px : Palette.contraste ? 1px : 1phx;
     }
     Icone {
         chemin: chemin;
@@ -192,10 +214,7 @@ export component TitreSection inherits Text {
 }
 
 export component Carte inherits Rectangle {
-    border-radius: 14px;
-    background: Palette.carte;
-    border-width: 1px;
-    border-color: Palette.lisere-carte;
+    Surface { rayon: 14px; fond: Palette.carte; bord: Palette.lisere-carte; }
     VerticalLayout {
         @children
     }
@@ -229,8 +248,8 @@ export component Ligne inherits Rectangle {
     if !premiere: Rectangle {
         x: icone != "" ? 56px : 16px;
         y: 0;
-        width: parent.width - self.x;
-        height: 1px;
+        width: parent.width - self.x - 1phx;
+        height: 1phx;
         background: Palette.separateur;
     }
     Rectangle {
@@ -328,9 +347,11 @@ export component Ligne inherits Rectangle {
         y: 4px;
         width: parent.width - 8px;
         height: parent.height - 8px;
-        border-radius: 10px;
-        border-width: 2px;
-        border-color: Palette.contraste ? Palette.texte : Palette.accent;
+        Surface {
+            rayon: 10px;
+            filet: 2px;
+            bord: Palette.contraste ? Palette.texte : Palette.accent;
+        }
     }
 }
 
@@ -340,10 +361,16 @@ export component Interrupteur inherits Rectangle {
     callback change(bool);
     width: 40px;
     height: 20px;
-    border-radius: 10px;
-    background: actif ? Palette.accent : transparent;
-    border-width: actif ? 0px : 1px;
-    border-color: Palette.second;
+    property <color> fond: actif
+        ? (Palette.contraste ? Palette.accent : zone.pressed ? Palette.accent.darker(0.10)
+            : zone.has-hover ? Palette.accent.brighter(0.06) : Palette.accent)
+        : zone.pressed ? Palette.appui : zone.has-hover ? Palette.survol : transparent;
+    Surface {
+        rayon: 10px;
+        fond: root.fond;
+        filet: actif ? 0px : Palette.contraste ? 1px : 1phx;
+        bord: Palette.second;
+    }
     accessible-role: switch;
     accessible-label: nom;
     accessible-checkable: true;
@@ -352,7 +379,7 @@ export component Interrupteur inherits Rectangle {
         basculer();
     }
     forward-focus: fs;
-    animate background { duration: Mouvement.rapide; }
+    animate fond { duration: Mouvement.rapide; }
     public function basculer() {
         // La valeur affichée reste liée au choix confirmé par son propriétaire.
         change(!actif);
@@ -362,11 +389,10 @@ export component Interrupteur inherits Rectangle {
         y: 3px;
         width: 14px;
         height: 14px;
-        border-radius: 7px;
-        background: actif ? Palette.encre : Palette.second;
+        Surface { rayon: 7px; fond: actif ? Palette.encre : Palette.second; filet: 0px; }
         animate x { duration: Mouvement.rapide; easing: cubic-bezier(0.4, 0, 0.2, 1); }
     }
-    TouchArea {
+    zone := TouchArea {
         mouse-cursor: pointer;
         clicked => {
             fs.focus();
@@ -420,7 +446,7 @@ component LigneMenu inherits Rectangle {
     callback clic();
     height: 34px;
     border-radius: 4px;
-    background: zone.has-hover ? Palette.menu-survol : transparent;
+    background: zone.pressed && !Palette.contraste ? Palette.verre-appui : zone.has-hover ? Palette.menu-survol : transparent;
     accessible-role: button;
     accessible-label: texte;
     accessible-action-default => {
@@ -463,10 +489,12 @@ export component Selecteur inherits Rectangle {
     height: 30px;
     preferred-width: rangee.preferred-width;
     horizontal-stretch: 0;
-    border-radius: 15px;
-    background: Palette.remplissage;
-    border-width: Palette.contraste ? 1px : 0px;
-    border-color: Palette.texte;
+    Surface {
+        rayon: 15px;
+        fond: Palette.contraste ? Palette.remplissage : zone.pressed ? Palette.verre-appui : zone.has-hover ? Palette.verre-survol : Palette.remplissage;
+        bord: Palette.texte;
+        filet: Palette.contraste ? 1px : 0px;
+    }
     accessible-role: combobox;
     accessible-label: nom;
     accessible-value: options[index];
@@ -495,7 +523,7 @@ export component Selecteur inherits Rectangle {
             }
         }
     }
-    TouchArea {
+    zone := TouchArea {
         mouse-cursor: pointer;
         clicked => {
             fs.focus();
@@ -522,10 +550,7 @@ export component Selecteur inherits Rectangle {
         y: root.height + 4px;
         width: max(236px, root.width);
         Rectangle {
-            background: Palette.menu;
-            border-radius: 8px;
-            border-width: 1px;
-            border-color: Palette.cadre;
+            Surface { rayon: 8px; fond: Palette.menu; }
             VerticalLayout {
                 padding: 4px;
                 for o[i] in options: LigneMenu {
@@ -558,10 +583,7 @@ export component MenuActions inherits BoutonIcone {
         y: root.height + 2px;
         width: 236px;
         Rectangle {
-            background: Palette.menu;
-            border-radius: 8px;
-            border-width: 1px;
-            border-color: Palette.cadre;
+            Surface { rayon: 8px; fond: Palette.menu; }
             VerticalLayout {
                 padding: 4px;
                 for e[i] in elements: LigneMenu {
@@ -691,10 +713,12 @@ export component ChampTexte inherits Rectangle {
     in property <string> nom;
     callback valide();
     height: 36px;
-    border-radius: 10px;
-    background: Palette.remplissage;
-    border-width: champ.has-focus ? 2px : (Palette.contraste ? 1px : 0px);
-    border-color: champ.has-focus ? Palette.accent : Palette.texte;
+    Surface {
+        rayon: 10px;
+        fond: Palette.remplissage;
+        filet: champ.has-focus ? 2px : (Palette.contraste ? 1px : 0px);
+        bord: champ.has-focus ? Palette.accent : Palette.texte;
+    }
     forward-focus: champ;
     accessible-role: text-input;
     accessible-label: nom;
@@ -752,10 +776,7 @@ export component Dialogue inherits Rectangle {
     Rectangle {
         width: min(420px, root.width - 48px);
         height: corps.preferred-height;
-        background: Palette.menu;
-        border-radius: 14px;
-        border-width: 1px;
-        border-color: Palette.cadre;
+        Surface { rayon: 14px; fond: Palette.menu; }
         accessible-role: groupbox;
         accessible-label: titre;
         TouchArea { }
@@ -810,10 +831,7 @@ export component Bref inherits Rectangle {
     in property <string> texte;
     height: 40px;
     width: etiquette.preferred-width + 40px;
-    border-radius: 20px;
-    background: Palette.menu;
-    border-width: 1px;
-    border-color: Palette.cadre;
+    Surface { rayon: 20px; fond: Palette.menu; }
     accessible-role: text;
     accessible-label: texte;
     etiquette := Text {

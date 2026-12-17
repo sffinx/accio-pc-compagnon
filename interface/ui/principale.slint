@@ -5,7 +5,7 @@ import { Rapports, CadreRapport } from "rapport.slint";
 import { Palette, Police, Mouvement } from "theme.slint";
 import { Foyer, EtatFoyer, PetiteFlamme } from "foyer.slint";
 import { Icone, Icones } from "icones.slint";
-import { Bouton, BoutonIcone, StyleBouton, Ton, Carte, Ligne, LigneInterrupteur, TitreSection, Selecteur, MenuActions, ElementMenu, EnTete, Defilement, ChampTexte, Dialogue, Bref, Barre, Pastille } from "composants.slint";
+import { Surface, Bouton, BoutonIcone, StyleBouton, Ton, Carte, Ligne, LigneInterrupteur, TitreSection, Selecteur, MenuActions, ElementMenu, EnTete, Defilement, ChampTexte, Dialogue, Bref, Barre, Pastille } from "composants.slint";
 import { Scene, BarreTitre } from "scene.slint";
 
 export enum Page { accueil, association, reglages, acces, licences }
@@ -102,6 +102,7 @@ export global TextesPrincipale {
 
 // Colonne du foyer : nom du PC, état, conséquence, action
 component Heros inherits VerticalLayout {
+    in property <length> limite-haute;
     in property <bool> fermeture;
     in property <VuePc> pc;
     in property <VueAcces> acces;
@@ -127,6 +128,7 @@ component Heros inherits VerticalLayout {
     HorizontalLayout {
         alignment: center;
         Foyer {
+            limite-haute: root.limite-haute;
             etat: foyer;
             mur: !partout && pc.etat == EtatPc.pret;
             taille: taille-foyer;
@@ -340,10 +342,12 @@ component Tuile inherits Rectangle {
     callback nouveau-code();
     width: 320px;
     height: self.width;
-    border-radius: 22px * self.width / 320px;
-    background: Palette.tuile;
-    border-width: Palette.sombre ? 0px : 1px;
-    border-color: #127A4B.with-alpha(0.42);
+    Surface {
+        rayon: 22px * self.width / 320px;
+        fond: Palette.tuile;
+        filet: Palette.sombre ? 0px : 1phx;
+        bord: #127A4B.with-alpha(0.42);
+    }
     accessible-role: image;
     accessible-label: @tr("QR code d'association");
     if !Rapports.masquer && association.etape != EtapeAssociation.preparation: Image {
@@ -941,6 +945,7 @@ export component FenetrePrincipale inherits Window {
                 }
             }
             Heros {
+                limite-haute: root.haut;
                 fermeture: root.fermeture;
                 pc: pc;
                 acces: acces;
@@ -1010,13 +1015,14 @@ export component FenetrePrincipale inherits Window {
                 titre: @tr("Accès partout");
                 revenir => { aller(Page.accueil); }
             }
-            Defilement {
+            zone-acces := Defilement {
                 largeur-max: 500px;
                 VerticalLayout {
                     spacing: 18px;
                     HorizontalLayout {
                         alignment: center;
                         Foyer {
+                            limite-haute: zone-acces.absolute-position.y;
                             taille: 104px;
                             etat: acces.etat == EtatAcces.connexion ? EtatFoyer.recherche : EtatFoyer.allume;
                             mur: acces.etat != EtatAcces.actif && acces.etat != EtatAcces.bientot;

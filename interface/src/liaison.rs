@@ -39,6 +39,7 @@ pub struct Interface {
 impl Interface {
     pub fn nouvelle(moteur: Rc<dyn Moteur>) -> Result<Self, slint::PlatformError> {
         let f = crate::FenetrePrincipale::new()?;
+        crate::peinture::installer(f.global::<crate::Palette>());
         let cache = Rc::new(RefCell::new(Cache {
             etat: None,
             appareils: Vec::new(),
@@ -507,6 +508,7 @@ pub struct InterfaceInstallation {
 impl InterfaceInstallation {
     pub fn nouvelle(moteur: Rc<dyn MoteurInstallation>) -> Result<Self, slint::PlatformError> {
         let f = crate::FenetreInstallateur::new()?;
+        crate::peinture::installer(f.global::<crate::Palette>());
         let etat: Rc<RefCell<Option<c::EtatInstallation>>> = Rc::new(RefCell::new(None));
         {
             let moteur = moteur.clone();
