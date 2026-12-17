@@ -408,7 +408,18 @@ impl Coeur {
     }
 
     pub(crate) fn publier_mise_a_jour(&self, offre: Option<Offre>) {
-        self.modifier(|e| e.mise_a_jour = offre);
+        self.modifier(|e| {
+            // Le reçu sur disque ne connaît pas le processus d’activation en cours.
+            // Seuls sa fin ou le remplacement du service peuvent libérer la réservation.
+            if e.mise_a_jour.as_ref().is_some_and(|o| o.installation) {
+                if let Some(mut actuelle) = offre {
+                    actuelle.installation = true;
+                    e.mise_a_jour = Some(actuelle);
+                }
+            } else {
+                e.mise_a_jour = offre;
+            }
+        });
     }
 
     fn json_etat(etat: &Etat) -> Value {
@@ -2309,6 +2320,32 @@ mod tests {
         assert_eq!(erreur["erreur"], true);
         assert_eq!(erreur["preparation"], false);
         Ok(())
+    }
+
+    #[test]
+    fn relecture_du_recu_ne_termine_pas_une_activation_en_cours() {
+        let c = coeur(Path::new("."));
+        let s = sortie();
+        let offre = Offre {
+            version: "1.0.0".into(),
+            nouvelle: Some("1.0.1".into()),
+            obligatoire: false,
+            erreur: false,
+            ..Offre::indisponible()
+        };
+        let lire =
+            || c.traiter_demande(&json!({"demande":"etat"}), &s)["donnees"]["mise_a_jour"].clone();
+        c.publier_mise_a_jour(Some(Offre {
+            installation: true,
+            ..offre.clone()
+        }));
+        c.publier_mise_a_jour(Some(offre));
+        assert_eq!(lire()["installation"], true);
+        c.publier_mise_a_jour(None);
+        assert_eq!(lire()["installation"], true);
+        c.fin_activation(true);
+        assert_eq!(lire()["installation"], false);
+        assert_eq!(lire()["erreur"], true);
     }
 
     #[test]

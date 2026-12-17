@@ -523,6 +523,11 @@ fn commande(client: &Client, e: &mut EtatApp, c: Commande) -> Result<Option<Bref
     let image =
         nom == "reglages.ecrire" && matches!(params["cle"].as_str(), Some("ecran_pc" | "qualite"));
     let reponse = demander(client, e, nom, params)?;
+    if nom == "mise_a_jour.installer" {
+        // La réponse authentifiée peut précéder l’événement d’état.
+        e.maj.etat = EtatMaj::Installation;
+        e.maj.progression = 0.0;
+    }
     if nom == "reparer" {
         if reponse.get("modifie") == Some(&Value::Bool(false)) {
             retour = Some(Bref::AucuneReparation);
@@ -596,6 +601,26 @@ fn reprendre_recherche(e: &mut EtatApp, internet: Option<bool>) -> bool {
     false
 }
 
+// Le gestionnaire Windows dispose de 30 s pour arrêter le service et 30 s pour le démarrer.
+// Ce délai ne couvre que la coupure du canal, jamais le téléchargement ou le clic seul.
+const DELAI_BASCULE: Duration = Duration::from_secs(60);
+
+fn canal_interrompu(e: &mut EtatApp, depuis: &mut Option<Instant>, maintenant: Instant) -> bool {
+    e.association = None;
+    e.session = None;
+    e.mesures_mobile = None;
+    if e.maj.etat == EtatMaj::Installation {
+        if maintenant.duration_since(*depuis.get_or_insert(maintenant)) < DELAI_BASCULE {
+            e.pc = EtatPc::Demarrage;
+            return true;
+        }
+        e.maj.etat = EtatMaj::Erreur;
+    }
+    *depuis = None;
+    e.pc = EtatPc::Indisponible;
+    false
+}
+
 fn suivre(
     entree: Receiver<Commande>,
     sortie: SyncSender<NotificationUi>,
@@ -603,6 +628,7 @@ fn suivre(
     erreur_compte: bool,
 ) {
     let mut examinee = None;
+    let mut rupture = None;
     let mut verifier = |v: &Value, etat: &EtatApp, bref: &mut Option<Bref>| {
         if erreur_compte || etat.association.is_some() {
             return false;
@@ -630,6 +656,8 @@ fn suivre(
                 demander(&client, &mut etat, "abonner", json!({}))?;
                 let v = demander(&client, &mut etat, "etat", json!({}))?;
                 actualiser(&mut etat, &v)?;
+                // Un nouvel état complet fait autorité, y compris après un retour arrière.
+                rupture = None;
                 let mut bref = None;
                 let mut prochaine_verification = Instant::now();
                 if verifier(&v, &etat, &mut bref) {
@@ -706,11 +734,19 @@ fn suivre(
                 return;
             }
         }
-        etat.pc = EtatPc::Indisponible;
-        etat.association = None;
-        etat.session = None;
-        if sortie.send((Box::new(etat.clone()), None)).is_err() {
+        let premiere = rupture.is_none();
+        let bascule = canal_interrompu(&mut etat, &mut rupture, Instant::now());
+        if (premiere || !bascule) && sortie.send((Box::new(etat.clone()), None)).is_err() {
             return;
+        }
+        if bascule {
+            // Même cadence que la lecture du canal actif. Ne jamais rejouer un clic de maintenance.
+            if let Err(mpsc::RecvTimeoutError::Disconnected) =
+                entree.recv_timeout(Duration::from_millis(100))
+            {
+                return;
+            }
+            continue;
         }
         match entree.recv_timeout(Duration::from_secs(3)) {
             Err(mpsc::RecvTimeoutError::Disconnected) => return,
@@ -791,7 +827,7 @@ fn ouvrir_bureau(association: bool, arriere_plan: bool, erreur_compte: bool) -> 
     // La fenêtre reste utilisable même si Explorer n’a pas encore sa zone de notification.
     let mut icone: Option<crate::notification::Icone> = None;
     let mut derniere_maj = Instant::now();
-    let mut statut = (EtatPc::Demarrage, false, true);
+    let mut statut = crate::notification::Statut::lire(&debut);
     let mut erreur_icone = false;
     let mut masquer = arriere_plan;
     suivi.start(
@@ -807,11 +843,7 @@ fn ouvrir_bureau(association: bool, arriere_plan: bool, erreur_compte: bool) -> 
             }
             let mut modifier = false;
             while let Ok((etat, bref)) = entre.try_recv() {
-                statut = (
-                    etat.pc,
-                    etat.maj.obligatoire,
-                    etat.reglages.icone_notification,
-                );
+                statut = crate::notification::Statut::lire(&etat);
                 modifier = true;
                 apparence.set(etat.reglages.apparence);
                 if let Ok(d) = &diagnostics {
@@ -859,7 +891,7 @@ fn ouvrir_bureau(association: bool, arriere_plan: bool, erreur_compte: bool) -> 
             let (rappel, demande_association) = instance.demandes();
             let demande_association = icone.demande_association() || demande_association;
             if let Some(pause) = icone.demande_pause()
-                && !statut.1
+                && !statut.bloque()
             {
                 canal.commande(if pause {
                     Commande::MettreEnPause
@@ -870,28 +902,28 @@ fn ouvrir_bureau(association: bool, arriere_plan: bool, erreur_compte: bool) -> 
             if rappel || demande_association {
                 masquer = false;
                 icone.ouvrir();
-                if demande_association && !statut.1 {
-                    if statut.0 == EtatPc::Pret {
+                if demande_association && !statut.bloque() {
+                    if statut.pc == EtatPc::Pret {
                         ui.ouvrir_page(Page::Association);
-                    } else if statut.0 == EtatPc::Demarrage {
+                    } else if statut.pc == EtatPc::Demarrage {
                         associer = true;
                     } else {
                         ui.bref(&Bref::ServiceIndisponible);
                     }
                 }
             }
-            if icone.demande_reglages() && !statut.1 {
+            if icone.demande_reglages() && !statut.bloque() {
                 ui.ouvrir_page(Page::Reglages);
             }
             if modifier || derniere_maj.elapsed() >= Duration::from_secs(2) {
-                let echec = icone.afficher(statut.0, statut.1, statut.2).is_err();
+                let echec = icone.afficher(statut).is_err();
                 if masquer && modifier {
-                    if !echec && statut.2 && !statut.1 {
+                    if !echec && statut.actif && !statut.obligatoire {
                         icone.masquer();
                     }
                     masquer = false;
                 }
-                if statut.1 || echec {
+                if statut.obligatoire || echec {
                     icone.retablir_si_masquee();
                 }
                 if echec && !erreur_icone {
@@ -908,6 +940,76 @@ fn ouvrir_bureau(association: bool, arriere_plan: bool, erreur_compte: bool) -> 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn coupure_attendue_puis_nouvelle_version_sans_fausse_panne() -> Result<(), String> {
+        let depart = Instant::now();
+        for obligatoire in [false, true] {
+            let mut e = initial();
+            let mut v = json!({"session":{"active":false},"moteur":{"etat":"pret"},"appareils":[],
+                "mise_a_jour":{"version":"1.0.0","nouvelle":"1.1.0","installation":true,"obligatoire":obligatoire}});
+            actualiser(&mut e, &v)?;
+            let mut depuis = None;
+            for temps in [
+                Duration::ZERO,
+                Duration::from_millis(457),
+                Duration::from_secs(3),
+            ] {
+                assert!(canal_interrompu(&mut e, &mut depuis, depart + temps));
+                assert_eq!(e.pc, EtatPc::Demarrage);
+                assert_eq!(e.maj.etat, EtatMaj::Installation);
+                assert_eq!(e.maj.obligatoire, obligatoire);
+                assert!(!e.autorise(&Commande::Reparer));
+            }
+            v["mise_a_jour"] = json!({"version":"1.1.0","installation":false,"obligatoire":false});
+            actualiser(&mut e, &v)?;
+            assert_eq!(e.pc, EtatPc::Pret);
+            assert_eq!(e.maj.version, "1.1.0");
+            assert_eq!(e.maj.etat, EtatMaj::AJour);
+            assert!(!canal_interrompu(
+                &mut e,
+                &mut depuis,
+                depart + Duration::from_secs(4)
+            ));
+            assert_eq!(e.pc, EtatPc::Indisponible);
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn une_panne_reelle_n_est_pas_masquee() {
+        let depart = Instant::now();
+        let mut depuis = None;
+        let mut e = initial();
+        for phase in [
+            EtatMaj::AJour,
+            EtatMaj::Recherche,
+            EtatMaj::Disponible,
+            EtatMaj::Telechargement,
+            EtatMaj::ApresSession,
+            EtatMaj::Erreur,
+            EtatMaj::HorsLigne,
+        ] {
+            e.maj.etat = phase;
+            assert!(!canal_interrompu(&mut e, &mut depuis, depart));
+            assert_eq!(e.pc, EtatPc::Indisponible);
+        }
+        e.maj.etat = EtatMaj::Installation;
+        assert!(canal_interrompu(&mut e, &mut depuis, depart));
+        assert!(canal_interrompu(
+            &mut e,
+            &mut depuis,
+            depart + DELAI_BASCULE / 2
+        ));
+        assert!(!canal_interrompu(
+            &mut e,
+            &mut depuis,
+            depart + DELAI_BASCULE
+        ));
+        assert_eq!(e.pc, EtatPc::Indisponible);
+        assert_eq!(e.maj.etat, EtatMaj::Erreur);
+        assert!(depuis.is_none());
+    }
 
     #[test]
     fn reprise_uniquement_apres_retour_du_reseau_et_hors_session() {

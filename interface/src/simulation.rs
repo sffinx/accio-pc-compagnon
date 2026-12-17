@@ -827,6 +827,22 @@ pub fn scenarios() -> Vec<Scenario> {
         page(b(), crate::Page::Licences),
     );
 
+    p(
+        "m00-installation-facultative",
+        false,
+        430.0,
+        560.0,
+        accueil(EtatApp {
+            pc: EtatPc::Demarrage,
+            maj: Maj {
+                etat: EtatMaj::Installation,
+                nouvelle: Some("0.2.0".into()),
+                obligatoire: false,
+                ..b().maj
+            },
+            ..b()
+        }),
+    );
     let obligatoire = |etat_maj, progression, pc, session: Option<&str>| {
         accueil(EtatApp {
             pc,

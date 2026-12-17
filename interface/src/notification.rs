@@ -1,5 +1,5 @@
 //! Icône de notification, détenue par le fil de la fenêtre.
-use crate::contrat::EtatPc;
+use crate::contrat::{EtatApp, EtatMaj, EtatPc};
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use std::cell::Cell;
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, WPARAM};
@@ -8,19 +8,64 @@ use windows::core::{PCWSTR, w};
 
 const MESSAGE: u32 = WM_APP + 0x421;
 const ID: usize = 0xacc1;
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) struct Statut {
+    pub pc: EtatPc,
+    pub obligatoire: bool,
+    pub actif: bool,
+    installation: bool,
+}
+
+impl Statut {
+    pub fn lire(app: &EtatApp) -> Self {
+        Self {
+            pc: app.pc,
+            obligatoire: app.maj.obligatoire,
+            actif: app.reglages.icone_notification,
+            installation: app.maj.etat == EtatMaj::Installation,
+        }
+    }
+
+    pub fn bloque(self) -> bool {
+        self.obligatoire || self.installation
+    }
+
+    fn texte(self) -> &'static str {
+        match self.pc {
+            _ if self.installation => "Mise à jour en cours",
+            _ if self.obligatoire => "Mise à jour nécessaire",
+            EtatPc::Session => "En session",
+            EtatPc::Pret => "Prêt",
+            EtatPc::Pause => "En pause",
+            EtatPc::Demarrage => "Démarrage",
+            _ => "Indisponible",
+        }
+    }
+
+    fn illustration(self) -> EtatPc {
+        if self.installation {
+            EtatPc::Demarrage
+        } else if self.obligatoire {
+            EtatPc::Indisponible
+        } else {
+            self.pc
+        }
+    }
+}
+
 thread_local! {
     static RECREER: Cell<bool> = const {Cell::new(false)};
     static MASQUABLE: Cell<bool> = const {Cell::new(false)};
     static REGLAGES: Cell<bool> = const {Cell::new(false)};
     static ASSOCIATION: Cell<bool> = const { Cell::new(false) };
     static PAUSE: Cell<Option<bool>> = const { Cell::new(None) };
-    static STATUT: Cell<(EtatPc, bool)> = const { Cell::new((EtatPc::Demarrage,false)) };
+    static STATUT: Cell<Option<Statut>> = const {Cell::new(None)};
 }
 
 pub struct Icone {
     hwnd: HWND,
     visible: bool,
-    apparence: Option<(EtatPc, bool, bool)>,
+    apparence: Option<(Statut, bool)>,
 }
 
 fn image(etat: EtatPc, clair: bool) -> &'static [u8] {
@@ -36,7 +81,7 @@ fn image(etat: EtatPc, clair: bool) -> &'static [u8] {
     match etat {
         EtatPc::Pret => images!("pret"),
         EtatPc::Session => images!("session"),
-        EtatPc::Pause => images!("pause"),
+        EtatPc::Pause | EtatPc::Demarrage => images!("pause"),
         _ => images!("probleme"),
     }
 }
@@ -128,38 +173,28 @@ impl Icone {
     pub fn demande_reglages(&self) -> bool {
         REGLAGES.with(|r| r.replace(false))
     }
-    pub fn afficher(&mut self, etat: EtatPc, obligatoire: bool, actif: bool) -> Result<(), String> {
-        STATUT.set((etat, obligatoire));
+    pub(super) fn afficher(&mut self, statut: Statut) -> Result<(), String> {
+        STATUT.set(Some(statut));
         let clair = crate::systeme::lire().barre_claire;
         MASQUABLE.set(false);
         if RECREER.with(|r| r.replace(false)) {
             self.visible = false;
             self.apparence = None;
         }
-        if !actif {
+        if !statut.actif {
             if self.visible {
                 self.retirer();
             }
             return Ok(());
         }
-        if self.apparence == Some((etat, clair, obligatoire)) {
-            MASQUABLE.set(self.visible && !obligatoire);
+        if self.apparence == Some((statut, clair)) {
+            MASQUABLE.set(self.visible && !statut.obligatoire);
             return Ok(());
         }
         let mut d = self.donnees();
         d.uCallbackMessage = MESSAGE;
         d.uFlags = NIF_ICON | NIF_TIP | NIF_MESSAGE;
-        let texte = if obligatoire {
-            "Mise à jour nécessaire"
-        } else {
-            match etat {
-                EtatPc::Session => "En session",
-                EtatPc::Pret => "Prêt",
-                EtatPc::Pause => "En pause",
-                EtatPc::Demarrage => "Démarrage",
-                _ => "Indisponible",
-            }
-        };
+        let texte = statut.texte();
         for (c, v) in d
             .szTip
             .iter_mut()
@@ -170,18 +205,7 @@ impl Icone {
         // SÛRETÉ : image embarquée, HICON temporaire copié par le shell, HWND vivant.
         unsafe {
             let t = GetSystemMetrics(SM_CXSMICON);
-            let donnees = png(
-                image(
-                    if obligatoire {
-                        EtatPc::Indisponible
-                    } else {
-                        etat
-                    },
-                    clair,
-                ),
-                t,
-            )
-            .ok_or("Icône illisible.")?;
+            let donnees = png(image(statut.illustration(), clair), t).ok_or("Icône illisible.")?;
             d.hIcon = CreateIconFromResourceEx(donnees, true, 0x00030000, t, t, LR_DEFAULTCOLOR)
                 .map_err(|e| e.to_string())?;
             let ok =
@@ -192,8 +216,8 @@ impl Icone {
             }
         }
         self.visible = true;
-        MASQUABLE.set(!obligatoire);
-        self.apparence = Some((etat, clair, obligatoire));
+        MASQUABLE.set(!statut.obligatoire);
+        self.apparence = Some((statut, clair));
         Ok(())
     }
 
@@ -243,19 +267,16 @@ unsafe extern "system" fn message(
                     let Ok(menu) = CreatePopupMenu() else {
                         return LRESULT(0);
                     };
-                    let (etat, bloque) = STATUT.get();
-                    let titre = match etat {
-                        _ if bloque => w!("Mise à jour nécessaire"),
-                        EtatPc::Pret => w!("Prêt"),
-                        EtatPc::Session => w!("En session"),
-                        EtatPc::Pause => w!("En pause"),
-                        EtatPc::Demarrage => w!("Démarrage"),
-                        _ => w!("Indisponible"),
+                    let Some(statut) = STATUT.get() else {
+                        let _ = DestroyMenu(menu);
+                        return LRESULT(0);
                     };
-                    let _ = AppendMenuW(menu, MF_STRING | MF_GRAYED, 0, titre);
+                    let etat = statut.pc;
+                    let titre = windows::core::HSTRING::from(statut.texte());
+                    let _ = AppendMenuW(menu, MF_STRING | MF_GRAYED, 0, &titre);
                     let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
                     let _ = AppendMenuW(menu, MF_STRING, 1, w!("Ouvrir Accio PC"));
-                    if !bloque {
+                    if !statut.bloque() {
                         if etat == EtatPc::Pret {
                             let _ = AppendMenuW(menu, MF_STRING, 4, w!("Associer un appareil"));
                         }
@@ -314,6 +335,23 @@ unsafe extern "system" fn message(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn une_installation_ne_signale_pas_une_panne_dans_la_barre_des_taches() {
+        let mut e = crate::simulation::etat_base();
+        e.pc = EtatPc::Demarrage;
+        e.maj.etat = EtatMaj::Installation;
+        for obligatoire in [false, true] {
+            e.maj.obligatoire = obligatoire;
+            let s = Statut::lire(&e);
+            assert!(s.bloque());
+            assert_eq!(s.texte(), "Mise à jour en cours");
+            assert_ne!(
+                image(s.illustration(), false),
+                image(EtatPc::Indisponible, false)
+            );
+        }
+    }
+
     #[test]
     fn chaque_taille_existe_dans_les_deux_themes() {
         for etat in [

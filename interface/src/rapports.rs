@@ -386,7 +386,9 @@ impl Suivi {
             EtatPc::Pause => (Domaine::Compagnon, Etat::Pause),
             EtatPc::Reparation => (Domaine::Reparation, Etat::EnCours),
         };
-        if app.maj.etat == EtatMaj::Erreur {
+        if app.maj.etat == EtatMaj::Installation {
+            self.noter(Domaine::MiseAJour, Etat::EnCours, None);
+        } else if app.maj.etat == EtatMaj::Erreur {
             self.noter(Domaine::MiseAJour, Etat::Echec, None);
         } else {
             self.noter(d, e, None);

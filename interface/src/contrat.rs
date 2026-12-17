@@ -247,14 +247,14 @@ pub enum Bref {
 impl EtatApp {
     /// Même règle pour les commandes de la fenêtre et de l'icône.
     pub fn autorise(&self, commande: &Commande) -> bool {
+        if self.maj.etat == EtatMaj::Installation {
+            return matches!(commande, Commande::EnvoyerRapport);
+        }
         if let Commande::Reglage(ReglageModifie::Protection(nouveau)) = commande
             && (!matches!(self.pc, EtatPc::Pret | EtatPc::Pause)
                 || self.session.is_some()
                 || self.reglages.protection != Some(!nouveau)
-                || matches!(
-                    self.maj.etat,
-                    EtatMaj::Telechargement | EtatMaj::Installation
-                ))
+                || self.maj.etat == EtatMaj::Telechargement)
         {
             return false;
         }
@@ -274,10 +274,7 @@ impl EtatApp {
             Commande::InstallerMaj | Commande::Reinitialiser { .. } | Commande::Reparer
         ) && (self.pc == EtatPc::Session
             || self.session.is_some()
-            || matches!(
-                self.maj.etat,
-                EtatMaj::Telechargement | EtatMaj::Installation
-            ))
+            || self.maj.etat == EtatMaj::Telechargement)
         {
             return false;
         }
@@ -498,5 +495,9 @@ mod tests {
         assert!(etat.autorise(&Commande::NouveauCode));
         etat.maj.etat = EtatMaj::Installation;
         assert!(!etat.autorise(&Commande::InstallerMaj));
+        assert!(!etat.autorise(&Commande::RechercherMaj));
+        assert!(!etat.autorise(&Commande::MettreEnPause));
+        assert!(!etat.autorise(&Commande::Desinstaller));
+        assert!(etat.autorise(&Commande::EnvoyerRapport));
     }
 }

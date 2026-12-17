@@ -73,7 +73,9 @@ impl Interface {
 
     /// Nouvel état publié par le moteur
     pub fn appliquer(&self, etat: &c::EtatApp) {
-        if etat.maj.obligatoire && self.fenetre.get_confirmation() != crate::Confirmation::Rapport {
+        if (etat.maj.obligatoire || etat.maj.etat == c::EtatMaj::Installation)
+            && self.fenetre.get_confirmation() != crate::Confirmation::Rapport
+        {
             self.fenetre.set_confirmation(crate::Confirmation::Aucune);
         }
         if etat.pc != c::EtatPc::Session {

@@ -230,11 +230,11 @@ component Actions inherits HorizontalLayout {
             }
         }
     }
-    if !maj.obligatoire && (maj.etat == EtatMaj.telechargement || maj.etat == EtatMaj.installation): VerticalLayout {
+    if !maj.obligatoire && maj.etat == EtatMaj.telechargement: VerticalLayout {
         alignment: center;
         spacing: 5px;
         Text {
-            text: maj.etat == EtatMaj.installation || maj.progression <= 0 ? @tr("Mise à jour…") : @tr("Mise à jour… {} %", round(maj.progression * 100));
+            text: maj.progression <= 0 ? @tr("Mise à jour…") : @tr("Mise à jour… {} %", round(maj.progression * 100));
         font-family: Police.texte;
         font-size: 13px;
         color: Palette.second;
@@ -904,7 +904,7 @@ export component FenetrePrincipale inherits Window {
 
     property <length> haut: barre-simulee ? 40px : 0px;
     property <bool> etroit: root.width < 760px;
-    property <bool> bloque: maj.obligatoire;
+    property <bool> bloque: maj.obligatoire || maj.etat == EtatMaj.installation;
     in-out property <string> saisie;
     property <string> dernier-bref;
     changed bref => {
@@ -1120,7 +1120,7 @@ export component FenetrePrincipale inherits Window {
             }
         }
 
-        // Mise à jour obligatoire : rien d'autre n'est utilisable avant de l'installer
+        // Pendant l’installation, la connexion au service est temporairement interrompue.
         if bloque: Scene {
             property <bool> en-cours: maj.etat == EtatMaj.telechargement || maj.etat == EtatMaj.installation;
             property <bool> preparation: maj.etat == EtatMaj.recherche;
@@ -1129,9 +1129,11 @@ export component FenetrePrincipale inherits Window {
                 preparation || maj.etat == EtatMaj.hors-ligne ? EtatFoyer.recherche : maj.etat == EtatMaj.erreur ? EtatFoyer.panne : EtatFoyer.eteint;
             avancement: maj.progression;
             taille-foyer: 132px;
-            titre: preparation ? @tr("Préparation de la mise à jour…") :
+            titre: maj.etat == EtatMaj.installation ? @tr("Mise à jour en cours") :
+                preparation ? @tr("Préparation de la mise à jour…") :
                 en-cours ? @tr("Mise à jour…") : maj.etat == EtatMaj.erreur ? @tr("Mise à jour interrompue") : @tr("Mise à jour obligatoire");
-            texte: en-cours ? (maj.etat == EtatMaj.installation ? @tr("Installation") : @tr("Téléchargement")) :
+            texte: maj.etat == EtatMaj.installation ? @tr("Accio PC redémarrera automatiquement.") :
+                en-cours ? @tr("Téléchargement") :
                 en-session ? (Rapports.masquer || pc.session == "" ? @tr("La mise à jour sera disponible à la fin de la session à distance.") : @tr("Session en cours sur {}. La mise à jour sera disponible à la fin de la session.", pc.session)) :
                 maj.etat == EtatMaj.erreur ? @tr("La mise à jour a échoué. Réessayez ou envoyez un rapport si le problème persiste.") :
                 maj.etat == EtatMaj.hors-ligne ? @tr("Aucune connexion Internet. La recherche reprendra dès que le PC sera reconnecté.") : @tr("Installez cette version pour continuer à utiliser Accio PC.");
