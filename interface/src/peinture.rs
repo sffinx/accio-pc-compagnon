@@ -59,16 +59,11 @@ fn surface(largeur: i32, hauteur: i32, rayon: f32, filet: f32, fond: Color, bord
     Image::from_rgba8_premultiplied(image)
 }
 
-fn fondu(distance: f32) -> f32 {
-    let t = distance.clamp(0.0, 1.0);
-    t * t * (3.0 - 2.0 * t)
-}
-
-// La charte exprime les positions en fraction du rayon jusqu’au coin du carré.
-// Le bord haut d’une zone défilante peut traverser ce carré. Y ramener doucement
-// la couverture à zéro sans déplacer le centre ni étirer la lueur.
+// Le halo suit une distance radiale continue, jusque sous le titre.
+// Si l’espace manque au-dessus du feu, le rayon vertical se termine au bord
+// de la fenêtre. Aucun masque horizontal ne vient couper les isocouleurs.
 fn halo(cote: i32, haut: i32, centre: Color, milieu: Color, fin: f32, fond: Color) -> Image {
-    if cote <= 0 || centre.alpha() == 0 {
+    if cote <= 0 || haut <= 0 || centre.alpha() == 0 {
         return Image::default();
     }
     let n = cote as u32;
@@ -76,32 +71,42 @@ fn halo(cote: i32, haut: i32, centre: Color, milieu: Color, fin: f32, fond: Colo
     let pixels = image.make_mut_slice();
     let rayon = 0.5 * n as f32;
     let inv = std::f32::consts::FRAC_1_SQRT_2 / rayon;
+    let portee = fin / inv;
+    let nord = (haut as f32).min(portee);
+    // Quand le défilement emporte le feu, la lumière s’éteint progressivement
+    // sur la dernière demi-hauteur du foyer, sans barre au bord de la fenêtre.
+    let visible = (haut as f32 / (rayon * 0.25)).min(1.0);
+    let force = visible * visible * (3.0 - 2.0 * visible);
     let mut profil = [0.0; 4097];
     for (i, valeur) in profil.iter_mut().enumerate() {
         let t = i as f32 / 4096.0 * fin;
-        let a = centre.alpha() as f32;
-        let b = milieu.alpha() as f32;
+        let a = centre.alpha() as f32 * force;
+        let b = milieu.alpha() as f32 * force;
         *valeur = if b == 0.0 {
-            a * (1.0 - t / fin)
+            let u = 1.0 - t / fin;
+            a * u * u * (2.0 - u)
         } else if t <= 0.34 {
             a + (b - a) * (t / 0.34)
         } else {
-            b * (1.0 - (t - 0.34) / (fin - 0.34))
+            let u = (fin - t) / (fin - 0.34);
+            // Raccord de pente nulle au fond et de même pente qu’au milieu.
+            let pente = ((a - b) / 0.34) * (fin - 0.34) / b;
+            b * u * u * ((3.0 - pente) + (pente - 2.0) * u)
         };
     }
     for (y, ligne) in pixels.chunks_exact_mut(n as usize).enumerate() {
         let dy = y as f32 + 0.5 - rayon;
-        let bord = fondu((dy + haut as f32) / (rayon * 0.32));
-        if bord == 0.0 {
+        if dy <= -(haut as f32) {
             continue;
         }
+        let dy = if dy < 0.0 { dy * portee / nord } else { dy };
         for (x, pixel) in ligne.iter_mut().enumerate() {
             let dx = x as f32 + 0.5 - rayon;
             let t = (dx * dx + dy * dy).sqrt() * inv;
             if t >= fin {
                 continue;
             }
-            let a = profil[(t * (4096.0 / fin) + 0.5) as usize] * bord;
+            let a = profil[(t * (4096.0 / fin) + 0.5) as usize];
             // Phase spatiale fixe, commune à iOS. Pas de scintillement à chaque respiration.
             let phase = (4398 * x + 383 * y) & 65535;
             let seuil = (((phase * 13563) >> 16) & 255) as f32 / 256.0;

@@ -58,7 +58,7 @@ fn reglages_reels_du_bureau() -> Result<(), String> {
     clic(126., 570.);
     assert_eq!(actions.0.take(), [Commande::PageOuverte(Page::Acces)]);
     assert_eq!(ui.fenetre.get_page(), accio_pc_interface::Page::Acces);
-    // La lueur se termine sous l’en-tête, même sur une grille fractionnaire.
+    // La lueur traverse l’en-tête, même sur une grille fractionnaire.
     let dossier = std::env::var_os("ACCIO_APERCUS").map(std::path::PathBuf::from);
     for echelle in [2.0_f32, 1.75, 1.5, 1.25, 1.0] {
         fenetre.dispatch_event(WindowEvent::ScaleFactorChanged {
@@ -107,6 +107,19 @@ fn reglages_reels_du_bureau() -> Result<(), String> {
                     moyennes.windows(2).all(|m| (m[0] - m[1]).abs() < 2.0),
                     "Coupure à {echelle}× : {moyennes:?}"
                 );
+                // Le sommet de la lueur passe derrière le titre. Ses courbes
+                // de même intensité doivent remonter vers le centre, sans méplat.
+                let vert = |x: f32, y: f32| {
+                    (0..11)
+                        .map(|i| u32::from(pixel(x - 5. + i as f32, y).g))
+                        .sum::<u32>() as f32
+                        / 11.
+                };
+                let seuil = vert(215., 0.) + 5.;
+                let debut = |x| (1..110).find(|y| vert(x, *y as f32) >= seuil);
+                let centre = debut(215.).ok_or("Lueur absente")?;
+                let flanc = debut(279.).ok_or("Flanc absent")?;
+                assert!(centre < 50 && centre < flanc, "Lueur aplatie à {echelle}×");
                 assert!(pixel(215., 100.).g > pixel(215., 47.).g, "Lueur absente");
             }
             let p = pixel(52., 32.);

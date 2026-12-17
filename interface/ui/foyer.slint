@@ -45,7 +45,33 @@ export component PetiteFlamme inherits Rectangle {
     }
 }
 
+// Une seule lueur par foyer. Lorsqu’un en-tête précède la zone de défilement,
+// elle est dessinée sous les deux surfaces et suit la position réelle du foyer.
+export component Lueur inherits Image {
+    in property <EtatFoyer> etat;
+    in property <bool> mur;
+    in property <length> taille;
+    in property <length> disponible;
+    property <bool> panne: etat == EtatFoyer.panne;
+    property <bool> reparation: etat == EtatFoyer.reparation;
+    property <bool> lueur-pleine: panne || reparation || (etat == EtatFoyer.allume && !mur) || etat == EtatFoyer.session;
+    property <bool> lueur-faible: etat == EtatFoyer.progression || (etat == EtatFoyer.allume && mur);
+    property <bool> anime: Mouvement.vivant && !Mouvement.reduit;
+    property <float> t-lueur: anime ? Math.mod(animation-tick() / 1ms, 2200) / 2200 : 0;
+    property <float> facteur: lueur-pleine ? 4 : 3;
+    width: taille * facteur;
+    height: self.width;
+    opacity: lueur-pleine ? (anime ? 0.86 + 0.14 * Math.cos(360deg * t-lueur) : 1) : lueur-faible ? 1 : 0;
+    animate opacity { duration: Mouvement.moyenne; }
+    property <color> centre: Palette.contraste ? transparent : panne ? Palette.rouge.with-alpha(0.16) : reparation ? #F5973C.with-alpha(0.16) : lueur-pleine ? Palette.lueur : Palette.lueur2;
+    source: Palette.halo(round(self.width / 1phx), round(min(disponible, self.height / 2) / 1phx),
+        centre, lueur-pleine && !panne && !reparation ? Palette.lueur2 : #00000000,
+        panne || reparation ? 0.52 : lueur-pleine ? 0.66 : 0.60, Palette.foyer2);
+    image-fit: fill;
+}
+
 export component Foyer inherits Rectangle {
+    in property <bool> lueur-separee: false;
     in property <EtatFoyer> etat: EtatFoyer.eteint;
     // De 0 à 1, pour l'installation et les mises à jour
     in property <float> progression: 0;
@@ -69,30 +95,19 @@ export component Foyer inherits Rectangle {
     property <color> couleur-flamme: panne ? Palette.rouge : reparation ? #F5973C : etat == EtatFoyer.non-associe ? Palette.braise : Palette.flamme;
     animate couleur-flamme { duration: Mouvement.moyenne; }
     property <color> couleur-braise: etat == EtatFoyer.dormant ? Palette.braise-froide : etat == EtatFoyer.eteint ? Palette.braise : Palette.braise-recherche;
-    // Lueur : pleine quand le feu brûle, faible pendant l'installation ou derrière le mur
-    property <bool> lueur-pleine: panne || reparation || (etat == EtatFoyer.allume && !mur) || etat == EtatFoyer.session;
-    property <bool> lueur-faible: etat == EtatFoyer.progression || (etat == EtatFoyer.allume && mur);
     property <bool> anime: Mouvement.vivant && !Mouvement.reduit && allumee && etat != EtatFoyer.non-associe;
     property <float> t-flamme: anime ? Math.mod(animation-tick() / 1ms, 1600) / 1600 : 0;
-    property <float> t-lueur: anime ? Math.mod(animation-tick() / 1ms, 2200) / 2200 : 0;
     property <float> vacillement: anime ? 1 + (reparation ? 0.07 : 0.03) * Math.sin(360deg * t-flamme) + 0.012 * Math.sin(1080deg * t-flamme + 60deg) : 1;
     property <float> sx: echelle;
     property <float> sy: echelle * vacillement;
 
-    Image {
-        property <float> facteur: lueur-pleine ? 4 : 3;
-        width: taille * facteur;
-        height: self.width;
-        x: (taille - self.width) / 2;
-        y: taille * 0.56 - self.height / 2;
-        opacity: lueur-pleine ? (anime ? 0.86 + 0.14 * Math.cos(360deg * t-lueur) : 1) : lueur-faible ? 1 : 0;
-        animate opacity { duration: Mouvement.moyenne; }
-        property <color> centre: Palette.contraste ? transparent : panne ? Palette.rouge.with-alpha(0.16) : reparation ? #F5973C.with-alpha(0.16) : lueur-pleine ? Palette.lueur : Palette.lueur2;
-        property <length> disponible: root.absolute-position.y + taille * 0.56 - root.limite-haute;
-        source: Palette.halo(round(self.width / 1phx), round(min(disponible, self.height / 2) / 1phx),
-            centre, lueur-pleine && !panne && !reparation ? Palette.lueur2 : #00000000,
-            panne || reparation ? 0.52 : lueur-pleine ? 0.66 : 0.60, Palette.foyer2);
-        image-fit: fill;
+    if !lueur-separee: Lueur {
+        taille: root.taille;
+        etat: root.etat;
+        mur: root.mur;
+        disponible: root.absolute-position.y + root.taille * 0.56 - root.limite-haute;
+        x: (root.taille - self.width) / 2;
+        y: root.taille * 0.56 - self.height / 2;
     }
     if mur: Path {
         width: taille;

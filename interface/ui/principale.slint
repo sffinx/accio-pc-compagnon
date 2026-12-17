@@ -3,7 +3,7 @@ import { Rapports, CadreRapport } from "rapport.slint";
 // réglages, licences, mise à jour obligatoire. L'état complet arrive du moteur ; l'interface l'affiche.
 
 import { Palette, Police, Mouvement } from "theme.slint";
-import { Foyer, EtatFoyer, PetiteFlamme } from "foyer.slint";
+import { Foyer, Lueur, EtatFoyer, PetiteFlamme } from "foyer.slint";
 import { Icone, Icones } from "icones.slint";
 import { Surface, Bouton, BoutonIcone, StyleBouton, Ton, Carte, Ligne, LigneInterrupteur, TitreSection, Selecteur, MenuActions, ElementMenu, EnTete, Defilement, ChampTexte, Dialogue, Bref, Barre, Pastille } from "composants.slint";
 import { Scene, BarreTitre } from "scene.slint";
@@ -1010,41 +1010,51 @@ export component FenetrePrincipale inherits Window {
                 }
             }
         }
-        if !bloque && page == Page.acces: VerticalLayout {
-            EnTete {
-                titre: @tr("Accès partout");
-                revenir => { aller(Page.accueil); }
+        if !bloque && page == Page.acces: Rectangle {
+            Lueur {
+                taille: brasier.taille;
+                etat: brasier.etat;
+                mur: brasier.mur;
+                disponible: brasier.absolute-position.y - root.haut + brasier.taille * 0.56;
+                x: (parent.width - self.width) / 2;
+                y: self.disponible - self.height / 2;
             }
-            zone-acces := Defilement {
-                largeur-max: 500px;
-                VerticalLayout {
-                    spacing: 18px;
-                    HorizontalLayout {
-                        alignment: center;
-                        Foyer {
-                            limite-haute: zone-acces.absolute-position.y;
-                            taille: 104px;
-                            etat: acces.etat == EtatAcces.connexion ? EtatFoyer.recherche : EtatFoyer.allume;
-                            mur: acces.etat != EtatAcces.actif && acces.etat != EtatAcces.bientot;
+            VerticalLayout {
+                EnTete {
+                    titre: @tr("Accès partout");
+                    revenir => { aller(Page.accueil); }
+                }
+                Defilement {
+                    largeur-max: 500px;
+                    VerticalLayout {
+                        spacing: 18px;
+                        HorizontalLayout {
+                            alignment: center;
+                            brasier := Foyer {
+                                lueur-separee: true;
+                                taille: 104px;
+                                etat: acces.etat == EtatAcces.connexion ? EtatFoyer.recherche : EtatFoyer.allume;
+                                mur: acces.etat != EtatAcces.actif && acces.etat != EtatAcces.bientot;
+                            }
                         }
-                    }
-                    Text {
-                        text: acces.etat == EtatAcces.actif || acces.etat == EtatAcces.bientot
-                            ? @tr("Accessible à distance") : acces.etat == EtatAcces.desactive
-                            ? @tr("Réseau local uniquement") : TextesPrincipale.acces(acces);
-                        color: acces.etat == EtatAcces.actif ? Palette.accent : Palette.texte;
-                        font-family: Police.titre;
-                        font-weight: 600;
-                        font-size: 20px;
-                        wrap: word-wrap;
-                        horizontal-alignment: center;
-                    }
-                    GestionAcces {
-                        unique: true;
-                        acces: root.acces;
-                        activer-acces => { root.activer-acces(); }
-                        prolonger-acces => { root.prolonger-acces(); }
-                        fermer-acces => { confirmation = Confirmation.deconnecter; }
+                        Text {
+                            text: acces.etat == EtatAcces.actif || acces.etat == EtatAcces.bientot
+                                ? @tr("Accessible à distance") : acces.etat == EtatAcces.desactive
+                                ? @tr("Réseau local uniquement") : TextesPrincipale.acces(acces);
+                            color: acces.etat == EtatAcces.actif ? Palette.accent : Palette.texte;
+                            font-family: Police.titre;
+                            font-weight: 600;
+                            font-size: 20px;
+                            wrap: word-wrap;
+                            horizontal-alignment: center;
+                        }
+                        GestionAcces {
+                            unique: true;
+                            acces: root.acces;
+                            activer-acces => { root.activer-acces(); }
+                            prolonger-acces => { root.prolonger-acces(); }
+                            fermer-acces => { confirmation = Confirmation.deconnecter; }
+                        }
                     }
                 }
             }
