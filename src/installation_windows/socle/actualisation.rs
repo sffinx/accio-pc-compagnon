@@ -120,6 +120,9 @@ fn offre_dans(
             let paquet = PaquetVerifie::lire_recu(&cache, cles, windows)?;
             if !paquet.ancien_format() && paquet.manifeste().sequence > m.sequence {
                 let nouveau = paquet.manifeste();
+                if nouveau.source_mise_a_jour != m.source_mise_a_jour {
+                    return Err("Le reçu provient d’un autre canal de mise à jour.".into());
+                }
                 if nouveau.version < m.version {
                     return Err("Version antérieure dans le cache.".into());
                 }
@@ -418,7 +421,7 @@ pub(super) fn depuis_installateur(
         crate::mises_a_jour::telechargement::memoriser(&cache, paquet, cles, windows)?;
         paquet.preparer_version(source, &cache)?;
     }
-    let resultat = activer_avec_accord(lieux, cles, accord)?;
+    let resultat = activer_avec_accord(lieux, cles, Some((paquet, accord)))?;
     let apres = Etat::lire(&versions.join("installation.json"))?;
     if apres.sequence != m.sequence || apres.transition.is_some() {
         return Err(resultat.into());
@@ -436,7 +439,7 @@ fn activer_sous_verrou(
 fn activer_avec_accord(
     lieux: &dossiers::Emplacements,
     cles: ClesPublication<'_>,
-    accord: Option<&str>,
+    installateur: Option<(&PaquetVerifie, Option<&str>)>,
 ) -> Result<&'static str, String> {
     let versions = lieux.programmes.join("Versions");
     let inventaire = versions.join("installation.json");
@@ -456,6 +459,18 @@ fn activer_avec_accord(
     let cache = versions.join("Telechargements");
     fichiers::ordinaire(&cache, true)?;
     let nouvelle = PaquetVerifie::lire_recu(&cache, cles, windows)?;
+    // Seule la mise à niveau explicite par l’EXE peut changer de canal.
+    // Le reçu doit alors être exactement celui du paquet présenté à l’utilisateur.
+    let accord = match installateur {
+        Some((paquet, accord)) if paquet.recu() == nouvelle.recu() => accord,
+        Some(_) => return Err("Le reçu diffère du paquet de l’installateur.".into()),
+        None if ancienne.manifeste().source_mise_a_jour
+            != nouvelle.manifeste().source_mise_a_jour =>
+        {
+            return Err("Le changement de canal nécessite l’installateur.".into());
+        }
+        None => None,
+    };
     let sequence = nouvelle.manifeste().sequence;
     if sequence == etat.sequence && etat.transition.is_none() {
         nouvelle.verifier_version(&versions.join(sequence.to_string()))?;
@@ -752,6 +767,11 @@ mod tests {
         assert_eq!(lire()?.nouvelle, None);
         m.sequence += 1;
         m.version = Version(0, 3, 0);
+        let mut autre = m.clone();
+        autre.source_mise_a_jour = Some("https://example.invalid/autre".into());
+        autre.version_minimale = Some(autre.version);
+        installer_recu(&autre)?;
+        assert!(lire().is_err());
         for (minimum, obligatoire) in [
             (None, false),
             (Some(Version(0, 2, 0)), false),

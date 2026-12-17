@@ -124,11 +124,15 @@ fn recevoir(
         windows,
     )?;
     let annonce = paquet.manifeste();
+    if let Some((courant, _)) = installe
+        && courant.manifeste().source_mise_a_jour != annonce.source_mise_a_jour
+    {
+        return Err("Cette mise à jour appartient à un autre canal.".into());
+    }
     if let Some((courant, chemin)) = installe
         && annonce.sequence < courant.manifeste().sequence
         && annonce.version < courant.manifeste().version
         && annonce.source_mise_a_jour.is_some()
-        && annonce.source_mise_a_jour == courant.manifeste().source_mise_a_jour
     {
         return Ok(chemin.to_path_buf());
     }
@@ -315,9 +319,14 @@ pub fn preparer(adresse: &str) -> Result<PathBuf, String> {
     let lieux = dossiers::Emplacements::systeme(false)?;
     let _verrou = socle::verrou(&lieux)?;
     let versions = lieux.programmes.join("Versions");
-    let minimum = socle::version_installee(&versions, windows)?;
+    let actif = socle::version_installee(&versions, windows)?;
+    let m = actif.manifeste();
+    if m.source_mise_a_jour.as_deref() != Some(adresse) {
+        return Err("L’adresse ne correspond pas au canal signé de cette installation.".into());
+    }
+    let dossier = versions.join(m.sequence.to_string());
     let cache = socle::cache_telechargement(&versions)?;
-    charger(adresse, &cache, CLES, minimum, windows, None, |_| {})
+    depuis_installation(&actif, &dossier, &cache, 0, windows, CLES, |_| {})
 }
 
 /// Pour le service, l’adresse et la version proviennent du même manifeste vérifié.
@@ -557,6 +566,14 @@ mod tests {
         assert_eq!(interroger(&annonce, false)?, version);
         assert!(interroger(&annonce, true).is_err());
         annonce.source_mise_a_jour = Some("https://example.invalid/autre".into());
+        assert!(interroger(&annonce, false).is_err());
+        // La même autorité signe les deux éditions. Une annonce plus récente,
+        // même obligatoire, doit être refusée avant le premier fichier ou reçu.
+        annonce.sequence = m.sequence + 1;
+        annonce.version = Version(1, 0, 0);
+        annonce.version_minimale = Some(annonce.version);
+        assert!(interroger(&annonce, false).is_err());
+        annonce.source_mise_a_jour = None;
         assert!(interroger(&annonce, false).is_err());
         assert_eq!(std::fs::read_dir(cache).unwrap().count(), 0);
         std::fs::remove_dir_all(racine).map_err(|e| e.to_string())

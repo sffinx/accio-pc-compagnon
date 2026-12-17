@@ -127,7 +127,7 @@ impl Etat {
     }
 }
 
-pub(crate) fn version_installee(versions: &Path, windows: u32) -> Result<(u64, Version), String> {
+pub(crate) fn version_installee(versions: &Path, windows: u32) -> Result<PaquetVerifie, String> {
     let etat = Etat::lire(&versions.join("installation.json"))?;
     etat.verifier_installation_complete()?;
     let dossier = versions.join(etat.sequence.to_string());
@@ -136,7 +136,7 @@ pub(crate) fn version_installee(versions: &Path, windows: u32) -> Result<(u64, V
     if paquet.manifeste().sequence != etat.sequence {
         return Err("Séquence du manifeste installé différente de l'inventaire.".into());
     }
-    Ok((etat.sequence, paquet.manifeste().version))
+    Ok(paquet)
 }
 
 // Le verrou du socle protège le reçu et la création du cache entre deux processus.
