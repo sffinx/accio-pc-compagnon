@@ -1,3 +1,4 @@
+import { Rapports, CadreRapport } from "rapport.slint";
 // Fenêtre de l'installateur : installation, mise à jour, réparation et désinstallation.
 // Une seule autorisation de Windows, au début. Tous les écrans sont décrits dans docs/interface.md.
 
@@ -54,6 +55,8 @@ export struct VueInstallation {
     // Étape en cours, en un mot : Préparation, Moteur d'image, Écran virtuel, Réseau, Démarrage
     etape: string,
     progression: float,
+    disque: bool,
+    mode-s: bool,
     // Faux pendant l'écriture des pilotes
     annulable: bool,
     // Écran « message » : erreur, incompatibilité, espace insuffisant…
@@ -75,16 +78,16 @@ export global TextesInstallation {
         return m == ModeInstallation.mise-a-jour ? @tr("Mise à jour d'Accio PC") : m == ModeInstallation.reparation ? @tr("Réparation d'Accio PC") : m == ModeInstallation.desinstallation ? @tr("Désinstallation d'Accio PC") : @tr("Installation d'Accio PC");
     }
     public pure function action(a: ActionInstallation, v: VueInstallation) -> string {
-        return a == ActionInstallation.fermer ? @tr("Fermer") : a == ActionInstallation.reessayer ? @tr("Réessayer") : a == ActionInstallation.envoyer-rapport ? (v.rapport-envoye ? @tr("Rapport envoyé") : @tr("Envoyer un rapport")) : a == ActionInstallation.redemarrer ? @tr("Redémarrer") : a == ActionInstallation.plus-tard ? @tr("Plus tard") : a == ActionInstallation.ouvrir ? @tr("Ouvrir") : a == ActionInstallation.reparer ? @tr("Réparer") : a == ActionInstallation.installer ? @tr("Installer") : a == ActionInstallation.associer ? @tr("Associer mon iPhone") : a == ActionInstallation.desinstaller ? @tr("Désinstaller") : a == ActionInstallation.annuler ? @tr("Annuler") : "";
+        return a == ActionInstallation.fermer ? @tr("Fermer") : a == ActionInstallation.reessayer ? @tr("Réessayer") : a == ActionInstallation.envoyer-rapport ? (v.rapport-envoye ? @tr("Rapport envoyé") : @tr("Envoyer un rapport")) : a == ActionInstallation.redemarrer ? @tr("Redémarrer maintenant") : a == ActionInstallation.plus-tard ? @tr("Plus tard") : a == ActionInstallation.ouvrir ? @tr("Ouvrir Accio PC") : a == ActionInstallation.reparer ? @tr("Réparer") : a == ActionInstallation.installer ? @tr("Installer") : a == ActionInstallation.associer ? @tr("Associer un appareil") : a == ActionInstallation.desinstaller ? @tr("Désinstaller") : a == ActionInstallation.annuler ? @tr("Annuler") : "";
     }
     public pure function en-cours(m: ModeInstallation) -> string {
         return m == ModeInstallation.mise-a-jour ? @tr("Mise à jour…") : m == ModeInstallation.reparation ? @tr("Réparation…") : m == ModeInstallation.desinstallation ? @tr("Désinstallation…") : @tr("Installation…");
     }
     public pure function refus(m: ModeInstallation) -> string {
-        return m == ModeInstallation.mise-a-jour ? @tr("Sans elle, Accio PC ne peut pas se mettre à jour.") : m == ModeInstallation.reparation ? @tr("Sans elle, Accio PC ne peut pas être réparé.") : m == ModeInstallation.desinstallation ? @tr("Sans elle, Accio PC ne peut pas être désinstallé.") : @tr("Sans elle, Accio PC ne peut pas s'installer.");
+        return m == ModeInstallation.mise-a-jour ? @tr("L’autorisation n’a pas été accordée. Elle est nécessaire pour mettre à jour Accio PC.") : m == ModeInstallation.reparation ? @tr("L’autorisation n’a pas été accordée. Elle est nécessaire pour réparer Accio PC.") : m == ModeInstallation.desinstallation ? @tr("L’autorisation n’a pas été accordée. Elle est nécessaire pour désinstaller Accio PC.") : @tr("L’autorisation n’a pas été accordée. Elle est nécessaire pour installer Accio PC.");
     }
     public pure function coupure(session: string) -> string {
-        return session == "" ? "" : @tr("Attends la fin de la session sur {}.", session);
+        return session == "" ? "" : Rapports.masquer ? @tr("Session en cours") : @tr("Une session à distance est en cours sur {}. Termine la session pour continuer.", session);
     }
 }
 
@@ -95,12 +98,14 @@ export component FenetreInstallateur inherits Window {
         taille: "410 Mo",
     };
     in property <string> texte-licences;
+    in property <string> versions;
     // Images de contrôle : barre de titre dessinée (la vraie fenêtre garde celle de Windows)
     in property <bool> barre-simulee: false;
     in-out property <bool> garder-appareils: false;
     in-out property <bool> licences-ouvertes: false;
     // Une action choisie par l'utilisateur ; le moteur d'installation décide de la suite
     callback action(ActionInstallation);
+    callback parametres(bool);
 
     title: TextesInstallation.titre-fenetre(vue.mode);
     preferred-width: 600px;
@@ -120,7 +125,7 @@ export component FenetreInstallateur inherits Window {
         agrandir: false;
     }
 
-    Rectangle {
+    CadreRapport {
         y: haut;
         height: root.height - haut;
 
@@ -131,11 +136,11 @@ export component FenetreInstallateur inherits Window {
         if !licences-ouvertes && vue.ecran == EcranInstallation.bienvenue: Rectangle {
             Scene {
                 foyer: vue.mode == ModeInstallation.installation ? EtatFoyer.eteint : EtatFoyer.allume;
-                titre: "Accio PC";
+                titre: vue.mode == ModeInstallation.mise-a-jour ? @tr("Mise à jour d’Accio PC") : vue.mode == ModeInstallation.reparation ? @tr("Réparation d’Accio PC") : @tr("Installer Accio PC");
                 texte: TextesInstallation.coupure(vue.session);
                 actif1: vue.session == "";
                 action1: vue.mode == ModeInstallation.mise-a-jour ? @tr("Mettre à jour") : vue.mode == ModeInstallation.reparation ? @tr("Réparer") : @tr("Installer");
-                note: vue.taille == "" ? @tr("Windows va demander ton accord.") : @tr("Windows va demander ton accord. {}.", vue.taille);
+                note: vue.taille == "" ? @tr("Une autorisation administrateur est nécessaire.") : @tr("Une autorisation administrateur est nécessaire.\nEspace disque requis : {}", vue.taille);
                 clic1 => {
                     action(vue.mode == ModeInstallation.mise-a-jour ? ActionInstallation.installer : vue.mode == ModeInstallation.reparation ? ActionInstallation.reparer : ActionInstallation.installer);
                 }
@@ -145,12 +150,12 @@ export component FenetreInstallateur inherits Window {
                 height: 16px;
                 alignment: center;
                 Text {
-                    text: vue.mode == ModeInstallation.mise-a-jour ? @tr("En mettant à jour, tu acceptes les ") : @tr("En installant, tu acceptes les ");
+                    text: @tr("En poursuivant, tu acceptes les ");
                     font-size: 12px;
                     color: Palette.tertiaire;
                 }
                 lien := Text {
-                    text: @tr("conditions et licences");
+                    text: @tr("conditions d’utilisation et les licences");
                     font-size: 12px;
                     color: zone-lien.has-hover ? Palette.texte : Palette.second;
                     accessible-role: button;
@@ -175,10 +180,10 @@ export component FenetreInstallateur inherits Window {
         if !licences-ouvertes && vue.ecran == EcranInstallation.accord-certificat: Scene {
             foyer: EtatFoyer.allume;
             taille-foyer: 80px;
-            titre: @tr("Autoriser l’écran virtuel ?");
-            texte: @tr("Windows fera confiance, sur tout ce PC, aux logiciels signés avec le certificat du pilote AccioVDD.");
-            texte2: @tr("Cet accord couvre aussi le renouvellement du certificat par les mises à jour signées d’Accio PC.");
-            action1: @tr("J’accepte");
+            titre: @tr("Autoriser le pilote d’affichage virtuel");
+            texte: @tr("Accio PC utilise ce pilote pour créer des écrans virtuels. Pour cette version alpha, Windows doit ajouter un certificat de confiance valable sur tout le PC pour les logiciels signés avec ce certificat.");
+            texte2: @tr("Ton accord couvre aussi le renouvellement du certificat lors des mises à jour signées d’Accio PC.");
+            action1: @tr("Autoriser");
             action2: @tr("Annuler");
             clic1 => { action(ActionInstallation.accepter-certificat); }
             clic2 => { action(ActionInstallation.fermer); }
@@ -186,18 +191,18 @@ export component FenetreInstallateur inherits Window {
         if !licences-ouvertes && vue.ecran == EcranInstallation.accord-politique: Scene {
             foyer: EtatFoyer.allume;
             taille-foyer: 80px;
-            titre: @tr("App Control");
-            texte: @tr("Cette politique facultative autorise Accio PC et peut bloquer d’autres applications pour tous les utilisateurs du PC.");
-            texte2: @tr("La politique reste active après redémarrage.");
+            titre: @tr("Compatibilité avec la sécurité Windows");
+            texte: @tr("En mode Évaluation de Smart App Control, tu peux ajouter une règle App Control distincte pour la version alpha d’Accio PC. Elle ne modifie pas Smart App Control.");
+            texte2: @tr("Cette règle s’applique à tous les utilisateurs, peut bloquer d’autres applications et reste active après redémarrage.");
             action1: @tr("Continuer sans");
-            action2: @tr("Activer");
+            action2: @tr("Autoriser");
             clic1 => { action(ActionInstallation.sans-politique); }
             clic2 => { action(ActionInstallation.avec-politique); }
         }
         if !licences-ouvertes && vue.ecran == EcranInstallation.attente-session: Scene {
             foyer: EtatFoyer.allume;
-            titre: @tr("Session en cours");
-            texte: TextesInstallation.coupure(vue.session);
+            titre: @tr("Session à distance en cours");
+            texte: vue.session == "" ? @tr("Termine la session à distance, puis réessaie.") : TextesInstallation.coupure(vue.session);
             action1: @tr("Réessayer");
             action2: @tr("Plus tard");
             clic1 => { action(ActionInstallation.reessayer); }
@@ -213,15 +218,16 @@ export component FenetreInstallateur inherits Window {
         }
         if !licences-ouvertes && vue.ecran == EcranInstallation.attente-accord: Scene {
             foyer: EtatFoyer.recherche;
-            titre: desinstallation ? @tr("Autorise la désinstallation") : vue.mode == ModeInstallation.mise-a-jour ? @tr("Autorise la mise à jour") : vue.mode == ModeInstallation.reparation ? @tr("Autorise la réparation") : @tr("Autorise l'installation");
-            texte: @tr("Dans la fenêtre de Windows, choisis Oui.");
+            titre: @tr("Autorisation administrateur requise");
+            texte: @tr("Pour continuer, accepte la demande d’autorisation affichée par Windows.");
+            note: @tr("En attente de confirmation…");
         }
         if !licences-ouvertes && vue.ecran == EcranInstallation.accord-refuse: Scene {
-            foyer: EtatFoyer.eteint;
-            titre: @tr("Autorisation nécessaire");
+            foyer: EtatFoyer.panne;
+            titre: @tr("Autorisation administrateur requise");
             texte: TextesInstallation.refus(vue.mode);
             action1: @tr("Réessayer");
-            action2: @tr("Fermer");
+            action2: vue.mode == ModeInstallation.installation ? @tr("Quitter l’installation") : @tr("Annuler");
             clic1 => {
                 action(ActionInstallation.reessayer);
             }
@@ -230,7 +236,7 @@ export component FenetreInstallateur inherits Window {
             }
         }
         if !licences-ouvertes && vue.ecran == EcranInstallation.progression: Scene {
-            foyer: EtatFoyer.progression;
+            foyer: vue.mode == ModeInstallation.reparation ? EtatFoyer.reparation : EtatFoyer.progression;
             avancement: desinstallation ? 1 - vue.progression : vue.progression;
             titre: TextesInstallation.en-cours(vue.mode);
             texte: vue.etape;
@@ -249,8 +255,9 @@ export component FenetreInstallateur inherits Window {
         }
         if !licences-ouvertes && vue.ecran == EcranInstallation.termine: Scene {
             foyer: EtatFoyer.allume;
-            titre: vue.mode == ModeInstallation.mise-a-jour ? @tr("Accio PC est à jour") : vue.mode == ModeInstallation.reparation ? @tr("Accio PC est réparé") : @tr("Accio PC est prêt");
-            action1: vue.mode == ModeInstallation.installation && vue.proposer-association ? @tr("Associer mon iPhone") : @tr("Ouvrir");
+            titre: vue.mode == ModeInstallation.mise-a-jour ? @tr("Accio PC est à jour") : vue.mode == ModeInstallation.reparation ? @tr("Réparation terminée") : @tr("Accio PC est prêt");
+            texte: vue.mode == ModeInstallation.reparation ? @tr("Les composants d’Accio PC ont été réinstallés. Ouvre l’application pour vérifier la connexion de tes appareils.") : "";
+            action1: vue.mode == ModeInstallation.installation && vue.proposer-association ? @tr("Associer un appareil") : @tr("Ouvrir Accio PC");
             clic1 => {
                 action(vue.mode == ModeInstallation.installation && vue.proposer-association ? ActionInstallation.associer : ActionInstallation.ouvrir);
             }
@@ -259,8 +266,9 @@ export component FenetreInstallateur inherits Window {
             foyer: EtatFoyer.progression;
             avancement: 0.9;
             titre: @tr("Redémarrage nécessaire");
-            texte: desinstallation ? @tr("Après le redémarrage, relance la désinstallation pour terminer.") : @tr("Après le redémarrage, rouvre l’installateur pour terminer.");
-            action1: @tr("Redémarrer");
+            texte: desinstallation ? @tr("Redémarre ce PC, puis relance la désinstallation pour la terminer.") : @tr("Redémarre ce PC, puis rouvre l’installateur pour terminer l’opération.");
+            note: @tr("Enregistre ton travail avant de redémarrer.");
+            action1: @tr("Redémarrer maintenant");
             action2: @tr("Plus tard");
             clic1 => {
                 action(ActionInstallation.redemarrer);
@@ -270,27 +278,42 @@ export component FenetreInstallateur inherits Window {
             }
         }
         if !licences-ouvertes && vue.ecran == EcranInstallation.message: Scene {
-            foyer: EtatFoyer.eteint;
+            foyer: vue.action1 == ActionInstallation.ouvrir ? EtatFoyer.allume : EtatFoyer.panne;
             titre: vue.titre;
-            texte: vue.texte;
+            texte: vue.action1 == ActionInstallation.ouvrir && versions != "" ? versions : vue.texte;
             code: vue.code;
+            barre: vue.disque;
+            espace: vue.disque;
+            valeur: vue.progression;
+            taille-foyer: vue.disque || vue.mode-s ? 72px : 112px;
             action1: TextesInstallation.action(vue.action1, vue);
             actif1: !(vue.action1 == ActionInstallation.envoyer-rapport && vue.rapport-envoye);
             style1: vue.action1 == ActionInstallation.fermer && vue.action2 == ActionInstallation.aucune ? StyleBouton.simple : StyleBouton.principal;
-            action2: TextesInstallation.action(vue.action2, vue);
+            action2: vue.action2 == ActionInstallation.aucune ? @tr("Envoyer un rapport") : TextesInstallation.action(vue.action2, vue);
             actif2: !(vue.action2 == ActionInstallation.envoyer-rapport && vue.rapport-envoye);
             clic1 => {
-                action(vue.action1);
+                if vue.action1 == ActionInstallation.envoyer-rapport { Rapports.preparer(); } else { action(vue.action1); }
             }
             clic2 => {
-                action(vue.action2);
+                if vue.action2 == ActionInstallation.envoyer-rapport || vue.action2 == ActionInstallation.aucune { Rapports.preparer(); } else { action(vue.action2); }
+            }
+            if vue.disque || vue.mode-s: HorizontalLayout {
+                alignment: center;
+                Bouton {
+                    texte: vue.disque ? @tr("Libérer de l’espace disque") : @tr("Ouvrir les paramètres");
+                    style: StyleBouton.simple;
+                    petit: true;
+                    clic => { root.parametres(vue.disque); }
+                }
             }
         }
         if !licences-ouvertes && vue.ecran == EcranInstallation.deja-installe: Scene {
             foyer: EtatFoyer.allume;
             titre: @tr("Accio PC est déjà installé");
-            action1: @tr("Ouvrir");
+            action1: @tr("Ouvrir Accio PC");
             action2: @tr("Réparer");
+            texte: TextesInstallation.coupure(vue.session);
+            actif2: vue.session == "";
             clic1 => {
                 action(ActionInstallation.ouvrir);
             }
@@ -301,7 +324,7 @@ export component FenetreInstallateur inherits Window {
         if !licences-ouvertes && vue.ecran == EcranInstallation.autre-installation: Scene {
             foyer: EtatFoyer.recherche;
             titre: @tr("Une autre installation est en cours");
-            texte: @tr("Accio PC s'installera juste après.");
+            texte: @tr("Accio PC reprendra l’installation dès que l’opération en cours sera terminée.");
             action1: @tr("Annuler");
             style1: StyleBouton.simple;
             clic1 => {
@@ -311,7 +334,7 @@ export component FenetreInstallateur inherits Window {
         if !licences-ouvertes && vue.ecran == EcranInstallation.confirmer-desinstallation: Scene {
             foyer: EtatFoyer.allume;
             titre: @tr("Désinstaller Accio PC ?");
-            texte: garder-appareils ? @tr("Tes appareils seront reconnus à la réinstallation.") : @tr("Les associations et les réglages de ce PC seront supprimés.");
+            texte: garder-appareils ? @tr("Tu retrouveras tes appareils et tes paramètres lors de la réinstallation.") : @tr("Tes paramètres et tes associations seront supprimés. Tu devras associer à nouveau tes appareils.");
             texte2: TextesInstallation.coupure(vue.session);
             actif1: vue.session == "";
             action1: @tr("Désinstaller");
@@ -328,9 +351,9 @@ export component FenetreInstallateur inherits Window {
                 HorizontalLayout {
                     alignment: center;
                     Carte {
-                        width: min(360px, root.width - 80px);
+                        width: min(460px, root.width - 48px);
                         LigneInterrupteur {
-                            titre: @tr("Garder les appareils et réglages");
+                            titre: root.width < 490px ? @tr("Conserver mes données") : @tr("Conserver les appareils associés et les paramètres");
                             actif: garder-appareils;
                             change(v) => { garder-appareils = v; }
                         }
@@ -341,8 +364,8 @@ export component FenetreInstallateur inherits Window {
         if !licences-ouvertes && vue.ecran == EcranInstallation.desinstalle: Scene {
             foyer: EtatFoyer.eteint;
             titre: @tr("Accio PC est désinstallé");
-            texte: vue.redemarrage-requis ? @tr("Le redémarrage finira le nettoyage.") : "";
-            action1: vue.redemarrage-requis ? @tr("Redémarrer") : @tr("Fermer");
+            texte: vue.redemarrage-requis ? @tr("Enregistre ton travail et redémarre le PC pour supprimer les derniers fichiers.") : "";
+            action1: vue.redemarrage-requis ? @tr("Redémarrer maintenant") : @tr("Fermer");
             style1: vue.redemarrage-requis ? StyleBouton.principal : StyleBouton.simple;
             action2: vue.redemarrage-requis ? @tr("Plus tard") : "";
             clic1 => {

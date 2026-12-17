@@ -5,7 +5,9 @@ fn lancer() -> Result<(), String> {
     use accio_pc_interface::contrat::ModeInstallation;
     let a: Vec<_> = std::env::args().skip(1).collect();
     match a.as_slice() {
-        [op, mode, taille, politique] if op == "--assistant" => {
+        [op, mode, taille, politique, suite @ ..]
+            if op == "--assistant" && (suite.is_empty() || suite.len() == 2) =>
+        {
             let plus_recent = mode == "recente";
             let mode = match mode.as_str() {
                 "installation" => ModeInstallation::Installation,
@@ -41,8 +43,10 @@ fn lancer() -> Result<(), String> {
 }
 #[cfg(windows)]
 fn main() -> std::process::ExitCode {
+    accio_pc_interface::rapports::surveiller_arret();
     if let Err(e) = lancer() {
         eprintln!("{e}");
+        accio_pc_interface::rapports::echec_demarrage();
         return std::process::ExitCode::FAILURE;
     }
     std::process::ExitCode::SUCCESS

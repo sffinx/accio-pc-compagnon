@@ -262,7 +262,8 @@ fn aleatoire(longueur: usize) -> Result<String, String> {
 
 #[cfg(windows)]
 pub use windows_impl::{
-    Parametres, Preparation, dechiffrer_machine, lire_identifiants, preparer, preparer_autonome,
+    Parametres, Preparation, chiffrer_compte, dechiffrer_machine, lire_identifiants, preparer,
+    preparer_autonome,
 };
 
 #[cfg(all(windows, test))]
@@ -525,6 +526,19 @@ mod windows_impl {
     /// Chiffre par DPAPI avec la clé de la machine. `entropie` lie le résultat à son usage : un
     /// autre secret DPAPI de la machine ne peut pas lui être substitué.
     pub fn chiffrer_machine(clair: &[u8], entropie: &[u8]) -> Result<Vec<u8>, String> {
+        proteger(
+            clair,
+            entropie,
+            CRYPTPROTECT_LOCAL_MACHINE | CRYPTPROTECT_UI_FORBIDDEN,
+        )
+    }
+
+    /// La file de diagnostics appartient uniquement au compte qui a donné son accord.
+    pub fn chiffrer_compte(clair: &[u8], entropie: &[u8]) -> Result<Vec<u8>, String> {
+        proteger(clair, entropie, CRYPTPROTECT_UI_FORBIDDEN)
+    }
+
+    fn proteger(clair: &[u8], entropie: &[u8], options: u32) -> Result<Vec<u8>, String> {
         let entree = blob(clair)?;
         let entropie = blob(entropie)?;
         let mut sortie = CRYPT_INTEGER_BLOB::default();
@@ -537,7 +551,7 @@ mod windows_impl {
                 Some(&entropie),
                 None,
                 None,
-                CRYPTPROTECT_LOCAL_MACHINE | CRYPTPROTECT_UI_FORBIDDEN,
+                options,
                 &mut sortie,
             )
         }

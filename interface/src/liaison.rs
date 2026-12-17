@@ -82,21 +82,31 @@ impl Interface {
     pub fn bref(&self, b: &c::Bref) {
         let texte = match b {
             c::Bref::RapportEnvoye => "Rapport enregistré".to_string(),
-            c::Bref::RapportImpossible => "Rapport indisponible".to_string(),
-            c::Bref::AccesImpossible => "Accès partout indisponible".to_string(),
+            c::Bref::RapportImpossible => {
+                "Rapport non enregistré. Vérifie l’espace disponible.".to_string()
+            }
+            c::Bref::AccesImpossible => {
+                "Accès partout indisponible. Vérifie la connexion Internet.".to_string()
+            }
             c::Bref::IconeIndisponible => "Icône de notification indisponible".to_string(),
             c::Bref::ServiceOccupe => "Service occupé. Réessaie.".to_string(),
-            c::Bref::ServiceIndisponible => "Service indisponible".to_string(),
+            c::Bref::ServiceIndisponible => {
+                "Le service ne répond pas. Relance Accio PC.".to_string()
+            }
             c::Bref::MaintenanceIndisponible => {
                 "Pour réparer Accio PC, utilise le dernier installateur.".to_string()
             }
-            c::Bref::Repare => "Réparé".to_string(),
+            c::Bref::Repare => "Réparation terminée".to_string(),
             c::Bref::Reinitialise => "Réglages réinitialisés".to_string(),
             c::Bref::ReinitialisationIncomplete => "Réinitialisation incomplète".to_string(),
             c::Bref::AppareilRetire(nom) => format!("{nom} retiré"),
-            c::Bref::MajImpossible => "Mise à jour impossible".to_string(),
-            c::Bref::ReglageImpossible => "Réglage non appliqué".to_string(),
-            c::Bref::ImageEnregistree => "À la prochaine connexion".to_string(),
+            c::Bref::MajImpossible => {
+                "Mise à jour interrompue. Réessaie dans Réglages.".to_string()
+            }
+            c::Bref::ReglageImpossible => {
+                "Réglage non appliqué. Réessaie dans un instant.".to_string()
+            }
+            c::Bref::ImageEnregistree => "L’image changera à la prochaine connexion.".to_string(),
         };
         self.fenetre.set_bref(s(texte));
     }
@@ -569,6 +579,16 @@ pub fn vue_installation(e: &c::EtatInstallation) -> crate::VueInstallation {
         }
         c::EcranInstallation::Desinstalle => crate::EcranInstallation::Desinstalle,
         c::EcranInstallation::Probleme(p) => {
+            if let c::Probleme::EspaceInsuffisant {
+                necessaire,
+                disponible,
+                ..
+            } = p
+            {
+                v.disque = true;
+                v.progression = (*disponible as f32 / (*necessaire).max(1) as f32).min(1.0);
+            }
+            v.mode_s = matches!(p, c::Probleme::ModeS);
             let t = textes::probleme(p, e.mode);
             v.titre = s(t.titre);
             v.texte = s(t.texte);

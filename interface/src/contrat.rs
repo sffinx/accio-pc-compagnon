@@ -6,9 +6,12 @@
 //!
 //! Correspondance avec le canal (`docs/canal.md`) : voir `docs/interface.md`, section « Contrat ».
 
+pub type MesuresMobile = (i64, [Option<u32>; 12], Option<[u32; 2]>);
+
 /// État complet de la fenêtre principale et de l'icône de notification.
 #[derive(Clone, Debug, PartialEq)]
 pub struct EtatApp {
+    pub mesures_mobile: Option<MesuresMobile>,
     pub pc: EtatPc,
     pub nom_pc: String,
     /// Appareil en session (son nom), si `pc == Session`

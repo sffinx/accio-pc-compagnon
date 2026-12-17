@@ -73,7 +73,21 @@ impl Assistant {
             "redemarrage" => Ecran::Redemarrage,
             "session" => Ecran::AttenteSession,
             "paquet" => Ecran::Probleme(Probleme::FichierAbime),
+            "pilote-refuse" => Ecran::Probleme(Probleme::PiloteRefuse{code:Some("0xC0000428".into())}),
+            "interrompu" => Ecran::Probleme(Probleme::Interrompue{code:None}),
+            v if v.starts_with("echec-") => Ecran::Probleme(Probleme::Interrompue{
+                code:v.strip_prefix("echec-").filter(|s|s.len()==8 && s.bytes().all(|b|b.is_ascii_hexdigit())).map(|s|format!("0x{s}"))
+            }),
             "version" => Ecran::Probleme(Probleme::VersionPlusRecente),
+            "processeur" => Ecran::Probleme(Probleme::Processeur),
+            "mode-s" => Ecran::Probleme(Probleme::ModeS),
+            "redemarrage-windows" => Ecran::Probleme(Probleme::RedemarrageEnAttente),
+            v if v.starts_with("disque ") => {
+                let mut mots=v.split_whitespace().skip(1);
+                if let (Some(lecteur),Some(disponible))=(mots.next(),mots.next().and_then(|n|n.parse::<u64>().ok())) {
+                    Ecran::Probleme(Probleme::EspaceInsuffisant{lecteur:lecteur.into(),necessaire:e.taille,disponible})
+                }else{Ecran::Probleme(Probleme::Interrompue{code:None})}
+            }
             "profil-incomplet" => Ecran::Probleme(Probleme::ProfilIncomplet),
             "profil-incompatible" => Ecran::Probleme(Probleme::Operation {
                 message: "Le profil existant est incomplet. Restaure sa sauvegarde avant de réessayer. Tes données sont conservées.".into(),
@@ -89,10 +103,25 @@ impl Assistant {
 
 fn choisir(etat: &mut Etat, action: Action, politique: bool) -> Option<&'static str> {
     let retrait = etat.mode == Mode::Desinstallation;
+    if etat.session.is_some()
+        && matches!(
+            action,
+            Action::Lancer | Action::Reparer | Action::Desinstaller { .. } | Action::Redemarrer
+        )
+    {
+        return None;
+    }
     let message = match (&etat.ecran, action) {
         (Ecran::Progression | Ecran::AttenteAccord, _) => return None,
         (_, Action::Fermer | Action::Annuler | Action::PlusTard) => return Some("fermer"),
         (Ecran::Redemarrage, Action::Redemarrer) => return Some("redemarrer"),
+        (Ecran::Probleme(Probleme::RedemarrageEnAttente), Action::Redemarrer) => {
+            return Some("redemarrer");
+        }
+        (Ecran::Probleme(Probleme::EspaceInsuffisant { .. }), Action::Reessayer) => {
+            etat.ecran = Ecran::Verification;
+            return Some("verifier-disque");
+        }
         (Ecran::Termine | Ecran::DejaInstalle, Action::Ouvrir) => return Some("ouvrir"),
         (Ecran::Probleme(Probleme::VersionPlusRecente), Action::Ouvrir) if !retrait => {
             return Some("ouvrir");
@@ -200,10 +229,54 @@ pub fn ouvrir(
     let ui =
         Rc::new(InterfaceInstallation::nouvelle(assistant.clone()).map_err(|e| e.to_string())?);
     *assistant.interface.borrow_mut() = Rc::downgrade(&ui);
+    #[cfg(windows)]
+    ui.fenetre.on_parametres({
+        let faible=ui.fenetre.as_weak();
+        move |disque|{
+            let chemin=if disque {"ms-settings:storagesense"}else{"ms-settings:activation"};
+            if crate::bureau::ouvrir_destination(chemin).is_err() && let Some(f)=faible.upgrade() {
+                let mut vue=f.get_vue();
+                vue.texte="Windows n’a pas pu ouvrir les paramètres. Ouvre Paramètres, puis Système pour vérifier le stockage ou l’activation.".into();
+                f.set_vue(vue);
+            }
+        }
+    });
+    let versions: Vec<_> = std::env::args().skip(5).collect();
+    if let [version, installee] = versions.as_slice()
+        && [version, installee]
+            .iter()
+            .all(|v| v.len() <= 32 && v.split('.').all(|s| s.parse::<u32>().is_ok()))
+    {
+        ui.fenetre.set_versions(
+            format!("Version installée : {installee}\nVersion de l’installateur : {version}")
+                .into(),
+        );
+    }
     ui.fenetre
         .set_texte_licences(include_str!("../../LICENSE").into());
     assistant.afficher();
+    #[cfg(windows)]
+    let diagnostics = crate::rapports::Suivi::ouvrir(&ui.fenetre, |_| true);
+    #[cfg(windows)]
+    if let Ok(d) = &diagnostics {
+        d.installation(&assistant.etat.borrow());
+    }
     let (envoi, reception) = mpsc::sync_channel(8);
+    #[cfg(windows)]
+    let sessions = {
+        let (tx, rx) = mpsc::sync_channel(1);
+        std::thread::spawn(move || {
+            loop {
+                let resultat = crate::bureau::session_installation();
+                let indisponible = resultat.is_err();
+                if tx.send(resultat).is_err() {
+                    break;
+                }
+                std::thread::sleep(Duration::from_secs(if indisponible { 5 } else { 2 }));
+            }
+        });
+        rx
+    };
     std::thread::spawn(move || {
         for ligne in std::io::stdin().lock().lines().map_while(Result::ok) {
             // Le canal du service n’est jamais consulté depuis le fil graphique.
@@ -227,12 +300,37 @@ pub fn ouvrir(
         slint::TimerMode::Repeated,
         Duration::from_millis(50),
         move || {
+            #[cfg(windows)]
+            if let Ok(Ok(session)) = sessions.try_recv() {
+                let mut e = assistant.etat.borrow_mut();
+                if e.session != session {
+                    e.session = session;
+                    if e.session.is_none() && e.ecran == Ecran::AttenteSession {
+                        e.ecran = initial(e.mode, e.taille).ecran;
+                    }
+                    drop(e);
+                    assistant.afficher();
+                }
+            }
             while let Ok(message) = reception.try_recv() {
+                if message == "disque-ok" {
+                    let mut e = assistant.etat.borrow_mut();
+                    if e.ecran == Ecran::Verification {
+                        e.ecran = initial(e.mode, e.taille).ecran;
+                    }
+                    drop(e);
+                    assistant.afficher();
+                    continue;
+                }
                 if message == "fin" {
                     let _ = slint::quit_event_loop();
                     return;
                 }
                 assistant.recevoir(&message);
+                #[cfg(windows)]
+                if let Ok(d) = &diagnostics {
+                    d.installation(&assistant.etat.borrow());
+                }
             }
         },
     );
@@ -245,6 +343,24 @@ pub fn ouvrir(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn session_active_et_espace_insuffisant_ne_declenchent_pas_lelevation() {
+        let mut e = initial(Mode::MiseAJour, 410 * 1024 * 1024);
+        e.session = Some("Tablette".into());
+        assert_eq!(choisir(&mut e, Action::Lancer, false), None);
+        assert_eq!(e.ecran, Ecran::Bienvenue);
+        e.session = None;
+        e.ecran = Ecran::Probleme(Probleme::EspaceInsuffisant {
+            lecteur: "C:".into(),
+            necessaire: e.taille,
+            disponible: 120 * 1024 * 1024,
+        });
+        assert_eq!(
+            choisir(&mut e, Action::Reessayer, false),
+            Some("verifier-disque")
+        );
+        assert_eq!(e.ecran, Ecran::Verification);
+    }
     #[test]
     fn redemarrage_seulement_si_windows_le_demande_et_apres_un_clic() {
         let mut e = initial(Mode::Desinstallation, 0);

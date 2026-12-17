@@ -16,6 +16,8 @@ pub mod liaison;
 mod notification;
 #[cfg(windows)]
 mod preferences;
+#[cfg(windows)]
+pub mod rapports;
 pub mod rendu;
 pub mod simulation;
 #[cfg(windows)]

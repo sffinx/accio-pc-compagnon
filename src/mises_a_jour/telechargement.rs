@@ -202,7 +202,7 @@ fn copier_reponse(source: impl Read, limite: u64, cible: &mut dyn Write) -> Resu
     Ok(())
 }
 
-fn transferer(
+pub(crate) fn transferer(
     systeme: &Path,
     url: &str,
     limite: u64,

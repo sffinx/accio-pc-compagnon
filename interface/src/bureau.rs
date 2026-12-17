@@ -20,6 +20,7 @@ fn texte(v: &Value) -> String {
 
 fn initial() -> EtatApp {
     EtatApp {
+        mesures_mobile: None,
         pc: EtatPc::Demarrage,
         nom_pc: String::new(),
         session: None,
@@ -47,6 +48,7 @@ fn initial() -> EtatApp {
 }
 
 fn actualiser(e: &mut EtatApp, v: &Value) -> Result<(), String> {
+    e.mesures_mobile = serde_json::from_value(v["mesures_mobile"].clone()).unwrap_or_default();
     let session = &v["session"];
     let active = session["active"]
         .as_bool()
@@ -193,6 +195,22 @@ fn proposer_association(v: &Value) -> bool {
             .is_some_and(Vec::is_empty)
 }
 
+pub(crate) fn session_installation() -> Result<Option<String>, String> {
+    let (client, _) = connecter()?;
+    let v = demander(&client, &mut initial(), "etat", json!({}))?;
+    match v["session"]["active"].as_bool() {
+        Some(false) => Ok(None),
+        Some(true) => Ok(Some(
+            v["session"]["appareil"]
+                .as_str()
+                .filter(|n| !n.trim().is_empty())
+                .unwrap_or("un appareil")
+                .to_owned(),
+        )),
+        None => Err("Impossible de vérifier la session.".into()),
+    }
+}
+
 pub(crate) fn premiere_association() -> bool {
     let Ok((client, _)) = connecter() else {
         return false;
@@ -241,7 +259,7 @@ fn lien_autorise(lien: &str) -> bool {
         })
 }
 
-fn ouvrir_destination(cible: &str) -> Result<(), String> {
+pub(crate) fn ouvrir_destination(cible: &str) -> Result<(), String> {
     use windows::Win32::UI::{Shell::ShellExecuteW, WindowsAndMessaging::SW_SHOWNORMAL};
     use windows::core::{HSTRING, PCWSTR, w};
     // SÛRETÉ : action fixe et chaîne UTF-16 vivante pendant l’appel.
@@ -344,7 +362,8 @@ fn etat_politique(client: &Client, e: &mut EtatApp) -> Option<bool> {
         Ok(Value::Null) => match accio_pc::installation_windows::mode_sac() {
             Some(0) => "Smart App Control désactivé",
             Some(1) => "Smart App Control actif",
-            _ => "Politique non proposée par Windows",
+            Some(2) => "Mode Évaluation actif. Les règles de la version alpha sont indisponibles.",
+            _ => "État de Smart App Control inconnu",
         },
         _ => "Vérification impossible",
     }
@@ -661,6 +680,10 @@ fn ouvrir_bureau(association: bool, arriere_plan: bool, erreur_compte: bool) -> 
     ui.fenetre
         .set_texte_licences(include_str!("../../LICENSE").into());
     ui.appliquer(&initial());
+    let diagnostics = crate::rapports::Suivi::ouvrir(&ui.fenetre, |f| {
+        f.get_confirmation() == crate::Confirmation::Aucune
+            && f.get_page() != crate::Page::Association
+    });
     crate::systeme::placer(ui.fenetre.window(), false);
     ui.fenetre.show().map_err(|e| e.to_string())?;
     if erreur_compte {
@@ -703,6 +726,9 @@ fn ouvrir_bureau(association: bool, arriere_plan: bool, erreur_compte: bool) -> 
                 );
                 modifier = true;
                 apparence.set(etat.reglages.apparence);
+                if let Ok(d) = &diagnostics {
+                    d.bureau(&etat);
+                }
                 ui.appliquer(&etat);
                 if associer && etat.pc == EtatPc::Pret && !etat.maj.obligatoire {
                     ui.ouvrir_page(Page::Association);

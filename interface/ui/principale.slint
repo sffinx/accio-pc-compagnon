@@ -1,10 +1,11 @@
+import { Rapports, CadreRapport } from "rapport.slint";
 // Fenêtre principale d'Accio PC : accueil (le PC, ses appareils, l'accès partout), association,
 // réglages, licences, mise à jour obligatoire. L'état complet arrive du moteur ; l'interface l'affiche.
 
 import { Palette, Police, Mouvement } from "theme.slint";
 import { Foyer, EtatFoyer, PetiteFlamme } from "foyer.slint";
 import { Icone, Icones } from "icones.slint";
-import { Bouton, BoutonIcone, StyleBouton, Ton, Carte, Ligne, LigneInterrupteur, TitreSection, Selecteur, MenuActions, ElementMenu, EnTete, Defilement, ChampTexte, Dialogue, Bref, Pastille } from "composants.slint";
+import { Bouton, BoutonIcone, StyleBouton, Ton, Carte, Ligne, LigneInterrupteur, TitreSection, Selecteur, MenuActions, ElementMenu, EnTete, Defilement, ChampTexte, Dialogue, Bref, Barre, Pastille } from "composants.slint";
 import { Scene, BarreTitre } from "scene.slint";
 
 export enum Page { accueil, association, reglages, licences }
@@ -89,13 +90,13 @@ export global TextesPrincipale {
         return a.etat == EtatAppareil.connecte || a.etat == EtatAppareil.session ? Ton.accent : a.etat == EtatAppareil.trop-ancien ? Ton.rouge : Ton.normal;
     }
     public pure function acces(a: VueAcces) -> string {
-        return a.etat == EtatAcces.actif ? (a.echeance == "" ? @tr("Actif") : @tr("Jusqu'au {}", a.echeance)) : a.etat == EtatAcces.bientot ? @tr("S'arrête le {}", a.echeance-courte) : a.etat == EtatAcces.expire ? @tr("Arrêté le {}", a.echeance-courte) : a.etat == EtatAcces.connexion ? @tr("Connexion…") : a.etat == EtatAcces.sans-internet ? @tr("En attente d'Internet") : a.etat == EtatAcces.a-reconnecter ? @tr("Compte à reconnecter") : @tr("Désactivé");
+        return a.etat == EtatAcces.actif ? (a.echeance == "" ? @tr("Actif") : @tr("Jusqu'au {}", a.echeance)) : a.etat == EtatAcces.bientot ? @tr("S'arrête le {}", a.echeance-courte) : a.etat == EtatAcces.expire ? @tr("Arrêté le {}", a.echeance-courte) : a.etat == EtatAcces.connexion ? @tr("Connexion…") : a.etat == EtatAcces.sans-internet ? @tr("En attente d’une connexion Internet") : a.etat == EtatAcces.a-reconnecter ? @tr("Compte à reconnecter") : @tr("Désactivé");
     }
     public pure function ton-acces(a: VueAcces) -> Ton {
         return a.etat == EtatAcces.bientot || a.etat == EtatAcces.expire || a.etat == EtatAcces.a-reconnecter ? Ton.rouge : Ton.normal;
     }
     public pure function maj(m: VueMaj) -> string {
-        return m.etat == EtatMaj.recherche ? @tr("Recherche…") : m.etat == EtatMaj.disponible ? @tr("Version {} disponible", m.nouvelle) : m.etat == EtatMaj.telechargement ? @tr("Téléchargement… {} %", round(m.progression * 100)) : m.etat == EtatMaj.installation ? @tr("Installation…") : m.etat == EtatMaj.apres-session ? @tr("Après la session") : m.etat == EtatMaj.erreur ? @tr("Mise à jour impossible") : m.etat == EtatMaj.hors-ligne ? @tr("Pas de connexion à Internet") : @tr("À jour");
+        return m.etat == EtatMaj.recherche ? @tr("Recherche…") : m.etat == EtatMaj.disponible ? @tr("Version {} disponible", m.nouvelle) : m.etat == EtatMaj.telechargement ? @tr("Téléchargement… {} %", round(m.progression * 100)) : m.etat == EtatMaj.installation ? @tr("Installation…") : m.etat == EtatMaj.apres-session ? @tr("Disponible en fin de session") : m.etat == EtatMaj.erreur ? @tr("Mise à jour impossible") : m.etat == EtatMaj.hors-ligne ? @tr("Aucune connexion Internet") : @tr("À jour");
     }
 }
 
@@ -113,8 +114,8 @@ component Heros inherits VerticalLayout {
     callback envoyer-rapport();
 
     property <bool> partout: acces.etat == EtatAcces.actif || acces.etat == EtatAcces.bientot;
-    property <EtatFoyer> foyer: pc.etat == EtatPc.pret ? (aucun-appareil ? EtatFoyer.non-associe : EtatFoyer.allume) : pc.etat == EtatPc.session ? EtatFoyer.session : pc.etat == EtatPc.pause ? EtatFoyer.dormant : pc.etat == EtatPc.demarrage || pc.etat == EtatPc.reparation ? EtatFoyer.recherche : EtatFoyer.eteint;
-    property <string> detail: pc.etat == EtatPc.pret ? (partout ? @tr("Accessible partout") : acces.etat == EtatAcces.sans-internet ? @tr("Sur le même réseau seulement, pour l'instant") : @tr("Accessible seulement sur le même réseau")) : pc.etat == EtatPc.session ? pc.session : pc.etat == EtatPc.pause ? @tr("Aucun appareil ne peut se connecter.") : pc.etat == EtatPc.indisponible ? @tr("Tes appareils ne peuvent pas se connecter.") : pc.etat == EtatPc.echec-reparation ? @tr("La réparation n'a pas suffi.") : pc.etat == EtatPc.hors-ligne ? @tr("Ce PC n'est connecté à aucun réseau.") : "";
+    property <EtatFoyer> foyer: pc.etat == EtatPc.pret ? (aucun-appareil ? EtatFoyer.non-associe : EtatFoyer.allume) : pc.etat == EtatPc.session ? EtatFoyer.session : pc.etat == EtatPc.pause ? EtatFoyer.dormant : pc.etat == EtatPc.demarrage ? EtatFoyer.recherche : pc.etat == EtatPc.reparation ? EtatFoyer.reparation : EtatFoyer.panne;
+    property <string> detail: pc.etat == EtatPc.pret ? (partout ? @tr("Accessible partout") : acces.etat == EtatAcces.sans-internet ? @tr("Sur le même réseau seulement, pour l'instant") : @tr("Accessible seulement sur le même réseau")) : pc.etat == EtatPc.session ? (Rapports.masquer ? "" : pc.session) : pc.etat == EtatPc.pause ? @tr("Aucun appareil ne peut se connecter.") : pc.etat == EtatPc.indisponible ? @tr("Le service ne répond pas. Lance une réparation pour rétablir les connexions.") : pc.etat == EtatPc.echec-reparation ? @tr("La réparation a échoué. Réessaie ou envoie un rapport.") : pc.etat == EtatPc.hors-ligne ? @tr("Connecte ce PC à un réseau pour le rendre accessible.") : "";
     property <string> action1: pc.etat == EtatPc.pret && aucun-appareil ? @tr("Associer un appareil") : pc.etat == EtatPc.session ? @tr("Terminer la session") : pc.etat == EtatPc.pause ? @tr("Reprendre") : pc.etat == EtatPc.indisponible ? @tr("Réparer") : pc.etat == EtatPc.echec-reparation ? @tr("Réessayer") : "";
     property <Ton> ton: pc.etat == EtatPc.pret || pc.etat == EtatPc.session ? Ton.accent : pc.etat == EtatPc.indisponible || pc.etat == EtatPc.echec-reparation ? Ton.rouge : Ton.normal;
 
@@ -131,10 +132,10 @@ component Heros inherits VerticalLayout {
         }
     }
     Rectangle {
-        height: 12px;
+        height: 5px;
     }
     Text {
-        text: pc.nom;
+        text: Rapports.masquer ? @tr("Ce PC") : pc.nom;
         font-family: Police.titre;
         font-size: 28px;
         font-weight: 600;
@@ -167,7 +168,7 @@ component Heros inherits VerticalLayout {
         }
     }
     if pc.etat == EtatPc.session && maj.etat == EtatMaj.apres-session: Text {
-        text: @tr("Mise à jour après la session");
+        text: @tr("La mise à jour démarrera à la fin de la session.");
         font-family: Police.texte;
         font-size: 13px;
         color: Palette.tertiaire;
@@ -194,7 +195,7 @@ component Heros inherits VerticalLayout {
                 }
             }
             if pc.etat == EtatPc.echec-reparation: Bouton {
-                texte: @tr("Créer un rapport");
+                texte: @tr("Envoyer un rapport");
                 style: StyleBouton.simple;
                 clic => {
                     envoyer-rapport();
@@ -226,12 +227,21 @@ component Actions inherits HorizontalLayout {
             }
         }
     }
-    if !maj.obligatoire && (maj.etat == EtatMaj.telechargement || maj.etat == EtatMaj.installation): Text {
-        text: maj.etat == EtatMaj.installation ? @tr("Mise à jour…") : @tr("Mise à jour… {} %", round(maj.progression * 100));
+    if !maj.obligatoire && (maj.etat == EtatMaj.telechargement || maj.etat == EtatMaj.installation): VerticalLayout {
+        alignment: center;
+        spacing: 5px;
+        Text {
+            text: maj.etat == EtatMaj.installation || maj.progression <= 0 ? @tr("Mise à jour…") : @tr("Mise à jour… {} %", round(maj.progression * 100));
         font-family: Police.texte;
         font-size: 13px;
         color: Palette.second;
         vertical-alignment: center;
+        }
+        if maj.etat == EtatMaj.telechargement && maj.progression > 0: Barre {
+            valeur: maj.progression;
+            width: 144px;
+            nom: @tr("Téléchargement de la mise à jour");
+        }
     }
     BoutonIcone {
         chemin: Icones.reglages;
@@ -275,7 +285,7 @@ component Cote inherits VerticalLayout {
     if appareils.length > 0: Carte {
         for a[i] in appareils: Ligne {
             icone: a.type == TypeAppareil.tablette ? Icones.tablette : Icones.telephone;
-            titre: a.nom;
+            titre: Rapports.masquer ? @tr("Appareil associé") : a.nom;
             sous-titre: TextesPrincipale.appareil(a);
             ton-sous-titre: TextesPrincipale.ton-appareil(a);
             premiere: i == 0;
@@ -338,19 +348,19 @@ component Tuile inherits Rectangle {
     border-radius: 22px * self.width / 320px;
     background: Palette.tuile;
     border-width: Palette.sombre ? 0px : 1px;
-    border-color: #000000.with-alpha(0.06);
+    border-color: #127A4B.with-alpha(0.42);
     accessible-role: image;
     accessible-label: @tr("QR code d'association");
-    if association.etape != EtapeAssociation.preparation: Image {
+    if !Rapports.masquer && association.etape != EtapeAssociation.preparation: Image {
         width: parent.width * 0.9;
         height: self.width;
         source: association.qr;
-        opacity: voilee ? 0.14 : 1;
+        opacity: voilee ? 0 : 1;
         animate opacity { duration: Mouvement.moyenne; }
     }
     // Plaque opaque : le centre du QR (sa flamme) ne transparaît pas sous le texte
     if voilee: Rectangle {
-        width: parent.width * 0.8;
+        width: parent.width - 12px;
         height: contenu.preferred-height;
         border-radius: 14px;
         background: Palette.tuile;
@@ -403,7 +413,7 @@ component Etapes inherits VerticalLayout {
     in property <bool> code-visible;
     spacing: 0px;
     Text {
-        text: @tr("Associe ton iPhone");
+        text: @tr("Associer un appareil");
         font-family: Police.titre;
         font-size: 28px;
         font-weight: 600;
@@ -414,7 +424,7 @@ component Etapes inherits VerticalLayout {
     Rectangle {
         height: 14px;
     }
-    for e[i] in [@tr("Ouvre Accio PC sur l'iPhone."), @tr("Touche « Ajouter un PC »."), @tr("Vise ce code.")]: HorizontalLayout {
+    for e[i] in [@tr("Ouvre Accio PC sur ton iPhone ou ton iPad."), @tr("Touche « Ajouter un PC »."), @tr("Scanne le QR code.")]: HorizontalLayout {
         spacing: 12px;
         padding-bottom: 10px;
         Pastille {
@@ -441,7 +451,8 @@ component Etapes inherits VerticalLayout {
         height: 18px;
     }
     Text {
-        text: @tr("Sans appareil photo, saisis ce code :");
+        text: code-visible ? @tr("Un problème avec l’appareil photo ? Saisis ce code.") : association.etape == EtapeAssociation.expiree ? @tr("Demande un nouveau code pour reprendre l’association.") : @tr("Le code manuel n’est pas disponible.");
+        wrap: word-wrap;
         font-family: Police.texte;
         font-size: 13px;
         color: Palette.second;
@@ -449,15 +460,15 @@ component Etapes inherits VerticalLayout {
     Rectangle {
         height: 6px;
     }
-    Text {
-        text: code-visible ? association.code : "–––– –––– ––––";
+    if code-visible && !Rapports.masquer: Text {
+        text: code-visible && !Rapports.masquer ? association.code : "–––– –––– ––––";
         font-family: Police.code;
         font-size: 26px;
         font-weight: 600;
         letter-spacing: 2px;
-        color: code-visible ? Palette.texte : Palette.tertiaire;
+        color: code-visible && !Rapports.masquer ? Palette.texte : Palette.tertiaire;
         accessible-role: text;
-        accessible-label: code-visible ? @tr("Code : {}", association.code) : @tr("Aucun code");
+        accessible-label: code-visible && !Rapports.masquer ? @tr("Code : {}", association.code) : @tr("Aucun code");
     }
 }
 
@@ -474,7 +485,7 @@ component PageAssociation inherits Rectangle {
         Scene {
             foyer: EtatFoyer.allume;
             taille-foyer: 132px;
-            titre: @tr("{} associé", association.appareil);
+            titre: Rapports.masquer ? @tr("Appareil associé") : @tr("{} associé", association.appareil);
             action1: @tr("Terminé");
             clic1 => {
                 termine();
@@ -588,7 +599,7 @@ component PageReglages inherits Defilement {
         premiere: true;
         Ligne {
             titre: @tr("Nom du PC");
-            valeur: pc.nom;
+            valeur: Rapports.masquer ? "" : pc.nom;
             chevron: true;
             clic => {
                 confirmer(Confirmation.renommer-pc);
@@ -666,7 +677,7 @@ component PageReglages inherits Defilement {
         }
         if compte: Ligne {
             titre: @tr("Compte");
-            valeur: acces.compte;
+            valeur: Rapports.masquer ? "" : acces.compte;
             sous-titre: acces.etat == EtatAcces.a-reconnecter ? @tr("À reconnecter") : "";
             ton-sous-titre: Ton.rouge;
             if acces.etat == EtatAcces.a-reconnecter: Bouton {
@@ -731,18 +742,18 @@ component PageReglages inherits Defilement {
         }
     }
     Section {
-        titre: @tr("Avancé");
+        titre: @tr("Sécurité de Windows");
         if !reglages.politique-disponible: Ligne {
-            titre: @tr("Politique App Control");
+            titre: @tr("App Control pour Windows (alpha)");
             sous-titre: reglages.motif-politique;
-            valeur: @tr("Non proposée");
+            valeur: @tr("Indisponible");
         }
         if reglages.politique-disponible && pc.etat == EtatPc.session: Ligne {
-            titre: @tr("Politique App Control");
-            valeur: @tr("Après la session");
+            titre: @tr("App Control pour Windows (alpha)");
+            valeur: @tr("Disponible en fin de session");
         }
         if reglages.politique-disponible && pc.etat != EtatPc.session: LigneInterrupteur {
-            titre: @tr("Politique App Control");
+            titre: @tr("App Control pour Windows (alpha)");
             actif: reglages.protection;
             change(v) => {
                 confirmer(Confirmation.protection);
@@ -752,11 +763,18 @@ component PageReglages inherits Defilement {
     Section {
         titre: @tr("Dépannage");
         Ligne {
-            titre: @tr("Créer un rapport…");
+            titre: @tr("Envoyer un rapport…");
+            valeur: @tr("Ctrl + Maj + D");
             chevron: true;
             clic => {
-                confirmer(Confirmation.rapport);
+                Rapports.preparer();
             }
+        }
+        if Rapports.disponible: LigneInterrupteur {
+            titre: @tr("Envoi automatique des erreurs");
+            premiere: false;
+            actif: Rapports.automatique;
+            change(v) => { Rapports.changer(v); }
         }
         Ligne {
             titre: @tr("Réparer");
@@ -876,69 +894,16 @@ export component FenetrePrincipale inherits Window {
         titre: root.title;
     }
 
-    corps := Rectangle {
+    corps := CadreRapport {
         visible: !root.reduite;
         y: haut;
         height: root.height - haut;
 
-        // Accueil, deux colonnes
-        if !bloque && page == Page.accueil && !etroit: HorizontalLayout {
-            Heros {
-                width: 400px;
-                pc: pc;
-                acces: acces;
-                maj: maj;
-                aucun-appareil: appareils.length == 0;
-                associer => {
-                    root.associer();
-                }
-                terminer-session => {
-                    root.terminer-session();
-                }
-                reprendre => {
-                    root.reprendre();
-                }
-                reparer => {
-                    root.reparer();
-                }
-                envoyer-rapport => {
-                    confirmation = Confirmation.rapport;
-                }
-            }
-            Defilement {
-                largeur-max: 2000px;
-                marge-haut: 18px;
-                Cote {
-                    appareils: appareils;
-                    acces: acces;
-                    maj: maj;
-                    reglages => {
-                        aller(Page.reglages);
-                    }
-                    associer => {
-                        root.associer();
-                    }
-                    installer-maj => {
-                        root.installer-maj();
-                    }
-                    activer-acces => {
-                        root.activer-acces();
-                    }
-                    prolonger-acces => {
-                        root.prolonger-acces();
-                    }
-                    action-appareil(i, n) => {
-                        cible = i;
-                        saisie = appareils[i].nom;
-                        confirmation = n == 0 ? Confirmation.renommer-appareil : Confirmation.retirer;
-                    }
-                }
-            }
-        }
-        // Accueil, une colonne (fenêtre étroite ou grande échelle d'affichage)
-        if !bloque && page == Page.accueil && etroit: Defilement {
-            largeur-max: 520px;
+        // Le même ordre de lecture à toutes les largeurs.
+        if !bloque && page == Page.accueil: Defilement {
+            largeur-max: 600px;
             marge-haut: 8px;
+            marge-bas: 14px;
             Actions {
                 maj: maj;
                 reglages => {
@@ -953,8 +918,8 @@ export component FenetrePrincipale inherits Window {
                 acces: acces;
                 maj: maj;
                 aucun-appareil: appareils.length == 0;
-                taille-foyer: 112px;
-                padding-bottom: 24px;
+                taille-foyer: pc.etat == EtatPc.session && root.height <= 660px ? 80px : 112px;
+                padding-bottom: 16px;
                 associer => {
                     root.associer();
                 }
@@ -968,7 +933,7 @@ export component FenetrePrincipale inherits Window {
                     root.reparer();
                 }
                 envoyer-rapport => {
-                    confirmation = Confirmation.rapport;
+                    Rapports.preparer();
                 }
             }
             Cote {
@@ -1078,21 +1043,21 @@ export component FenetrePrincipale inherits Window {
             property <bool> preparation: maj.etat == EtatMaj.recherche;
             property <bool> en-session: pc.etat == EtatPc.session || maj.etat == EtatMaj.apres-session;
             foyer: self.barre ? EtatFoyer.progression : en-cours ? EtatFoyer.allume :
-                preparation || maj.etat == EtatMaj.hors-ligne ? EtatFoyer.recherche : EtatFoyer.eteint;
+                preparation || maj.etat == EtatMaj.hors-ligne ? EtatFoyer.recherche : maj.etat == EtatMaj.erreur ? EtatFoyer.panne : EtatFoyer.eteint;
             avancement: maj.progression;
             taille-foyer: 132px;
             titre: preparation ? @tr("Préparation de la mise à jour…") :
-                en-cours ? @tr("Mise à jour…") : maj.etat == EtatMaj.erreur ? @tr("Mise à jour interrompue") : @tr("Mise à jour nécessaire");
+                en-cours ? @tr("Mise à jour…") : maj.etat == EtatMaj.erreur ? @tr("Mise à jour interrompue") : @tr("Mise à jour obligatoire");
             texte: en-cours ? (maj.etat == EtatMaj.installation ? @tr("Installation") : @tr("Téléchargement")) :
-                en-session ? (pc.session == "" ? @tr("Attends la fin de la session.") : @tr("Attends la fin de la session sur {}.", pc.session)) :
-                maj.etat == EtatMaj.erreur ? @tr("Vérifie la mise à jour avant de réessayer.") :
-                maj.etat == EtatMaj.hors-ligne ? @tr("Elle commencera dès le retour d'Internet.") : "";
+                en-session ? (Rapports.masquer || pc.session == "" ? @tr("La mise à jour sera disponible à la fin de la session à distance.") : @tr("Une session est en cours sur {}. Tu pourras mettre à jour Accio PC dès la fin de cette session.", pc.session)) :
+                maj.etat == EtatMaj.erreur ? @tr("La mise à jour n’a pas abouti. Vérifie ta connexion et réessaie. Si le problème persiste, envoie un rapport.") :
+                maj.etat == EtatMaj.hors-ligne ? @tr("Aucune connexion Internet. La recherche reprendra dès que le PC sera reconnecté.") : @tr("Installe cette version pour continuer à utiliser Accio PC.");
             // Le service indique la phase, sans fournir de pourcentage de bascule.
             barre: en-cours && maj.progression > 0;
             valeur: maj.progression;
             action1: en-cours || en-session || maj.etat == EtatMaj.hors-ligne || preparation ? "" :
                 maj.etat == EtatMaj.erreur ? @tr("Réessayer") : @tr("Mettre à jour");
-            action2: maj.etat == EtatMaj.erreur ? @tr("Créer un rapport") : "";
+            action2: maj.etat == EtatMaj.erreur ? @tr("Envoyer un rapport") : "";
             clic1 => {
                 if maj.etat == EtatMaj.erreur && maj.nouvelle == "" {
                     root.rechercher-maj();
@@ -1101,14 +1066,14 @@ export component FenetrePrincipale inherits Window {
                 }
             }
             clic2 => {
-                confirmation = Confirmation.rapport;
+                Rapports.preparer();
             }
         }
 
         // Confirmations
         if !bloque && confirmation == Confirmation.protection: Dialogue {
-            titre: reglages.protection ? @tr("Retirer la politique Accio PC ?") : @tr("Activer App Control ?");
-            texte: reglages.protection ? @tr("Seule la politique d’Accio PC sera retirée pour tous les utilisateurs.") : @tr("Cette politique décide quels logiciels peuvent s’exécuter sur tout le PC. Elle peut bloquer d’autres applications.");
+            titre: reglages.protection ? @tr("Retirer la politique Accio PC ?") : @tr("Autoriser Accio PC avec App Control ?");
+            texte: reglages.protection ? @tr("Seule la politique d’Accio PC sera retirée pour tous les utilisateurs.") : @tr("Cette règle facultative autorise les composants vérifiés de la version alpha. Elle concerne tous les utilisateurs, peut bloquer d’autres logiciels et reste active après redémarrage. Elle ne modifie pas Smart App Control.");
             action: reglages.protection ? @tr("Retirer") : @tr("Activer");
             valider => {
                 confirmation = Confirmation.aucune;
@@ -1197,21 +1162,6 @@ export component FenetrePrincipale inherits Window {
                 confirmation = Confirmation.aucune;
             }
         }
-        if confirmation == Confirmation.rapport: Dialogue {
-            titre: @tr("Créer un rapport ?");
-            texte: @tr("Le rapport reste sur ce PC. Il contient l’état de l’application et ses journaux.");
-            action: @tr("Créer");
-            init => {
-                self.focus();
-            }
-            valider => {
-                confirmation = Confirmation.aucune;
-                envoyer-rapport();
-            }
-            fermer => {
-                confirmation = Confirmation.aucune;
-            }
-        }
 
         // Message bref
         Bref {
@@ -1219,7 +1169,7 @@ export component FenetrePrincipale inherits Window {
             y: parent.height - self.height - 24px;
             texte: dernier-bref;
             opacity: bref == "" ? 0 : 1;
-            visible: self.opacity > 0;
+            visible: !Rapports.masquer && self.opacity > 0;
             animate opacity { duration: bref == "" ? Mouvement.rapide : Mouvement.moyenne; }
         }
         Timer {

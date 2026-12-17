@@ -55,6 +55,7 @@ fn aujourd_hui_14h02() -> u64 {
 
 pub fn etat_base() -> EtatApp {
     EtatApp {
+        mesures_mobile: None,
         pc: EtatPc::Pret,
         nom_pc: "PC du salon".into(),
         session: None,

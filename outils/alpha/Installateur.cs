@@ -54,8 +54,49 @@ internal static class Installateur
                 return Guider(lanceur);
             return 1;
         } catch (Exception e) {
-            if (!admin) MessageBox.Show(e.Message, "Accio PC", MessageBoxButtons.OK, MessageBoxIcon.Error);
+            if (!admin) SignalerEchec(e);
             return 1;
+        }
+    }
+
+    // Reste disponible si l’extraction ou la vérification empêche de lancer le bureau.
+    // Aucun composant non vérifié n’est exécuté, aucun chemin ni message brut n’est joint.
+    private static void SignalerEchec(Exception erreur)
+    {
+        string code = "0x" + erreur.HResult.ToString("X8");
+        string cause = erreur is InvalidDataException
+            ? "La vérification du fichier a échoué. Télécharge à nouveau l’installateur depuis la source officielle."
+            : erreur is UnauthorizedAccessException
+            ? "Windows a refusé l’accès à un fichier. Vérifie les droits de ton compte et réessaie."
+            : erreur is IOException
+            ? "Un fichier est inaccessible. Vérifie l’espace disponible et ferme les applications qui utilisent ce fichier."
+            : "L’assistant n’a pas pu terminer l’opération. Ferme les autres fenêtres d’installation et réessaie.";
+        if (MessageBox.Show(cause + "\n\nCode d’erreur : " + code + "\nEnregistrer un rapport sur ce PC ?",
+            "Accio PC", MessageBoxButtons.YesNo, MessageBoxIcon.Error, MessageBoxDefaultButton.Button2) != DialogResult.Yes) return;
+        using (var choix = new SaveFileDialog { Filter = "Rapport JSON|*.json", FileName = "Accio-PC-diagnostic.json" }) {
+            if (choix.ShowDialog() != DialogResult.OK) return;
+            try {
+                Version version;
+                bool connue = Version.TryParse(Parametres.Version, out version) && version.Build >= 0;
+                var os = Environment.OSVersion.Version;
+                long instant = (long)(DateTime.UtcNow - new DateTime(1970, 1, 1)).TotalSeconds;
+                var rapport = new {
+                    schema = 1, id = Guid.NewGuid().ToString("N"), plateforme = "windows",
+                    cree = instant, automatique = false,
+                    systeme = new[] { os.Major, os.Minor, os.Build },
+                    gpu = (int?)null, ecran = (int[])null, capture = (string)null,
+                    contexte = new {
+                        version = connue ? new[] { version.Major, version.Minor, version.Build } : null,
+                        service = false, session = false, distant = false, qualite = (int?)null,
+                        mise_a_jour_obligatoire = false, mise_a_jour_auto = false,
+                        evenements = new[] { new { domaine = "installation", etat = "echec", code = erreur.HResult, instant } }
+                    }
+                };
+                string json = new System.Web.Script.Serialization.JavaScriptSerializer().Serialize(rapport);
+                File.WriteAllText(choix.FileName, json, new System.Text.UTF8Encoding(false));
+            } catch (Exception) {
+                MessageBox.Show("Rapport non enregistré. Choisis un dossier accessible en écriture.", "Accio PC");
+            }
         }
     }
 
@@ -274,6 +315,13 @@ internal static class Installateur
         }
     }
 
+    private static string EspaceManquant()
+    {
+        string volume = Path.GetPathRoot(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles));
+        long libre = new DriveInfo(volume).AvailableFreeSpace;
+        return libre < Parametres.Taille ? "disque " + volume.TrimEnd('\\') + " " + libre : null;
+    }
+
     private static int Guider(int lanceur)
     {
         bool retrait = lanceur != 0;
@@ -286,6 +334,10 @@ internal static class Installateur
             VerifierCompagnon(cli);
             if (Empreinte(ui) != Parametres.Interface) throw new InvalidDataException("Interface du paquet endommagée.");
             string mode = Parcours(retrait);
+            string installee = Registry.GetValue(@"HKEY_CURRENT_USER\" + Cle, "DisplayVersion", null) as string;
+            Version ancienne;
+            if (!Version.TryParse(installee, out ancienne)) installee = "-";
+            else installee = ancienne.ToString();
             string attendu = Parametres.Interface;
             if (!retrait && mode != "installation" && File.Exists(Bureau)) {
                 // Le reçu de maintenance peut dater d’avant une mise à jour par le service.
@@ -301,7 +353,7 @@ internal static class Installateur
             }
             bool politique = mode == "installation" && Object.Equals(2, Registry.GetValue(
                 @"HKEY_LOCAL_MACHINE\SYSTEM\CurrentControlSet\Control\CI\Policy","VerifiedAndReputablePolicyState",null));
-            var info = new ProcessStartInfo(ui, "--assistant " + mode + " " + Parametres.Taille + (politique ? " oui" : " non")) {
+            var info = new ProcessStartInfo(ui, "--assistant " + mode + " " + Parametres.Taille + (politique ? " oui " : " non ") + Parametres.Version + " " + installee) {
                 WorkingDirectory = dossier, UseShellExecute = false, CreateNoWindow = true,
                 RedirectStandardInput = true, RedirectStandardOutput = true, StandardOutputEncoding = System.Text.Encoding.UTF8
             };
@@ -316,10 +368,27 @@ internal static class Installateur
                     if (interrompu && retrait) garder = !Object.Equals(0, cle.GetValue("Garder"));
                 }
                 p.StandardInput.AutoFlush = true;
-                if (interrompu && mode != "recente") p.StandardInput.WriteLine(garder ? "reprise-garder" : "reprise");
+                bool compatible = true;
+                if (!retrait && mode != "recente") {
+                    string arch = Environment.GetEnvironmentVariable("PROCESSOR_ARCHITEW6432");
+                    string espace = EspaceManquant();
+                    if (String.Equals(arch, "ARM64", StringComparison.OrdinalIgnoreCase)) {
+                        p.StandardInput.WriteLine("processeur"); compatible = false;
+                    } else if (Object.Equals(1, Registry.GetValue(@"HKEY_LOCAL_MACHINE\SYSTEM\CurrentControlSet\Control\CI\Policy", "SkuPolicyRequired", null))) {
+                        p.StandardInput.WriteLine("mode-s"); compatible = false;
+                    } else if (Registry.GetValue(@"HKEY_LOCAL_MACHINE\SOFTWARE\Microsoft\Windows\CurrentVersion\WindowsUpdate\Auto Update\RebootRequired", "", "") != null) {
+                        redemarrageRequis = true;
+                        p.StandardInput.WriteLine("redemarrage-windows"); compatible = false;
+                    } else if (espace != null) p.StandardInput.WriteLine(espace);
+                    else if (interrompu) p.StandardInput.WriteLine("reprise");
+                } else if (interrompu && retrait) p.StandardInput.WriteLine(garder ? "reprise-garder" : "reprise");
                 string ordre;
                 while ((ordre = p.StandardOutput.ReadLine()) != null) {
                     if (ordre == "fermer") break;
+                    if (ordre == "verifier-disque" && compatible && !retrait) {
+                        p.StandardInput.WriteLine(EspaceManquant() ?? (interrompu ? "reprise" : "disque-ok"));
+                        continue;
+                    }
                     if (ordre == "redemarrer" && redemarrageRequis) {
                         if (Process.GetProcessesByName("punktfunk-capture-worker").Length != 0) {
                             MessageBox.Show("Une session est en cours. Redémarre le PC après sa fermeture.", "Accio PC");
@@ -331,6 +400,7 @@ internal static class Installateur
                         break;
                     }
                     if (mode == "recente" && ordre != "ouvrir") throw new InvalidDataException("Une version plus récente est installée.");
+                    if (!compatible) throw new InvalidOperationException("Configuration non compatible.");
                     if (!retrait && ((ordre == "ouvrir" && (termine || mode == "reparation" || mode == "recente")) ||
                                      (ordre == "associer" && termine))) {
                         using (var lecture = File.OpenRead(Bureau)) {
@@ -350,6 +420,10 @@ internal static class Installateur
                             p.StandardInput.WriteLine("session"); continue;
                         }
                         // Cette indication du profil ne donne aucun droit au prochain lancement.
+                        if (!retrait) {
+                            string manque = EspaceManquant();
+                            if (manque != null) { p.StandardInput.WriteLine(manque); continue; }
+                        }
                         using (var cle = Registry.CurrentUser.CreateSubKey(Reprise)) {
                             if (retrait) cle.SetValue("Garder", ordre == "retirer" ? 1 : 0, RegistryValueKind.DWord);
                             cle.SetValue("Paquet", marqueur);
@@ -373,7 +447,7 @@ internal static class Installateur
                         }
                         redemarrageRequis = code == 5;
                         if (code != 0) {
-                            p.StandardInput.WriteLine(code == 2 ? "session" : code == 3 ? "paquet" : code == 4 ? "profil-incompatible" : code == 5 ? "redemarrage" : "interrompu");
+                            p.StandardInput.WriteLine(code == 2 ? "session" : code == 3 ? "paquet" : code == 4 ? "profil-incompatible" : code == 5 ? "redemarrage" : code == 6 ? "pilote-refuse" : "echec-" + unchecked((uint)code).ToString("X8"));
                             continue;
                         }
                         if (retrait) LibererLanceur(lanceur);
@@ -480,7 +554,10 @@ internal static class Installateur
             }
             return 0;
         } catch (InvalidDataException) { return 3; }
+        catch (IOException e) { return e.HResult; }
+        catch (UnauthorizedAccessException e) { return e.HResult; }
         catch (InvalidOperationException ex) {
+            if (ex.Message.IndexOf("0xC0000428", StringComparison.OrdinalIgnoreCase) >= 0) return 6;
             if (ex.Message.IndexOf("Redémarrez le PC", StringComparison.OrdinalIgnoreCase) >= 0 ||
                 ex.Message.IndexOf("demande un redémarrage", StringComparison.OrdinalIgnoreCase) >= 0) return 5;
             if (ex.Message.IndexOf("diffusion en cours", StringComparison.OrdinalIgnoreCase) >= 0) return 2;

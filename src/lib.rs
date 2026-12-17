@@ -36,3 +36,5 @@ pub mod proprietaires;
 pub mod reseau;
 #[cfg(windows)]
 pub mod service;
+#[cfg(windows)]
+pub mod telemetrie;

@@ -17,6 +17,7 @@ export component Scene inherits Rectangle {
     // Code technique, à la fin entre parenthèses (charte des messages)
     in property <string> code;
     in property <bool> barre: false;
+    in property <bool> espace: false;
     in property <float> valeur: 0;
     in property <string> action1;
     in property <StyleBouton> style1: StyleBouton.principal;
@@ -90,7 +91,7 @@ export component Scene inherits Rectangle {
         if code != "": VerticalLayout {
             padding-top: 4px;
             Text {
-                text: "(" + code + ")";
+                text: @tr("Code d’erreur : {}",code);
                 font-family: Police.texte;
                 font-size: 12px;
                 color: Palette.tertiaire;
@@ -109,7 +110,7 @@ export component Scene inherits Rectangle {
                 }
             }
             Text {
-                text: round(max(0, min(1, valeur)) * 100) + " %";
+                text: espace ? @tr("{} % de l’espace requis disponible",floor(max(0,min(1,valeur))*100)) : round(max(0, min(1, valeur)) * 100) + " %";
                 font-family: Police.texte;
                 font-size: 13px;
                 color: Palette.second;

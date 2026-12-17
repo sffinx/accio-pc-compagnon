@@ -4,7 +4,7 @@
 
 import { Palette, Mouvement } from "theme.slint";
 
-export enum EtatFoyer { eteint, dormant, recherche, non-associe, allume, session, progression }
+export enum EtatFoyer { eteint, dormant, recherche, non-associe, allume, session, progression, panne, reparation }
 
 export global Formes {
     out property <string> flamme: "M512 330C556 410 636 456 636 580C636 672 580 740 512 740C444 740 388 672 388 580C388 500 428 466 452 418C464 470 486 494 504 496C494 444 488 386 512 330Z";
@@ -58,19 +58,23 @@ export component Foyer inherits Rectangle {
 
     property <bool> braise-seule: etat == EtatFoyer.eteint || etat == EtatFoyer.dormant || etat == EtatFoyer.recherche || (etat == EtatFoyer.progression && progression < 0.12);
     property <float> cible: etat == EtatFoyer.session ? 0.88 : etat == EtatFoyer.progression ? 0.25 + 0.63 * progression : braise-seule ? 0.18 : 0.62;
-    property <float> echelle: cible;
+    property <bool> panne: etat == EtatFoyer.panne;
+    property <bool> reparation: etat == EtatFoyer.reparation;
+    property <float> echelle: cible * (toucher.pressed && anime ? 1.12 : 1);
+    toucher := TouchArea { enabled: root.anime; }
     animate echelle { duration: Mouvement.standard; easing: cubic-bezier(0.4, 0, 0.2, 1); }
-    property <bool> avec-coeur: etat == EtatFoyer.allume || etat == EtatFoyer.session || (etat == EtatFoyer.progression && progression > 0.45);
+    property <bool> avec-coeur: panne || reparation || etat == EtatFoyer.allume || etat == EtatFoyer.session || (etat == EtatFoyer.progression && progression > 0.45);
     property <bool> allumee: !braise-seule;
-    property <color> couleur-flamme: etat == EtatFoyer.non-associe ? Palette.braise : Palette.flamme;
+    property <color> couleur-flamme: panne ? Palette.rouge : reparation ? #F5973C : etat == EtatFoyer.non-associe ? Palette.braise : Palette.flamme;
+    animate couleur-flamme { duration: Mouvement.moyenne; }
     property <color> couleur-braise: etat == EtatFoyer.dormant ? Palette.braise-froide : etat == EtatFoyer.eteint ? Palette.braise : Palette.braise-recherche;
     // Lueur : pleine quand le feu brûle, faible pendant l'installation ou derrière le mur
-    property <bool> lueur-pleine: (etat == EtatFoyer.allume && !mur) || etat == EtatFoyer.session;
+    property <bool> lueur-pleine: panne || reparation || (etat == EtatFoyer.allume && !mur) || etat == EtatFoyer.session;
     property <bool> lueur-faible: etat == EtatFoyer.progression || (etat == EtatFoyer.allume && mur);
     property <bool> anime: Mouvement.vivant && !Mouvement.reduit && allumee && etat != EtatFoyer.non-associe;
     property <float> t-flamme: anime ? Math.mod(animation-tick() / 1ms, 1600) / 1600 : 0;
     property <float> t-lueur: anime ? Math.mod(animation-tick() / 1ms, 2200) / 2200 : 0;
-    property <float> vacillement: anime ? 1 + 0.03 * Math.sin(360deg * t-flamme) + 0.012 * Math.sin(1080deg * t-flamme + 60deg) : 1;
+    property <float> vacillement: anime ? 1 + (reparation ? 0.07 : 0.03) * Math.sin(360deg * t-flamme) + 0.012 * Math.sin(1080deg * t-flamme + 60deg) : 1;
     property <float> sx: echelle;
     property <float> sy: echelle * vacillement;
 
@@ -82,7 +86,7 @@ export component Foyer inherits Rectangle {
         y: taille * 0.56 - self.height / 2;
         opacity: lueur-pleine ? (anime ? 0.86 + 0.14 * Math.cos(360deg * t-lueur) : 1) : lueur-faible ? 1 : 0;
         animate opacity { duration: Mouvement.moyenne; }
-        background: lueur-pleine ? @radial-gradient(circle, Palette.lueur 0%, Palette.lueur2 34%, transparent 66%) : @radial-gradient(circle, Palette.lueur2 0%, transparent 60%);
+        background: panne || reparation ? @radial-gradient(circle, couleur-flamme.with-alpha(0.16) 0%, transparent 52%) : lueur-pleine ? @radial-gradient(circle, Palette.lueur 0%, Palette.lueur2 34%, transparent 66%) : @radial-gradient(circle, Palette.lueur2 0%, transparent 60%);
     }
     if mur: Path {
         width: taille;
@@ -136,6 +140,6 @@ export component Foyer inherits Rectangle {
         viewbox-width: 1024 / sx;
         viewbox-height: 1024 / sy;
         commands: Formes.coeur;
-        fill: Palette.coeur;
+        fill: panne || reparation ? #FFF0CE : Palette.coeur;
     }
 }

@@ -178,6 +178,8 @@ pub(crate) fn mises_automatiques(racine: &std::path::Path) -> Result<bool, Strin
     Ok(lire_preferences(racine)?.reglages.mises_a_jour_auto)
 }
 
+type MesuresMobile = (i64, [Option<u32>; 12], Option<[u32; 2]>);
+
 /// L'état complet. Pas de `Debug` : il contient le lien de connexion.
 #[derive(Serialize, Clone, PartialEq)]
 struct Etat {
@@ -193,6 +195,8 @@ struct Etat {
     appareils: Vec<Appareil>,
     #[serde(skip_serializing_if = "Option::is_none")]
     mise_a_jour: Option<Offre>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    mesures_mobile: Option<MesuresMobile>,
     #[serde(skip)]
     recherche_maj: bool,
     association: EtatAssociation,
@@ -349,6 +353,7 @@ impl Coeur {
             },
             appareils: Vec::new(),
             mise_a_jour: None,
+            mesures_mobile: None,
             recherche_maj: false,
             association: EtatAssociation {
                 etat: "aucune",
@@ -1118,10 +1123,9 @@ impl Coeur {
     }
 
     /// Rapport de diagnostic de l'appli (`collage`, `MBDIAG1`), complété par celui du PC
-    pub fn rapport_appli(&self, appareil: &str, rapport: &[u8]) {
+    pub fn rapport_appli(&self, appareil: &str, rapport: &[u8]) -> Result<(), String> {
         if self.autonome() {
-            self.journal("Rapport distant indisponible en mode autonome.");
-            return;
+            return Err("Rapport distant indisponible en mode autonome.".into());
         }
         let contenu = self.contenu_diagnostic();
         let lecteur = canal::sid_console();
@@ -1132,8 +1136,20 @@ impl Coeur {
             &contenu,
             lecteur.as_deref(),
         ) {
-            Ok(r) => self.journal_copie(&r),
-            Err(e) => self.journal(&format!("Rapport de l'appli non enregistré : {e}")),
+            Ok(r) => {
+                self.journal_copie(&r);
+                if let Some(mobile) = crate::diagnostic::mesures_mobile(rapport) {
+                    let encodage = self.mesure_recente();
+                    self.modifier(|e| {
+                        e.mesures_mobile = Some((ecran_session::maintenant(), mobile, encodage))
+                    });
+                }
+                Ok(())
+            }
+            Err(e) => {
+                self.journal(&format!("Rapport de l’application non enregistré : {e}"));
+                Err("Le PC n’a pas pu enregistrer le rapport.".into())
+            }
         }
     }
 
@@ -1671,6 +1687,18 @@ impl Coeur {
         })
     }
 
+    fn mesure_recente(&self) -> Option<[u32; 2]> {
+        use std::io::{Read, Seek, SeekFrom};
+        let mut f =
+            std::fs::File::open(self.config.journal.with_file_name("moteur-sortie.log")).ok()?;
+        let longueur = f.metadata().ok()?.len();
+        f.seek(SeekFrom::Start(longueur.saturating_sub(256 * 1024)))
+            .ok()?;
+        let mut fin = Vec::new();
+        f.take(256 * 1024).read_to_end(&mut fin).ok()?;
+        crate::diagnostic::mesure_encodage(&String::from_utf8_lossy(&fin))
+    }
+
     fn contenu_diagnostic(&self) -> crate::diagnostic::Contenu {
         use crate::diagnostic::{Contenu, Journal, avertissements, toutes_les_lignes};
         let (etat, masques) = match self.etat.lock() {
@@ -1705,6 +1733,10 @@ impl Coeur {
             .map(|d| ecran_session::lire_etat_ecran(&d))
             .unwrap_or_default();
         sections.push(("Matériel et écrans", ecran.materiel.clone()));
+        let version = etat
+            .as_ref()
+            .and_then(|e| e.mise_a_jour.as_ref())
+            .map(|m| m.version.clone());
         if let Some(e) = etat {
             let maintenant = ecran_session::maintenant();
             let mut l = vec![
@@ -1827,6 +1859,7 @@ impl Coeur {
             });
         }
         Contenu {
+            version,
             sections,
             journaux,
             masques,

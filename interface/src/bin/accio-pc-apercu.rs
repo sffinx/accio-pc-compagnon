@@ -167,7 +167,17 @@ fn images(dossier: &Path, echelles: &[f32], filtre: Option<&str>) -> Result<(), 
                     i.fenetre.set_page(p.page);
                     i.fenetre.set_cible(p.cible);
                     i.fenetre.set_saisie(p.saisie.clone().into());
-                    i.fenetre.set_confirmation(p.confirmation);
+                    if p.confirmation == accio_pc_interface::Confirmation::Rapport {
+                        let r = i.fenetre.global::<accio_pc_interface::Rapports>();
+                        r.set_disponible(true);
+                        r.set_destinataire("exemple.invalid".into());
+                        r.set_retour(
+                            "Destinataire : exemple.invalid. Aucune capture jointe.".into(),
+                        );
+                        r.set_ouvert(true);
+                    } else {
+                        i.fenetre.set_confirmation(p.confirmation);
+                    }
                     if let Some(b) = &p.bref {
                         i.bref(b);
                     }

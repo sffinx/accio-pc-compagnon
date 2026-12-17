@@ -165,7 +165,7 @@ pub trait Hote: Send + Sync + 'static {
     /// Code annulé après trop d'échanges sans succès
     fn code_annule(&self, code: &Arc<CodeManuel>);
     /// Rapport de diagnostic de l'appli
-    fn rapport(&self, appareil: &str, rapport: &[u8]);
+    fn rapport(&self, appareil: &str, rapport: &[u8]) -> Result<(), String>;
     fn journal(&self, ligne: &str);
 }
 
@@ -1338,8 +1338,8 @@ fn demande(
                 return Err("Diagnostic indisponible dans ce mode.".into());
             }
             let octets = lire_corps(lecteur, n)?;
+            hote.rapport(appareil, &octets)?;
             envoyer(lecteur, b"OK\n")?;
-            hote.rapport(appareil, &octets);
             hote.journal(&format!(
                 "Collage : rapport de l'appli reçu de {appareil} ({n} octets)"
             ));
@@ -2131,7 +2131,7 @@ mod essai {
             None
         }
         fn code_annule(&self, _code: &Arc<CodeManuel>) {}
-        fn rapport(&self, appareil: &str, rapport: &[u8]) {
+        fn rapport(&self, appareil: &str, rapport: &[u8]) -> Result<(), String> {
             self.journal(&format!(
                 "Rapport de {appareil} : {} octets, JSON {}",
                 rapport.len(),
@@ -2141,6 +2141,7 @@ mod essai {
                     "illisible"
                 }
             ));
+            Ok(())
         }
         fn journal(&self, ligne: &str) {
             println!("{} {ligne}", crate::ecran_session::maintenant());
@@ -2460,8 +2461,8 @@ impl Hote for HoteService {
         self.coeur.code_annule(code);
     }
 
-    fn rapport(&self, appareil: &str, rapport: &[u8]) {
-        self.coeur.rapport_appli(appareil, rapport);
+    fn rapport(&self, appareil: &str, rapport: &[u8]) -> Result<(), String> {
+        self.coeur.rapport_appli(appareil, rapport)
     }
 
     fn journal(&self, ligne: &str) {
@@ -2680,11 +2681,12 @@ mod tests {
             self.annule.store(true, Ordering::Release);
             *self.code.lock().expect("verrou") = None;
         }
-        fn rapport(&self, appareil: &str, rapport: &[u8]) {
+        fn rapport(&self, appareil: &str, rapport: &[u8]) -> Result<(), String> {
             self.rapports
                 .lock()
                 .expect("verrou")
                 .push((appareil.to_owned(), rapport.to_vec()));
+            Ok(())
         }
         fn journal(&self, ligne: &str) {
             self.journal.lock().expect("verrou").push(ligne.to_owned());

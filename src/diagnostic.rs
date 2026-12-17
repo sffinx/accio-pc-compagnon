@@ -34,6 +34,7 @@ pub struct Journal {
 
 /// Ce qui va dans le rapport (déjà sans lien ni compte : préparé par le cœur du service)
 pub struct Contenu {
+    pub version: Option<String>,
     /// Sections « titre : lignes »
     pub sections: Vec<(&'static str, Vec<String>)>,
     pub journaux: Vec<Journal>,
@@ -88,6 +89,19 @@ pub fn session_moteur(ligne: &str) -> bool {
 /// d'encodages terminés prime sur les soumissions des anciens journaux ; jamais les fragments
 /// d'une même image. Un retard ne suffit pas à attribuer sa cause à la carte graphique.
 pub fn resume_encodage(journal: &str) -> Option<String> {
+    let [moyenne_us, part] = mesure_encodage(journal)?;
+    Some(format!(
+        "Encodage, dernière minute de session : {:.1} ms par image, {part} % des images en retard{}",
+        moyenne_us as f64 / 1000.0,
+        if part >= 25 {
+            " (rythme d’encodage insuffisant, cause à confirmer)"
+        } else {
+            ""
+        }
+    ))
+}
+
+pub fn mesure_encodage(journal: &str) -> Option<[u32; 2]> {
     let champ = |ligne: &str, cle: &str| -> Option<u64> {
         let debut = ligne.find(cle)? + cle.len();
         ligne[debut..]
@@ -109,22 +123,73 @@ pub fn resume_encodage(journal: &str) -> Option<String> {
         .filter(|(images, _, _)| *images > 0)
         .collect();
     let derniers = &releves[releves.len().saturating_sub(6)..];
-    let images: u64 = derniers.iter().map(|r| r.0).sum();
+    let images: u128 = derniers.iter().map(|r| u128::from(r.0)).sum();
     if images == 0 {
         return None;
     }
-    let en_retard: u64 = derniers.iter().map(|r| r.1.min(r.0)).sum();
-    let moyenne_us = derniers.iter().map(|r| r.2 * r.0).sum::<u64>() / images;
+    let en_retard: u128 = derniers.iter().map(|r| u128::from(r.1.min(r.0))).sum();
+    let moyenne_us = derniers.iter().try_fold(0u128, |acc, r| {
+        acc.checked_add(u128::from(r.2) * u128::from(r.0))
+    })? / images;
     let part = en_retard * 100 / images;
-    Some(format!(
-        "Encodage, dernière minute de session : {:.1} ms par image, {part} % des images en retard{}",
-        moyenne_us as f64 / 1000.0,
-        if part >= 25 {
-            " (rythme d’encodage insuffisant, cause à confirmer)"
-        } else {
-            ""
-        }
-    ))
+    Some([moyenne_us.try_into().ok()?, part as u32])
+}
+
+/// Mesures exclusivement numériques d’un rapport mobile dont le partage a été autorisé.
+/// Aucune capture, note ou chaîne du PC associé n'entre dans ce résumé.
+pub fn mesures_mobile(rapport: &[u8]) -> Option<[Option<u32>; 12]> {
+    let r: serde_json::Value = serde_json::from_slice(rapport).ok()?;
+    if r["automatique"] != true || r["partager_mesures"] != true || r["v"] != 1 {
+        return None;
+    }
+    let direct = r.get("performances")?.as_object()?;
+    let valeur = |cle: &str, facteur: f64| -> Option<u32> {
+        let n = direct.get(cle)?.as_f64()? * facteur;
+        (0.0..=u32::MAX as f64)
+            .contains(&n)
+            .then(|| n.round() as u32)
+    };
+    Some([
+        r["app"]["b"].as_str().and_then(|b| b.parse().ok()),
+        valeur("req_fps", 1.0),
+        valeur("fps", 100.0),
+        valeur("drop_pct", 100.0),
+        valeur("rtt", 1000.0),
+        valeur("rtt_var", 1000.0),
+        valeur("host_ms", 1000.0),
+        valeur("kbps", 1.0),
+        valeur("video_w", 1.0),
+        valeur("video_h", 1.0),
+        r["net"]["wifi"].as_bool().map(u32::from),
+        r["net"]["cell"].as_bool().map(u32::from),
+    ])
+}
+
+#[test]
+fn mesures_limitees_et_consentement_mobile() {
+    let mut r = serde_json::json!({"v":1,"automatique":true,"app":{"b":"255"},"net":{"wifi":true},
+        "performances":{"fps":59.95,"rtt":4.5,"host_ms":-3,"kbps":"123","jeton":"secret"}});
+    assert_eq!(mesures_mobile(&serde_json::to_vec(&r).unwrap()), None);
+    r["partager_mesures"] = true.into();
+    assert_eq!(
+        mesures_mobile(&serde_json::to_vec(&r).unwrap()),
+        Some([
+            Some(255),
+            None,
+            Some(5995),
+            None,
+            Some(4500),
+            None,
+            None,
+            None,
+            None,
+            None,
+            Some(1),
+            None
+        ])
+    );
+    r["automatique"] = false.into();
+    assert_eq!(mesures_mobile(&serde_json::to_vec(&r).unwrap()), None);
 }
 
 /// Avertissements et erreurs seulement (journal du moteur)
@@ -187,7 +252,7 @@ pub fn creer_appli(
     let rapport = serde_json::json!({
         "versions": {
             "appli": version_appli,
-            "compagnon": format!("{} ({})", env!("CARGO_PKG_VERSION"), env!("ACCIO_COMMIT")),
+            "compagnon": format!("{} ({})", contenu.version.as_deref().unwrap_or("version inconnue"), env!("ACCIO_COMMIT")),
         },
         "recu": crate::ecran_session::maintenant(),
         "appareil": appareil,
@@ -212,10 +277,24 @@ fn ecrire(
     // SAFETY: fonction sans paramètre d'entrée.
     let t = unsafe { windows::Win32::System::SystemInformation::GetLocalTime() };
     let chemin = dossier.join(format!(
-        "{prefixe}-{:04}-{:02}-{:02}-{:02}{:02}{:02}.{extension}",
-        t.wYear, t.wMonth, t.wDay, t.wHour, t.wMinute, t.wSecond
+        "{prefixe}-{:04}-{:02}-{:02}-{:02}{:02}{:02}-{:03}-{:08x}.{extension}",
+        t.wYear,
+        t.wMonth,
+        t.wDay,
+        t.wHour,
+        t.wMinute,
+        t.wSecond,
+        t.wMilliseconds,
+        getrandom::u32().map_err(|e| e.to_string())?
     ));
-    std::fs::write(&chemin, octets).map_err(|e| format!("{} : {e}", chemin.display()))?;
+    {
+        use std::io::Write;
+        let mut fichier = std::fs::File::create_new(&chemin).map_err(|e| e.to_string())?;
+        fichier
+            .write_all(octets)
+            .and_then(|()| fichier.sync_all())
+            .map_err(|e| e.to_string())?;
+    }
     let mut droits = String::from("D:P(A;;FA;;;SY)(A;;FA;;;BA)");
     if let Some(sid) = lecteur {
         let _ = write!(droits, "(A;;FR;;;{sid})");
@@ -366,7 +445,7 @@ fn nettoyer_anciens(dossier: &Path, prefixe: &str, extension: &str) {
 pub fn rediger(contenu: &Contenu) -> String {
     let mut r = format!(
         "Accio PC, rapport de diagnostic\nCompagnon {} ({})\n",
-        env!("CARGO_PKG_VERSION"),
+        contenu.version.as_deref().unwrap_or("version inconnue"),
         env!("ACCIO_COMMIT")
     );
     for (titre, lignes) in &contenu.sections {
@@ -799,6 +878,7 @@ mod tests {
         )
         .expect("journal");
         let texte = rediger(&Contenu {
+            version: Some("0.3.5".into()),
             sections: vec![("État", vec!["Moteur : prêt".into()])],
             journaux: vec![
                 Journal {
