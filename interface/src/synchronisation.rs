@@ -5,8 +5,14 @@ use std::process::Command;
 
 fn sequence(v: &Value) -> Option<u64> {
     let m = &v["mise_a_jour"];
+    // Sans licence, le service est disponible mais il ne doit pas démarrer
+    // le moteur. Le compte doit quand même recevoir le correctif signé.
+    let moteur = v["moteur"]["etat"].as_str();
+    let activation_requise = moteur == Some("demarrage")
+        && v["licence"]["autorise"] == false
+        && matches!(v["licence"]["etat"].as_str(), Some(etat) if etat != "verification");
     if v["session"]["active"] != false
-        || !matches!(v["moteur"]["etat"].as_str(), Some("pret" | "pause"))
+        || !(matches!(moteur, Some("pret" | "pause")) || activation_requise)
         || m["installation"] != false
         || m["obligatoire"] != false
         || m["erreur"] != false
@@ -109,6 +115,28 @@ pub fn terminer(n: u64, pid: u32, masquee: bool) -> Result<(), String> {
 mod tests {
     use super::*;
     use serde_json::json;
+    #[test]
+    fn synchroniser_un_bureau_non_active_apres_la_transaction_uniquement() {
+        let mut v = json!({
+            "session":{"active":false}, "moteur":{"etat":"demarrage"},
+            "mise_a_jour":{"sequence_compte":36,"obligatoire":false,
+                           "installation":false,"erreur":false,"preparation":false}
+        });
+        assert_eq!(sequence(&v), None);
+        v["licence"] = json!({"autorise":false, "etat":"verification"});
+        assert_eq!(sequence(&v), None);
+        v["licence"]["etat"] = json!("initiale");
+        assert_eq!(sequence(&v), Some(36));
+        v["session"]["active"] = json!(true);
+        assert_eq!(sequence(&v), None);
+        v["session"]["active"] = json!(false);
+        v["mise_a_jour"]["installation"] = json!(true);
+        assert_eq!(sequence(&v), None);
+        v["mise_a_jour"]["installation"] = json!(false);
+        v["licence"]["autorise"] = json!(true);
+        assert_eq!(sequence(&v), None);
+    }
+
     #[test]
     fn attendre_la_fermeture_sans_terminer_le_processus() -> Result<(), String> {
         assert!(attendre_sortie(0).is_err());
