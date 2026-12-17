@@ -84,7 +84,7 @@ export global TextesPrincipale {
         return e == EtatPc.demarrage ? @tr("Démarrage…") : e == EtatPc.pret ? @tr("Prêt") : e == EtatPc.session ? @tr("En session") : e == EtatPc.pause ? @tr("En pause") : e == EtatPc.reparation ? @tr("Réparation…") : e == EtatPc.hors-ligne ? @tr("Hors ligne") : @tr("Indisponible");
     }
     public pure function appareil(a: Appareil) -> string {
-        return a.etat == EtatAppareil.connecte ? @tr("Connecté") : a.etat == EtatAppareil.session ? @tr("En session") : a.etat == EtatAppareil.jamais ? @tr("Associé, jamais connecté") : a.etat == EtatAppareil.trop-ancien ? @tr("Appli à mettre à jour") : a.vu;
+        return a.etat == EtatAppareil.connecte ? @tr("Connecté") : a.etat == EtatAppareil.session ? @tr("En session") : a.etat == EtatAppareil.jamais ? @tr("Associé, jamais connecté") : a.etat == EtatAppareil.trop-ancien ? @tr("Mise à jour requise") : a.vu;
     }
     public pure function ton-appareil(a: Appareil) -> Ton {
         return a.etat == EtatAppareil.connecte || a.etat == EtatAppareil.session ? Ton.accent : a.etat == EtatAppareil.trop-ancien ? Ton.rouge : Ton.normal;
@@ -115,7 +115,7 @@ component Heros inherits VerticalLayout {
 
     property <bool> partout: acces.etat == EtatAcces.actif || acces.etat == EtatAcces.bientot;
     property <EtatFoyer> foyer: pc.etat == EtatPc.pret ? (aucun-appareil ? EtatFoyer.non-associe : EtatFoyer.allume) : pc.etat == EtatPc.session ? EtatFoyer.session : pc.etat == EtatPc.pause ? EtatFoyer.dormant : pc.etat == EtatPc.demarrage ? EtatFoyer.recherche : pc.etat == EtatPc.reparation ? EtatFoyer.reparation : EtatFoyer.panne;
-    property <string> detail: pc.etat == EtatPc.pret ? (partout ? @tr("Accessible partout") : acces.etat == EtatAcces.sans-internet ? @tr("Sur le même réseau seulement, pour l'instant") : @tr("Accessible seulement sur le même réseau")) : pc.etat == EtatPc.session ? (Rapports.masquer ? "" : pc.session) : pc.etat == EtatPc.pause ? @tr("Aucun appareil ne peut se connecter.") : pc.etat == EtatPc.indisponible ? @tr("Le service ne répond pas. Lance une réparation pour rétablir les connexions.") : pc.etat == EtatPc.echec-reparation ? @tr("La réparation a échoué. Réessaie ou envoie un rapport.") : pc.etat == EtatPc.hors-ligne ? @tr("Connecte ce PC à un réseau pour le rendre accessible.") : "";
+    property <string> detail: pc.etat == EtatPc.pret ? (partout ? @tr("Accessible à distance") : acces.etat == EtatAcces.sans-internet ? @tr("Réseau local uniquement · Internet indisponible") : @tr("Réseau local uniquement")) : pc.etat == EtatPc.session ? (Rapports.masquer ? "" : pc.session) : pc.etat == EtatPc.pause ? @tr("Aucun appareil ne peut se connecter.") : pc.etat == EtatPc.indisponible ? @tr("Le service ne répond pas. Réparez Accio PC pour rétablir les connexions.") : pc.etat == EtatPc.echec-reparation ? @tr("La réparation a échoué. Réessayez ou envoyez un rapport.") : pc.etat == EtatPc.hors-ligne ? @tr("Connectez ce PC à un réseau pour le rendre accessible.") : "";
     property <string> action1: pc.etat == EtatPc.pret && aucun-appareil ? @tr("Associer un appareil") : pc.etat == EtatPc.session ? @tr("Terminer la session") : pc.etat == EtatPc.pause ? @tr("Reprendre") : pc.etat == EtatPc.indisponible ? @tr("Réparer") : pc.etat == EtatPc.echec-reparation ? @tr("Réessayer") : "";
     property <Ton> ton: pc.etat == EtatPc.pret || pc.etat == EtatPc.session ? Ton.accent : pc.etat == EtatPc.indisponible || pc.etat == EtatPc.echec-reparation ? Ton.rouge : Ton.normal;
 
@@ -319,6 +319,7 @@ component Cote inherits VerticalLayout {
             ton-sous-titre: TextesPrincipale.ton-acces(acces);
             valeur: acces.etat == EtatAcces.actif ? @tr("Actif") : "";
             ton-valeur: Ton.accent;
+            cliquable: true;
             chevron: acces.etat == EtatAcces.actif || acces.etat == EtatAcces.sans-internet;
             clic => {
                 reglages();
@@ -378,7 +379,7 @@ component Tuile inherits Rectangle {
             }
         }
         Text {
-            text: association.etape == EtapeAssociation.preparation ? @tr("Préparation…") : association.etape == EtapeAssociation.connexion ? @tr("Association…") : association.etape == EtapeAssociation.expiree ? @tr("Code expiré") : association.etape == EtapeAssociation.bloquee ? @tr("Trop d'essais") : association.etape == EtapeAssociation.trop-ancienne ? @tr("Mets à jour l'appli iPhone") : @tr("Association impossible");
+            text: association.etape == EtapeAssociation.preparation ? @tr("Préparation…") : association.etape == EtapeAssociation.connexion ? @tr("Association…") : association.etape == EtapeAssociation.expiree ? @tr("Code expiré") : association.etape == EtapeAssociation.bloquee ? @tr("Trop d'essais") : association.etape == EtapeAssociation.trop-ancienne ? @tr("Mettez à jour Accio PC sur l’appareil") : @tr("Association impossible");
             font-family: Police.texte;
             font-size: 16px;
             font-weight: 600;
@@ -424,7 +425,7 @@ component Etapes inherits VerticalLayout {
     Rectangle {
         height: 14px;
     }
-    for e[i] in [@tr("Ouvre Accio PC sur ton iPhone ou ton iPad."), @tr("Touche « Ajouter un PC »."), @tr("Scanne le QR code.")]: HorizontalLayout {
+    for e[i] in [@tr("Ouvrez Accio PC sur l’iPhone ou l’iPad."), @tr("Sélectionnez « Ajouter un PC »."), @tr("Scannez le QR code.")]: HorizontalLayout {
         spacing: 12px;
         padding-bottom: 10px;
         Pastille {
@@ -451,7 +452,7 @@ component Etapes inherits VerticalLayout {
         height: 18px;
     }
     Text {
-        text: code-visible ? @tr("Un problème avec l’appareil photo ? Saisis ce code.") : association.etape == EtapeAssociation.expiree ? @tr("Demande un nouveau code pour reprendre l’association.") : @tr("Le code manuel n’est pas disponible.");
+        text: code-visible ? @tr("Code d’association manuelle") : association.etape == EtapeAssociation.expiree ? @tr("Demandez un nouveau code pour reprendre l’association.") : @tr("Le code manuel n’est pas disponible.");
         wrap: word-wrap;
         font-family: Police.texte;
         font-size: 13px;
@@ -592,6 +593,12 @@ component PageReglages inherits Defilement {
     callback licences();
     callback desinstaller();
 
+    in property <bool> cibler-acces;
+    init => {
+        if cibler-acces {
+            root.montrer(partout.y);
+        }
+    }
     property <bool> compte: acces.etat != EtatAcces.desactive && acces.etat != EtatAcces.connexion;
 
     Section {
@@ -660,7 +667,7 @@ component PageReglages inherits Defilement {
             }
         }
     }
-    Section {
+    partout := Section {
         titre: @tr("Accès partout");
         if !compte: Ligne {
             titre: acces.etat == EtatAcces.connexion ? @tr("Connexion…") : @tr("Désactivé");
@@ -744,16 +751,16 @@ component PageReglages inherits Defilement {
     Section {
         titre: @tr("Sécurité de Windows");
         if !reglages.politique-disponible: Ligne {
-            titre: @tr("App Control pour Windows (alpha)");
+            titre: @tr("App Control (alpha)");
             sous-titre: reglages.motif-politique;
             valeur: @tr("Indisponible");
         }
         if reglages.politique-disponible && pc.etat == EtatPc.session: Ligne {
-            titre: @tr("App Control pour Windows (alpha)");
+            titre: @tr("App Control (alpha)");
             valeur: @tr("Disponible en fin de session");
         }
         if reglages.politique-disponible && pc.etat != EtatPc.session: LigneInterrupteur {
-            titre: @tr("App Control pour Windows (alpha)");
+            titre: @tr("App Control (alpha)");
             actif: reglages.protection;
             change(v) => {
                 confirmer(Confirmation.protection);
@@ -865,9 +872,18 @@ export component FenetrePrincipale inherits Window {
     min-width: 420px;
     min-height: 440px;
     background: @radial-gradient(circle, Palette.foyer2 0%, Palette.foyer 64%);
+    // Après restauration, le compositeur a perdu le fond des zones statiques.
+    in-out property <bool> nouvelle-surface;
+    if nouvelle-surface: Rectangle {
+        background: root.background;
+    }
     default-font-family: Police.texte;
     icon: @image-url("../ressources/accio-pc-256.png");
 
+    property <bool> cibler-acces: false;
+    changed page => {
+        if page != Page.reglages { cibler-acces = false; }
+    }
     public function aller(p: Page) {
         if page != p {
             page = p;
@@ -941,6 +957,10 @@ export component FenetrePrincipale inherits Window {
                 acces: acces;
                 maj: maj;
                 avec-actions: false;
+                reglages => {
+                    root.cibler-acces = true;
+                    root.aller(Page.reglages);
+                }
                 associer => {
                     root.associer();
                 }
@@ -982,6 +1002,7 @@ export component FenetrePrincipale inherits Window {
                 }
             }
             PageReglages {
+                cibler-acces: root.cibler-acces;
                 pc: pc;
                 acces: acces;
                 maj: maj;
@@ -1049,9 +1070,9 @@ export component FenetrePrincipale inherits Window {
             titre: preparation ? @tr("Préparation de la mise à jour…") :
                 en-cours ? @tr("Mise à jour…") : maj.etat == EtatMaj.erreur ? @tr("Mise à jour interrompue") : @tr("Mise à jour obligatoire");
             texte: en-cours ? (maj.etat == EtatMaj.installation ? @tr("Installation") : @tr("Téléchargement")) :
-                en-session ? (Rapports.masquer || pc.session == "" ? @tr("La mise à jour sera disponible à la fin de la session à distance.") : @tr("Une session est en cours sur {}. Tu pourras mettre à jour Accio PC dès la fin de cette session.", pc.session)) :
-                maj.etat == EtatMaj.erreur ? @tr("La mise à jour n’a pas abouti. Vérifie ta connexion et réessaie. Si le problème persiste, envoie un rapport.") :
-                maj.etat == EtatMaj.hors-ligne ? @tr("Aucune connexion Internet. La recherche reprendra dès que le PC sera reconnecté.") : @tr("Installe cette version pour continuer à utiliser Accio PC.");
+                en-session ? (Rapports.masquer || pc.session == "" ? @tr("La mise à jour sera disponible à la fin de la session à distance.") : @tr("Session en cours sur {}. La mise à jour sera disponible à la fin de la session.", pc.session)) :
+                maj.etat == EtatMaj.erreur ? @tr("La mise à jour a échoué. Réessayez ou envoyez un rapport si le problème persiste.") :
+                maj.etat == EtatMaj.hors-ligne ? @tr("Aucune connexion Internet. La recherche reprendra dès que le PC sera reconnecté.") : @tr("Installez cette version pour continuer à utiliser Accio PC.");
             // Le service indique la phase, sans fournir de pourcentage de bascule.
             barre: en-cours && maj.progression > 0;
             valeur: maj.progression;
@@ -1083,7 +1104,7 @@ export component FenetrePrincipale inherits Window {
         }
         if confirmation == Confirmation.retirer && cible >= 0 && cible < appareils.length: Dialogue {
             titre: @tr("Retirer {} ?", appareils[cible].nom);
-            texte: @tr("Il ne pourra plus se connecter à ce PC.");
+            texte: @tr("Cet appareil devra être associé à nouveau pour se connecter.");
             action: @tr("Retirer");
             style-action: StyleBouton.danger;
             init => {
@@ -1126,7 +1147,7 @@ export component FenetrePrincipale inherits Window {
         if confirmation == Confirmation.reinitialiser: Dialogue {
             titre: @tr("Réinitialiser Accio PC ?");
             property <bool> garder-appareils: true;
-            texte: garder-appareils ? @tr("L’accès partout sera déconnecté.") : @tr("L’accès partout sera déconnecté. Tu devras associer à nouveau tes appareils.");
+            texte: garder-appareils ? @tr("L’accès à distance sera désactivé.") : @tr("L’accès à distance sera désactivé. Vous devrez associer à nouveau vos appareils.");
             LigneInterrupteur {
                 titre: @tr("Garder mes appareils");
                 actif: garder-appareils;
@@ -1147,8 +1168,8 @@ export component FenetrePrincipale inherits Window {
             }
         }
         if confirmation == Confirmation.deconnecter: Dialogue {
-            titre: @tr("Se déconnecter ?");
-            texte: @tr("Ce PC ne sera accessible que sur le même réseau.");
+            titre: @tr("Désactiver l’accès à distance ?");
+            texte: @tr("Seules les connexions sur le même réseau resteront possibles.");
             action: @tr("Se déconnecter");
             style-action: StyleBouton.danger;
             init => {

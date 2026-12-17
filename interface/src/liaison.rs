@@ -83,28 +83,28 @@ impl Interface {
         let texte = match b {
             c::Bref::RapportEnvoye => "Rapport enregistré".to_string(),
             c::Bref::RapportImpossible => {
-                "Rapport non enregistré. Vérifie l’espace disponible.".to_string()
+                "Rapport non enregistré. Vérifiez l’espace disponible.".to_string()
             }
             c::Bref::AccesImpossible => {
-                "Accès partout indisponible. Vérifie la connexion Internet.".to_string()
+                "Accès partout indisponible. Vérifiez la connexion Internet.".to_string()
             }
             c::Bref::IconeIndisponible => "Icône de notification indisponible".to_string(),
-            c::Bref::ServiceOccupe => "Service occupé. Réessaie.".to_string(),
+            c::Bref::ServiceOccupe => "Service occupé. Réessayez dans un instant.".to_string(),
             c::Bref::ServiceIndisponible => {
-                "Le service ne répond pas. Relance Accio PC.".to_string()
+                "Le service ne répond pas. Relancez Accio PC.".to_string()
             }
             c::Bref::MaintenanceIndisponible => {
-                "Pour réparer Accio PC, utilise le dernier installateur.".to_string()
+                "Pour réparer Accio PC, ouvrez le dernier installateur.".to_string()
             }
             c::Bref::Repare => "Réparation terminée".to_string(),
             c::Bref::Reinitialise => "Réglages réinitialisés".to_string(),
             c::Bref::ReinitialisationIncomplete => "Réinitialisation incomplète".to_string(),
             c::Bref::AppareilRetire(nom) => format!("{nom} retiré"),
             c::Bref::MajImpossible => {
-                "Mise à jour interrompue. Réessaie dans Réglages.".to_string()
+                "Mise à jour interrompue. Réessayez dans Réglages.".to_string()
             }
             c::Bref::ReglageImpossible => {
-                "Réglage non appliqué. Réessaie dans un instant.".to_string()
+                "Réglage non appliqué. Réessayez dans un instant.".to_string()
             }
             c::Bref::ImageEnregistree => "L’image changera à la prochaine connexion.".to_string(),
         };

@@ -176,7 +176,7 @@ pub fn probleme(p: &Probleme, mode: ModeInstallation) -> TexteProbleme {
     match p {
         Probleme::WindowsTropAncien { version } => t(
             "Windows 11 requis",
-            format!("Ce PC utilise {version}. Pour installer Accio PC, passe à Windows 11 ou utilise un autre PC compatible."),
+            format!("Ce PC utilise {version}. Accio PC nécessite Windows 11. Utilisez un PC compatible."),
             &aucun,
             [B::Fermer, B::Aucun],
         ),
@@ -188,13 +188,13 @@ pub fn probleme(p: &Probleme, mode: ModeInstallation) -> TexteProbleme {
         ),
         Probleme::ModeS => t(
             "Windows en mode S",
-            "Le mode S autorise uniquement les applications du Microsoft Store. La sortie du mode S est gratuite et irréversible. Tu peux aussi utiliser un autre PC.".into(),
+            "Le mode S autorise uniquement les applications du Microsoft Store. La sortie du mode S est gratuite et irréversible. Vous pouvez aussi utiliser un autre PC.".into(),
             &aucun,
             [B::Fermer, B::Aucun],
         ),
         Probleme::ProfilIncomplet => t(
             "Installation à terminer",
-            "Les composants système sont installés. Ferme Accio PC et réessaie pour terminer la configuration de ton compte Windows.".into(),
+            "Les composants système sont installés. Fermez Accio PC et réessayez pour terminer la configuration de votre compte Windows.".into(),
             &aucun,
             [B::Reessayer, B::Fermer],
         ),
@@ -211,7 +211,7 @@ pub fn probleme(p: &Probleme, mode: ModeInstallation) -> TexteProbleme {
         } => t(
             "Espace disque insuffisant",
             format!(
-                "Libère au moins {} sur le disque {lecteur} pour continuer.\nEspace requis : {} · Espace disponible : {}",
+                "Libérez au moins {} sur le disque {lecteur} pour continuer.\nEspace requis : {} · Espace disponible : {}",
                 taille(necessaire.saturating_sub(*disponible)),
                 taille(*necessaire),
                 taille(*disponible)
@@ -221,7 +221,7 @@ pub fn probleme(p: &Probleme, mode: ModeInstallation) -> TexteProbleme {
         ),
         Probleme::RedemarrageEnAttente => t(
             "Redémarrage requis par Windows",
-            "Windows doit terminer une mise à jour. Enregistre ton travail, puis redémarre le PC avant de relancer l’installation.".into(),
+            "Windows doit terminer une mise à jour. Enregistrez votre travail, puis redémarrez le PC avant de relancer l’installation.".into(),
             &aucun,
             [B::Redemarrer, B::Fermer],
         ),
@@ -233,51 +233,51 @@ pub fn probleme(p: &Probleme, mode: ModeInstallation) -> TexteProbleme {
                 ModeInstallation::Desinstallation=>"Échec de la désinstallation",
             },
             match code.as_deref() {
-                Some("0x80070020")=>"Une autre application utilise un fichier nécessaire. Ferme les applications concernées, puis réessaie.",
-                Some("0x80070005")=>"Windows a refusé l’accès à un fichier. Vérifie les autorisations du compte, puis réessaie.",
-                _=>"Le disque est plein. Libère de l’espace sur le disque système et réessaie.",
+                Some("0x80070020")=>"Une autre application utilise un fichier nécessaire. Fermez les applications concernées, puis réessayez.",
+                Some("0x80070005")=>"Windows a refusé l’accès à un fichier. Vérifiez les autorisations du compte, puis réessayez.",
+                _=>"Le disque est plein. Libérez de l’espace sur le disque système et réessayez.",
             }.into(),code,[B::Reessayer,B::EnvoyerRapport]),
         Probleme::Interrompue { code } => match mode {
             ModeInstallation::Installation => t(
                 "Échec de l’installation",
-                "L’installation n’a pas abouti. Réessaie ou envoie un rapport pour signaler le problème.".into(),
+                "L’installation n’a pas abouti. Réessayez ou envoyez un rapport pour signaler le problème.".into(),
                 code,
                 [B::Reessayer, B::EnvoyerRapport],
             ),
             ModeInstallation::MiseAJour => t(
                 "Échec de la mise à jour",
-                "La nouvelle version n’a pas pu être activée. Réessaie ou envoie un rapport si le problème persiste.".into(),
+                "La nouvelle version n’a pas pu être activée. Réessayez ou envoyez un rapport si le problème persiste.".into(),
                 code,
                 [B::Reessayer, B::EnvoyerRapport],
             ),
             ModeInstallation::Reparation => t(
                 "Échec de la réparation",
-                "Accio PC n’a pas pu rétablir le service. Réessaie ou envoie un rapport.".into(),
+                "Accio PC n’a pas pu rétablir le service. Réessayez ou envoyez un rapport.".into(),
                 code,
                 [B::Reessayer, B::EnvoyerRapport],
             ),
             ModeInstallation::Desinstallation => t(
                 "Échec de la désinstallation",
-                "Certains composants peuvent encore être présents. Ferme Accio PC et relance la désinstallation.".into(),
+                "Certains composants peuvent encore être présents. Fermez Accio PC et relancez la désinstallation.".into(),
                 code,
                 [B::Reessayer, B::EnvoyerRapport],
             ),
         },
         Probleme::PiloteRefuse { code } => t(
             "Pilote d’affichage virtuel bloqué",
-            "Windows a refusé le pilote de la version alpha. L’écran virtuel ne peut pas être activé. Envoie un rapport pour signaler le blocage.".into(),
+            "Windows a refusé le pilote de la version alpha. L’écran virtuel ne peut pas être activé. Envoyez un rapport pour signaler le blocage.".into(),
             code,
             [B::EnvoyerRapport, B::Fermer],
         ),
         Probleme::FichierAbime => t(
             "Fichier d’installation endommagé",
-            "La vérification du fichier a échoué. Télécharge à nouveau l’installateur depuis la source officielle d’Accio PC.".into(),
+            "La vérification du fichier a échoué. Téléchargez à nouveau l’installateur depuis la source officielle d’Accio PC.".into(),
             &aucun,
             [B::Fermer, B::Aucun],
         ),
         Probleme::VersionPlusRecente => t(
             "Une version plus récente est déjà installée",
-            "Ouvre la version installée pour conserver tes réglages.".into(),
+            "Ouvrez la version installée pour conserver vos réglages.".into(),
             &aucun,
             [B::Ouvrir, B::Fermer],
         ),
@@ -364,7 +364,7 @@ mod essais {
         let t = probleme(&p, ModeInstallation::Installation);
         assert_eq!(
             t.texte,
-            "Libère au moins 290 Mo sur le disque C: pour continuer.\nEspace requis : 410 Mo · Espace disponible : 120 Mo"
+            "Libérez au moins 290 Mo sur le disque C: pour continuer.\nEspace requis : 410 Mo · Espace disponible : 120 Mo"
         );
     }
 }

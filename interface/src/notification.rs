@@ -97,7 +97,7 @@ impl Icone {
 
     pub fn masquee(&self) -> bool {
         // SÛRETÉ : le HWND reste celui du bureau sur le fil de la fenêtre.
-        unsafe { !IsWindowVisible(self.hwnd).as_bool() }
+        unsafe { IsIconic(self.hwnd).as_bool() || !IsWindowVisible(self.hwnd).as_bool() }
     }
 
     pub fn ouvrir(&self) {

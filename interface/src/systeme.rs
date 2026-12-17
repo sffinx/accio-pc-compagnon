@@ -331,6 +331,28 @@ macro_rules! suivre {
         /// (aucun message de Windows n'arrive jusqu'à Slint pour ces changements).
         pub fn $nom(f: &$type, choix: impl Fn() -> Apparence + 'static) -> slint::Timer {
             use slint::ComponentHandle;
+            #[cfg(windows)]
+            {
+                use slint::winit_030::{
+                    EventResult, WinitWindowAccessor, winit::event::WindowEvent,
+                };
+                let vue = f.as_weak();
+                f.window().on_winit_window_event(move |fenetre, evenement| {
+                    // Le rendu logiciel réutilise le tampon après une réduction. Une simple
+                    // demande de dessin ne repeint que les éléments animés du foyer.
+                    if matches!(
+                        evenement,
+                        WindowEvent::Resized(_)
+                            | WindowEvent::Focused(true)
+                            | WindowEvent::Occluded(false)
+                    ) && let Some(vue) = vue.upgrade()
+                    {
+                        vue.set_nouvelle_surface(!vue.get_nouvelle_surface());
+                        fenetre.request_redraw();
+                    }
+                    EventResult::Propagate
+                });
+            }
             let faible = f.as_weak();
             let appliquer = move || {
                 if let Some(f) = faible.upgrade() {

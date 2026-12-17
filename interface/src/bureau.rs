@@ -37,7 +37,7 @@ fn initial() -> EtatApp {
         reglages: Reglages {
             demarrer_avec_windows: false,
             icone_notification: true,
-            apparence: Apparence::Systeme,
+            apparence: Apparence::Sombre,
             ecran: Choix::default(),
             qualite: Choix::default(),
             maj_auto: false,
@@ -449,8 +449,8 @@ fn commande(client: &Client, e: &mut EtatApp, c: Commande) -> Result<Option<Bref
             e.reglages.demarrer_avec_windows = true;
             preferences::enregistrer("Icone", 1)?;
             e.reglages.icone_notification = true;
-            preferences::enregistrer("Apparence", 0)?;
-            e.reglages.apparence = Apparence::Systeme;
+            preferences::enregistrer("Apparence", 1)?;
+            e.reglages.apparence = Apparence::Sombre;
             return Ok(Some(Bref::Reinitialise));
         }
         RechercherMaj => ("mise_a_jour.rechercher", json!({})),
@@ -756,7 +756,9 @@ fn ouvrir_bureau(association: bool, arriere_plan: bool, erreur_compte: bool) -> 
     let ui = Rc::new(Interface::nouvelle(canal.clone()).map_err(|e| e.to_string())?);
     ui.fenetre
         .set_texte_licences(include_str!("../../LICENSE").into());
-    ui.appliquer(&initial());
+    let mut debut = initial();
+    preferences::lire(&mut debut.reglages);
+    ui.appliquer(&debut);
     let diagnostics = crate::rapports::Suivi::ouvrir(&ui.fenetre, |f| {
         f.get_confirmation() == crate::Confirmation::Aucune
             && f.get_page() != crate::Page::Association
@@ -769,7 +771,7 @@ fn ouvrir_bureau(association: bool, arriere_plan: bool, erreur_compte: bool) -> 
     let masquee = Arc::new(AtomicBool::new(arriere_plan));
     let visibilite = masquee.clone();
     std::thread::spawn(move || suivre(rx, etat, visibilite, erreur_compte));
-    let apparence = Rc::new(std::cell::Cell::new(Apparence::Systeme));
+    let apparence = Rc::new(std::cell::Cell::new(debut.reglages.apparence));
     let _theme = crate::systeme::suivre_principale(&ui.fenetre, {
         let choix = apparence.clone();
         move || choix.get()

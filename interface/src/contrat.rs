@@ -153,8 +153,8 @@ pub struct Reglages {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 pub enum Apparence {
-    #[default]
     Systeme,
+    #[default]
     Sombre,
     Clair,
 }

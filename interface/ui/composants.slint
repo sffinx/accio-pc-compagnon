@@ -646,6 +646,9 @@ export component Defilement inherits Rectangle {
     in property <length> marge-haut: 18px;
     in property <length> marge-bas: 40px;
     out property <bool> defile: f.viewport-height > f.height;
+    public function montrer(debut: length) {
+        f.viewport-y = -min(max(0px, debut), max(0px, f.viewport-height - f.height));
+    }
     public function haut() {
         f.viewport-y = 0;
     }

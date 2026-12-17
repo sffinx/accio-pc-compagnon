@@ -90,10 +90,10 @@ impl Assistant {
             }
             "profil-incomplet" => Ecran::Probleme(Probleme::ProfilIncomplet),
             "profil-incompatible" => Ecran::Probleme(Probleme::Operation {
-                message: "Le profil existant est incomplet. Restaure sa sauvegarde avant de réessayer. Tes données sont conservées.".into(),
+                message: "Le profil existant est incomplet. Restaurez sa sauvegarde avant de réessayer. Vos données sont conservées.".into(),
             }),
             _ => Ecran::Probleme(Probleme::Operation {
-                message: "Accio PC n’a pas pu terminer l’opération. Relance l’installation.".into(),
+                message: "Accio PC n’a pas pu terminer l’opération. Relancez l’installation.".into(),
             }),
         };
         drop(e);
@@ -236,7 +236,7 @@ pub fn ouvrir(
             let chemin=if disque {"ms-settings:storagesense"}else{"ms-settings:activation"};
             if crate::bureau::ouvrir_destination(chemin).is_err() && let Some(f)=faible.upgrade() {
                 let mut vue=f.get_vue();
-                vue.texte="Windows n’a pas pu ouvrir les paramètres. Ouvre Paramètres, puis Système pour vérifier le stockage ou l’activation.".into();
+                vue.texte="Windows n’a pas pu ouvrir les paramètres. Ouvrez Paramètres, puis Système pour vérifier le stockage ou l’activation.".into();
                 f.set_vue(vue);
             }
         }
@@ -336,7 +336,7 @@ pub fn ouvrir(
     );
     crate::systeme::placer(ui.fenetre.window(), true);
     ui.fenetre.show().map_err(|e| e.to_string())?;
-    let _theme = crate::systeme::suivre_installateur(&ui.fenetre, || Apparence::Systeme);
+    let _theme = crate::systeme::suivre_installateur(&ui.fenetre, || Apparence::Sombre);
     slint::run_event_loop().map_err(|e| e.to_string())
 }
 

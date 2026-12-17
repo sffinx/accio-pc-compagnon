@@ -1,6 +1,6 @@
 use accio_pc_interface::{
     Confirmation,
-    contrat::{Apparence, Commande, Moteur, Page, ReglageModifie},
+    contrat::{Apparence, Commande, EtatPc, Moteur, Page, ReglageModifie},
     liaison::Interface,
     rendu::Rendu,
     simulation::etat_base,
@@ -27,7 +27,28 @@ fn reglages_reels_du_bureau() -> Result<(), String> {
     let ui = Interface::nouvelle(actions.clone()).map_err(|e| e.to_string())?;
     let fenetre = ui.fenetre.window();
     ui.fenetre.show().map_err(|e| e.to_string())?;
-    let etat = etat_base();
+    let mut etat = etat_base();
+    assert_eq!(etat.reglages.apparence, Apparence::Sombre);
+    // Fenêtre étroite restaurée en session, deux appareils, compte actif.
+    let mut session = etat.clone();
+    session.pc = EtatPc::Session;
+    session.session = Some("iPhone".into());
+    session.appareils.push(etat.appareils[0].clone());
+    ui.appliquer(&session);
+    fenetre.set_size(PhysicalSize::new(430, 679));
+    rendu.avancer(Duration::from_secs(1));
+    let position = LogicalPosition::new(126., 570.);
+    let button = PointerEventButton::Left;
+    fenetre.dispatch_event(WindowEvent::PointerMoved { position });
+    fenetre.dispatch_event(WindowEvent::PointerPressed { position, button });
+    fenetre.dispatch_event(WindowEvent::PointerReleased { position, button });
+    rendu.avancer(Duration::from_millis(300));
+    assert_eq!(actions.0.take(), [Commande::PageOuverte(Page::Reglages)]);
+    ui.ouvrir_page(Page::Accueil);
+    assert_eq!(actions.0.take(), [Commande::PageOuverte(Page::Accueil)]);
+
+    // L'utilisateur avait choisi le thème du système.
+    etat.reglages.apparence = Apparence::Systeme;
     ui.appliquer(&etat);
     ui.ouvrir_page(Page::Reglages);
     assert_eq!(actions.0.take(), [Commande::PageOuverte(Page::Reglages)]);

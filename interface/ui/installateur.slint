@@ -87,7 +87,7 @@ export global TextesInstallation {
         return m == ModeInstallation.mise-a-jour ? @tr("L’autorisation n’a pas été accordée. Elle est nécessaire pour mettre à jour Accio PC.") : m == ModeInstallation.reparation ? @tr("L’autorisation n’a pas été accordée. Elle est nécessaire pour réparer Accio PC.") : m == ModeInstallation.desinstallation ? @tr("L’autorisation n’a pas été accordée. Elle est nécessaire pour désinstaller Accio PC.") : @tr("L’autorisation n’a pas été accordée. Elle est nécessaire pour installer Accio PC.");
     }
     public pure function coupure(session: string) -> string {
-        return session == "" ? "" : Rapports.masquer ? @tr("Session en cours") : @tr("Une session à distance est en cours sur {}. Termine la session pour continuer.", session);
+        return session == "" ? "" : Rapports.masquer ? @tr("Session en cours") : @tr("Terminez la session en cours sur {} pour continuer.", session);
     }
 }
 
@@ -113,6 +113,11 @@ export component FenetreInstallateur inherits Window {
     min-width: 400px;
     min-height: 360px;
     background: @radial-gradient(circle, Palette.foyer2 0%, Palette.foyer 64%);
+    // Après restauration, le compositeur a perdu le fond des zones statiques.
+    in-out property <bool> nouvelle-surface;
+    if nouvelle-surface: Rectangle {
+        background: root.background;
+    }
     default-font-family: Police.texte;
     icon: @image-url("../ressources/accio-pc-256.png");
 
@@ -150,7 +155,7 @@ export component FenetreInstallateur inherits Window {
                 height: 16px;
                 alignment: center;
                 Text {
-                    text: @tr("En poursuivant, tu acceptes les ");
+                    text: @tr("En continuant, vous acceptez les ");
                     font-size: 12px;
                     color: Palette.tertiaire;
                 }
@@ -181,8 +186,8 @@ export component FenetreInstallateur inherits Window {
             foyer: EtatFoyer.allume;
             taille-foyer: 80px;
             titre: @tr("Autoriser le pilote d’affichage virtuel");
-            texte: @tr("Accio PC utilise ce pilote pour créer des écrans virtuels. Pour cette version alpha, Windows doit ajouter un certificat de confiance valable sur tout le PC pour les logiciels signés avec ce certificat.");
-            texte2: @tr("Ton accord couvre aussi le renouvellement du certificat lors des mises à jour signées d’Accio PC.");
+            texte: @tr("Ce pilote crée les écrans virtuels. L’installation ajoute un certificat de confiance à Windows pour tous les utilisateurs. Cette confiance s’étend aux autres logiciels signés avec ce certificat.");
+            texte2: @tr("Votre accord couvre aussi le renouvellement du certificat lors des mises à jour signées d’Accio PC.");
             action1: @tr("Autoriser");
             action2: @tr("Annuler");
             clic1 => { action(ActionInstallation.accepter-certificat); }
@@ -192,7 +197,7 @@ export component FenetreInstallateur inherits Window {
             foyer: EtatFoyer.allume;
             taille-foyer: 80px;
             titre: @tr("Compatibilité avec la sécurité Windows");
-            texte: @tr("En mode Évaluation de Smart App Control, tu peux ajouter une règle App Control distincte pour la version alpha d’Accio PC. Elle ne modifie pas Smart App Control.");
+            texte: @tr("Smart App Control est en mode Évaluation. Vous pouvez ajouter une règle App Control distincte pour autoriser cette version alpha. Elle ne modifie pas Smart App Control.");
             texte2: @tr("Cette règle s’applique à tous les utilisateurs, peut bloquer d’autres applications et reste active après redémarrage.");
             action1: @tr("Continuer sans");
             action2: @tr("Autoriser");
@@ -202,7 +207,7 @@ export component FenetreInstallateur inherits Window {
         if !licences-ouvertes && vue.ecran == EcranInstallation.attente-session: Scene {
             foyer: EtatFoyer.allume;
             titre: @tr("Session à distance en cours");
-            texte: vue.session == "" ? @tr("Termine la session à distance, puis réessaie.") : TextesInstallation.coupure(vue.session);
+            texte: vue.session == "" ? @tr("Terminez la session à distance, puis réessayez.") : TextesInstallation.coupure(vue.session);
             action1: @tr("Réessayer");
             action2: @tr("Plus tard");
             clic1 => { action(ActionInstallation.reessayer); }
@@ -219,7 +224,7 @@ export component FenetreInstallateur inherits Window {
         if !licences-ouvertes && vue.ecran == EcranInstallation.attente-accord: Scene {
             foyer: EtatFoyer.recherche;
             titre: @tr("Autorisation administrateur requise");
-            texte: @tr("Pour continuer, accepte la demande d’autorisation affichée par Windows.");
+            texte: @tr("Confirmez la demande de Windows pour continuer.");
             note: @tr("En attente de confirmation…");
         }
         if !licences-ouvertes && vue.ecran == EcranInstallation.accord-refuse: Scene {
@@ -256,7 +261,7 @@ export component FenetreInstallateur inherits Window {
         if !licences-ouvertes && vue.ecran == EcranInstallation.termine: Scene {
             foyer: EtatFoyer.allume;
             titre: vue.mode == ModeInstallation.mise-a-jour ? @tr("Accio PC est à jour") : vue.mode == ModeInstallation.reparation ? @tr("Réparation terminée") : @tr("Accio PC est prêt");
-            texte: vue.mode == ModeInstallation.reparation ? @tr("Les composants d’Accio PC ont été réinstallés. Ouvre l’application pour vérifier la connexion de tes appareils.") : "";
+            texte: vue.mode == ModeInstallation.reparation ? @tr("Accio PC a été réinstallé. Vous pouvez vérifier la connexion de vos appareils.") : "";
             action1: vue.mode == ModeInstallation.installation && vue.proposer-association ? @tr("Associer un appareil") : @tr("Ouvrir Accio PC");
             clic1 => {
                 action(vue.mode == ModeInstallation.installation && vue.proposer-association ? ActionInstallation.associer : ActionInstallation.ouvrir);
@@ -266,8 +271,8 @@ export component FenetreInstallateur inherits Window {
             foyer: EtatFoyer.progression;
             avancement: 0.9;
             titre: @tr("Redémarrage nécessaire");
-            texte: desinstallation ? @tr("Redémarre ce PC, puis relance la désinstallation pour la terminer.") : @tr("Redémarre ce PC, puis rouvre l’installateur pour terminer l’opération.");
-            note: @tr("Enregistre ton travail avant de redémarrer.");
+            texte: desinstallation ? @tr("Après le redémarrage, relancez la désinstallation pour la terminer.") : @tr("Après le redémarrage, rouvrez l’installateur pour terminer l’opération.");
+            note: @tr("Enregistrez votre travail avant de redémarrer.");
             action1: @tr("Redémarrer maintenant");
             action2: @tr("Plus tard");
             clic1 => {
@@ -334,7 +339,7 @@ export component FenetreInstallateur inherits Window {
         if !licences-ouvertes && vue.ecran == EcranInstallation.confirmer-desinstallation: Scene {
             foyer: EtatFoyer.allume;
             titre: @tr("Désinstaller Accio PC ?");
-            texte: garder-appareils ? @tr("Tu retrouveras tes appareils et tes paramètres lors de la réinstallation.") : @tr("Tes paramètres et tes associations seront supprimés. Tu devras associer à nouveau tes appareils.");
+            texte: garder-appareils ? @tr("Vos réglages et vos appareils associés seront conservés pour une réinstallation.") : @tr("Vos réglages et vos associations seront supprimés. Vous devrez associer à nouveau vos appareils.");
             texte2: TextesInstallation.coupure(vue.session);
             actif1: vue.session == "";
             action1: @tr("Désinstaller");
@@ -353,7 +358,7 @@ export component FenetreInstallateur inherits Window {
                     Carte {
                         width: min(460px, root.width - 48px);
                         LigneInterrupteur {
-                            titre: root.width < 490px ? @tr("Conserver mes données") : @tr("Conserver les appareils associés et les paramètres");
+                            titre: root.width < 490px ? @tr("Conserver mes données") : @tr("Conserver les appareils associés et les réglages");
                             actif: garder-appareils;
                             change(v) => { garder-appareils = v; }
                         }
@@ -364,7 +369,7 @@ export component FenetreInstallateur inherits Window {
         if !licences-ouvertes && vue.ecran == EcranInstallation.desinstalle: Scene {
             foyer: EtatFoyer.eteint;
             titre: @tr("Accio PC est désinstallé");
-            texte: vue.redemarrage-requis ? @tr("Enregistre ton travail et redémarre le PC pour supprimer les derniers fichiers.") : "";
+            texte: vue.redemarrage-requis ? @tr("Enregistrez votre travail et redémarrez le PC pour supprimer les derniers fichiers.") : "";
             action1: vue.redemarrage-requis ? @tr("Redémarrer maintenant") : @tr("Fermer");
             style1: vue.redemarrage-requis ? StyleBouton.principal : StyleBouton.simple;
             action2: vue.redemarrage-requis ? @tr("Plus tard") : "";

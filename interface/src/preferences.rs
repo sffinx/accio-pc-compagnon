@@ -11,9 +11,9 @@ const RETRAIT: &str = r"Software\Microsoft\Windows\CurrentVersion\Uninstall\Sffi
 pub fn lire(r: &mut Reglages) {
     use crate::systeme::registre_dword;
     r.apparence = match registre_dword(CLE, "Apparence") {
-        Some(1) => Apparence::Sombre,
+        Some(0) => Apparence::Systeme,
         Some(2) => Apparence::Clair,
-        _ => Apparence::Systeme,
+        _ => Apparence::Sombre,
     };
     r.icone_notification = registre_dword(CLE, "Icone") != Some(0);
 }

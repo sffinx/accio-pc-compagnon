@@ -110,7 +110,7 @@ fn interactif_installateur(
     interface.appliquer(&sim.etat.borrow());
     systeme::placer(interface.fenetre.window(), true);
     interface.fenetre.show().map_err(|e| e.to_string())?;
-    let _t = systeme::suivre_installateur(&interface.fenetre, || Apparence::Systeme);
+    let _t = systeme::suivre_installateur(&interface.fenetre, || Apparence::Sombre);
     slint::run_event_loop().map_err(|e| e.to_string())
 }
 

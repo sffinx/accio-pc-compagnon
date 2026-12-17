@@ -34,7 +34,7 @@ pub fn echec_demarrage() {
         None => "Enregistrer un rapport de diagnostic sur ce PC ?".into(),
     };
     let message = HSTRING::from(format!(
-        "Accio PC n’a pas pu démarrer. Relance l’application ou utilise l’installateur pour la réparer.\n\n{action}"
+        "Accio PC n’a pas pu démarrer. Relancez l’application ou utilisez l’installateur pour la réparer.\n\n{action}"
     ));
     // SÛRETÉ : les deux chaînes UTF-16 restent en vie jusqu’au retour de Windows.
     let choix = unsafe {
@@ -85,7 +85,7 @@ fn manuel(
         ));
     }
     if file.hote() != cible {
-        return Err("La destination a changé. Vérifie le destinataire avant de réessayer.".into());
+        return Err("La destination a changé. Vérifiez le destinataire avant de réessayer.".into());
     }
     let id = file.deposer(
         c,
@@ -213,10 +213,10 @@ impl Suivi {
                 g.set_joindre(image.is_some());
                 let mut note=match &*cible.borrow(){
                     Some(h)=>format!("Destinataire : {h}."),
-                    None=>"Collecte indisponible. Tu peux conserver une copie sur ce PC. Elle ne sera pas envoyée.".into(),
+                    None=>"Collecte indisponible. Vous pouvez enregistrer une copie sur ce PC. Elle ne sera pas envoyée.".into(),
                 };
                 if image.is_none(){note.push_str(" Aucune capture jointe.");}
-                else {note.push_str(" Vérifie la capture avant de continuer.");}
+                else {note.push_str(" Vérifiez la capture avant de continuer.");}
                 g.set_retour(note.into());
                 g.set_capture(image.as_ref().map(|(i,_)|i.clone()).unwrap_or_default());
                 *pieces.borrow_mut()=image.map(|(_,octets)|octets);
@@ -241,7 +241,7 @@ impl Suivi {
                 };
                 if accord.is_err() {
                     g.set_retour(
-                        "Impossible de confirmer ce choix. Vérifie la destination et réessaie."
+                        "Impossible de confirmer ce choix. Vérifiez la destination et réessayez."
                             .into(),
                     );
                     g.set_termine(true);
@@ -277,7 +277,7 @@ impl Suivi {
                     g.set_attente(true);
                 } else {
                     g.set_retour(
-                        "Le service de diagnostic est occupé. Réessaie dans un instant.".into(),
+                        "Le service de diagnostic est occupé. Réessayez dans un instant.".into(),
                     );
                 }
             }
@@ -296,7 +296,7 @@ impl Suivi {
                         g.set_confirmer(false);
                         g.set_ouvert(true);
                         g.set_termine(true);
-                        g.set_retour("La destination a changé. Rouvre le rapport pour vérifier le destinataire.".into());
+                        g.set_retour("La destination a changé. Rouvrez le rapport pour vérifier le destinataire.".into());
                     }
                     *cible.borrow_mut() = r.cible;
                     g.set_destinataire(cible.borrow().as_deref().unwrap_or_default().into());

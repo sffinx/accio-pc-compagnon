@@ -78,7 +78,7 @@ pub fn etat_base() -> EtatApp {
         reglages: Reglages {
             demarrer_avec_windows: true,
             icone_notification: true,
-            apparence: Apparence::Systeme,
+            apparence: Apparence::Sombre,
             ecran: Choix {
                 options: vec![
                     "À la taille de l'appareil".into(),
@@ -1214,7 +1214,7 @@ impl Moteur for MoteurSimule {
                     e.reglages.maj_auto = true;
                     e.reglages.demarrer_avec_windows = true;
                     e.reglages.icone_notification = true;
-                    e.reglages.apparence = Apparence::Systeme;
+                    e.reglages.apparence = Apparence::Sombre;
                 }
                 s.publier();
                 s.bref(Bref::Reinitialise);

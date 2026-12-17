@@ -112,7 +112,7 @@ export component CadreRapport inherits FocusScope {
     }
     if Rapports.confirmer: Dialogue {
         titre: @tr("Autoriser l’envoi automatique ?");
-        texte: @tr("En cas d’incident, Accio PC recevra sur {} les versions, la configuration, les erreurs et les performances, y compris celles des appareils qui l’autorisent. Aucune capture. Les envois en attente expirent après 72 h. Tu peux retirer ton accord dans Réglages.", Rapports.destinataire);
+        texte: @tr("En cas d’incident, Accio PC enverra à {} les versions, la configuration, les erreurs et les mesures de performance du PC et des appareils qui l’autorisent. Aucune capture ne sera jointe. Les envois en attente expirent après 72 h. Vous pouvez retirer votre accord dans Réglages.", Rapports.destinataire);
         action: @tr("Autoriser");
         init => { self.focus(); }
         valider => {
