@@ -632,6 +632,41 @@ index 80d57980d..3927ed504 100644
      /// The stored device format stands in for the hidden sink: WAVEFORMATEX fields, not the blob.
      #[test]
      fn a_stored_device_format_reads_as_a_mix_format() {
+diff --git a/crates/host/pf-capture/src/capturer.rs b/crates/host/pf-capture/src/capturer.rs
+index 61f4f0606..932d5a0a6 100644
+--- a/crates/host/pf-capture/src/capturer.rs
++++ b/crates/host/pf-capture/src/capturer.rs
+@@ -99,6 +99,18 @@ pub struct CaptureEpisode {
+ #[derive(Debug, Clone, Copy)]
+ pub struct DisplayStillAlive;
+ 
++/// A confirmed OS desktop change invalidates a capture, not the session or the display.
++#[derive(Debug)]
++pub struct DesktopChanged;
++
++impl std::fmt::Display for DesktopChanged {
++    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
++        f.write_str("changement de bureau Windows")
++    }
++}
++
++impl std::error::Error for DesktopChanged {}
++
+ impl std::fmt::Display for DisplayStillAlive {
+     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+         f.write_str("the output itself is still up")
+@@ -108,6 +120,11 @@ impl std::fmt::Display for DisplayStillAlive {
+ /// What a stream loop holds. A pixel source hands it pixels; a remote-encoder source hands it
+ /// the news that an encoder it does not run took a frame (`FramePayload::Pixelless`).
+ pub trait Capturer: Send {
++    /// An in-process DXGI source has no capture worker and needs a local encoder.
++    fn desktop_duplication(&self) -> bool {
++        false
++    }
++
+     /// A frame within `budget`, blocking. The loop takes an attach's first frame this way; a
+     /// synthetic source answers every call.
+     fn next_frame(&mut self, budget: FirstFrame) -> Result<CapturedFrame>;
 diff --git a/crates/host/pf-capture/src/windows/idd/cursor_poll.rs b/crates/host/pf-capture/src/windows/idd/cursor_poll.rs
 index 72f3c5114..d3b6dabb6 100644
 --- a/crates/host/pf-capture/src/windows/idd/cursor_poll.rs
@@ -828,18 +863,18 @@ index 0c93e5065..c0d6cb2d9 100644
          let kbps = (bps / 1000).min(u64::from(u32::MAX)) as u32;
          if !self.ctl_logged(
 diff --git a/crates/host/pf-capture/src/windows/wgc.rs b/crates/host/pf-capture/src/windows/wgc.rs
-index 2d43d98a8..8ae155083 100644
+index 2d43d98a8..447c70176 100644
 --- a/crates/host/pf-capture/src/windows/wgc.rs
 +++ b/crates/host/pf-capture/src/windows/wgc.rs
-@@ -31,6 +31,7 @@ use crate::windows::remote::qpc;
- use crate::windows::remote::source::{Geometry, RemoteSource};
- use crate::windows::remote::supervisor::Supervision;
- use crate::windows::remote::transport::{HandleTarget, RemoteEndpoint, Transport, TransportEvent};
-+use crate::windows::idd_push::cursor_poll::CursorPoller;
- use crate::{Capturer, EncodeCtlSender, EncoderSite, PixelFormat};
+@@ -24,6 +24,7 @@ use windows::Win32::System::Threading::{
+     GetExitCodeProcess, TerminateProcess, WaitForSingleObject,
+ };
  
- /// How long the worker has to say hello. A process's first lines of `main`.
-@@ -191,6 +192,40 @@ struct WorkerTransport {
++use crate::windows::idd_push::cursor_poll::CursorPoller;
+ use crate::windows::remote::broker::RemoteProcess;
+ use crate::windows::remote::encoder::nul_tag;
+ use crate::windows::remote::link::{Link, Message, Peer};
+@@ -191,6 +192,41 @@ struct WorkerTransport {
      source: WgcSource,
      /// The source's size as the worker last reported it.
      size: (u32, u32),
@@ -850,20 +885,22 @@ index 2d43d98a8..8ae155083 100644
 +
 +/// Accio: how often the transport re-reads the input desktop. The display-event hook refreshes
 +/// it too, but a mirror runs no cursor poller to fall back on.
-+const SECURE_POLL: Duration = Duration::from_millis(250);
++const SECURE_POLL: Duration = Duration::from_millis(50);
 +
-+/// Accio: Windows Graphics Capture does not show the secure desktop, and the capture it leaves
-+/// behind can stay black once the normal desktop is back. The return to `Default` ends this
-+/// capture, so the session reopens it on the same monitor without new display preparation.
++/// A desktop edge invalidates WGC in either direction. A missed read must never look
++/// like a return, and a stable desktop must not repeatedly restart capture.
 +#[derive(Default)]
 +struct SecureWatch {
-+    seen: bool,
++    previous: Option<pf_win_display::Desktop>,
 +    read_at: Option<Instant>,
 +}
 +
 +impl SecureWatch {
-+    /// `true` once the secure desktop seen in this capture has given way to `Default`.
-+    fn ended(&mut self, now: Instant, secure: impl FnOnce() -> bool) -> bool {
++    fn changed(
++        &mut self,
++        now: Instant,
++        read: impl FnOnce() -> Option<pf_win_display::Desktop>,
++    ) -> bool {
 +        if self
 +            .read_at
 +            .is_some_and(|at| now.saturating_duration_since(at) < SECURE_POLL)
@@ -871,59 +908,52 @@ index 2d43d98a8..8ae155083 100644
 +            return false;
 +        }
 +        self.read_at = Some(now);
-+        if secure() {
-+            self.seen = true;
-+            return false;
-+        }
-+        std::mem::take(&mut self.seen)
++        let Some(current) = read() else { return false };
++        self.previous
++            .replace(current)
++            .is_some_and(|old| old != current)
 +    }
  }
  
  impl Transport for WorkerTransport {
-@@ -241,10 +276,23 @@ impl Transport for WorkerTransport {
+@@ -241,7 +277,10 @@ impl Transport for WorkerTransport {
  
      /// The worker's exit, then its events. A gone source or a reply that is not a size ends
      /// the source.
 -    fn poll(&mut self, _now: Instant, _last_fresh: Instant) -> Result<Vec<TransportEvent>> {
 +    fn poll(&mut self, now: Instant, _last_fresh: Instant) -> Result<Vec<TransportEvent>> {
++        if self.secure.changed(now, pf_win_display::current_desktop) {
++            return Err(crate::DesktopChanged.into());
++        }
          if let Some(code) = self.link.exit_code() {
              bail!("capture worker exited (code {code})");
          }
-+        if self.secure.ended(now, || {
-+            pf_win_display::refresh_secure_desktop();
-+            pf_win_display::secure_desktop()
-+        }) {
-+            tracing::info!(
-+                gdi = %self.source.gdi_name,
-+                "capture worker: the secure desktop ended — reopening the capture"
-+            );
-+            bail!(
-+                "capture of {} reopened after the secure desktop",
-+                self.source.gdi_name
-+            );
-+        }
-         let mut news = Vec::new();
-         while let Some((frame, body)) = self.link.event() {
-             match frame.kind {
-@@ -286,6 +334,7 @@ pub fn open_wgc(
+@@ -286,8 +325,11 @@ pub fn open_wgc(
      want_hdr: bool,
      fps: u32,
      own_priority: bool,
 +    pointer_apart: Option<pf_win_display::win_display::CcdTargetKey>,
      keepalive: Box<dyn Send>,
  ) -> Result<Box<dyn Capturer>> {
++    let mut secure = SecureWatch::default();
++    secure.changed(Instant::now(), pf_win_display::current_desktop);
      let link = WorkerLink::start(worker)?;
-@@ -296,7 +345,8 @@ pub fn open_wgc(
+     if own_priority {
+         link.raise_gpu_priority();
+@@ -296,7 +338,11 @@ pub fn open_wgc(
      let gdi_name = proto::gdi_name(&source.gdi_name)
          .with_context(|| format!("monitor name {:?} is not a device name", source.gdi_name))?;
      let open = proto::OpenSource {
 -        flags: proto::OPEN_CURSOR | if fp16 { proto::OPEN_FP16 } else { 0 },
-+        flags: if pointer_apart.is_some() { 0 } else { proto::OPEN_CURSOR }
-+            | if fp16 { proto::OPEN_FP16 } else { 0 },
++        flags: if pointer_apart.is_some() {
++            0
++        } else {
++            proto::OPEN_CURSOR
++        } | if fp16 { proto::OPEN_FP16 } else { 0 },
          frame_interval_100ns: 10_000_000 / fps.max(1),
          gdi_name,
      };
-@@ -342,11 +392,13 @@ pub fn open_wgc(
+@@ -342,11 +388,13 @@ pub fn open_wgc(
      } else {
          PixelFormat::Nv12
      };
@@ -934,11 +964,11 @@ index 2d43d98a8..8ae155083 100644
              link,
              source,
              size: (width, height),
-+            secure: SecureWatch::default(),
++            secure,
          },
          Geometry {
              width,
-@@ -360,5 +412,95 @@ pub fn open_wgc(
+@@ -360,5 +408,103 @@ pub fn open_wgc(
          },
          qpc::CLOCKS,
          keepalive,
@@ -946,8 +976,12 @@ index 2d43d98a8..8ae155083 100644
 +    ));
 +    Ok(match pointer_apart {
 +        Some(ccd) => {
-+            let rect = pf_win_display::win_display::source_desktop_rect(ccd)
-+                .unwrap_or((0, 0, i32::MAX, i32::MAX));
++            let rect = pf_win_display::win_display::source_desktop_rect(ccd).unwrap_or((
++                0,
++                0,
++                i32::MAX,
++                i32::MAX,
++            ));
 +            tracing::info!(
 +                gdi = %source_name,
 +                "capture worker: the pointer stays out of the frames; the client draws it"
@@ -1023,16 +1057,20 @@ index 2d43d98a8..8ae155083 100644
 +    use super::*;
 +
 +    #[test]
-+    fn the_return_from_the_secure_desktop_ends_the_capture_once() {
++    fn accio_both_edges_once_even_when_a_desktop_read_fails() {
++        use pf_win_display::Desktop::{Default, Winlogon};
 +        let t0 = Instant::now();
 +        let mut w = SecureWatch::default();
-+        assert!(!w.ended(t0, || false));
-+        // Inside the read interval the desktop is not re-read.
-+        assert!(!w.ended(t0 + Duration::from_millis(10), || panic!("read too soon")));
-+        assert!(!w.ended(t0 + SECURE_POLL, || true));
-+        assert!(!w.ended(t0 + SECURE_POLL * 2, || true));
-+        assert!(w.ended(t0 + SECURE_POLL * 3, || false));
-+        assert!(!w.ended(t0 + SECURE_POLL * 4, || false));
++        assert!(!w.changed(t0, || Some(Default)));
++        assert!(!w.changed(t0 + Duration::from_millis(10), || panic!("read too soon")));
++        assert!(w.changed(t0 + SECURE_POLL, || Some(Winlogon)));
++        assert!(!w.changed(t0 + SECURE_POLL * 2, || Some(Winlogon)));
++        assert!(!w.changed(t0 + SECURE_POLL * 3, || None));
++        assert!(w.changed(t0 + SECURE_POLL * 4, || Some(Default)));
++        assert!(!w.changed(t0 + SECURE_POLL * 5, || Some(Default)));
++        let mut locked = SecureWatch::default();
++        assert!(!locked.changed(t0, || Some(Winlogon)));
++        assert!(locked.changed(t0 + SECURE_POLL, || Some(Default)));
 +    }
  }
 diff --git a/crates/host/pf-encode-core/src/codec.rs b/crates/host/pf-encode-core/src/codec.rs
@@ -2024,6 +2062,87 @@ index adfd0f17d..eb011c180 100644
      fn bitrate_retarget_is_synchronous(&self) -> bool {
          self.inner.bitrate_retarget_is_synchronous()
      }
+diff --git a/crates/host/pf-encode/src/resolve/windows.rs b/crates/host/pf-encode/src/resolve/windows.rs
+index 25fce54ca..693928fdf 100644
+--- a/crates/host/pf-encode/src/resolve/windows.rs
++++ b/crates/host/pf-encode/src/resolve/windows.rs
+@@ -18,19 +18,53 @@ pub(crate) struct Probes {
+     pub(crate) codecs_missed: OnceLock<()>,
+ }
+ 
+-/// A Windows encoder runs in another process, the pf-vdisplay driver's WUDFHost (IDD-push) or a
+-/// capture worker (WGC), and publishes access units into the session's AU section, which the
+-/// source's `pf_capture::RemoteEncoder` wraps as the loop's `Encoder`. Reaching here means a
+-/// session took a capture source with no remote encoder.
++/// The console source keeps its GPU surfaces inside the authenticated host.
++/// Only that local source reaches this path. WGC and IDD retain their remote encoders.
+ pub(crate) fn open(
+-    _: &Resolved,
+-    _: &OpenParams,
++    resolved: &Resolved,
++    p: &OpenParams,
+     _: &Knobs,
+ ) -> Result<(Box<dyn Encoder>, &'static str)> {
+-    anyhow::bail!(
+-        "on Windows the pf-vdisplay driver encodes; the host opens no local video encoder \
+-         (the session must come from the IDD-push capture source)"
+-    )
++    anyhow::ensure!(
++        p.format == pf_frame::PixelFormat::Nv12 && !p.hdr && p.bit_depth == 8,
++        "format de capture du bureau incompatible"
++    );
++    let (w, h, fps, bps) = (p.width, p.height, p.fps, p.bitrate_bps);
++    let (codec, format, depth, chroma) = (p.codec, p.format, p.bit_depth, p.chroma);
++    let luid = pf_gpu::resolve_render_adapter_luid();
++    match resolved.backend() {
++        #[cfg(feature = "nvenc")]
++        WindowsBackend::Nvenc => {
++            let mut enc = pf_encode_win::nvenc::NvencD3d11Encoder::open(
++                codec, format, w, h, fps, bps, depth, chroma, p.slices, luid,
++            )?;
++            enc.set_full_range(p.full_range);
++            Ok((Box::new(enc), "nvenc"))
++        }
++        WindowsBackend::Amf => {
++            let mut enc = pf_encode_win::amf::AmfEncoder::open(
++                codec, format, w, h, fps, bps, depth, chroma, false, luid,
++            )?;
++            enc.set_full_range(p.full_range);
++            Ok((Box::new(enc), "amf"))
++        }
++        #[cfg(feature = "qsv")]
++        WindowsBackend::Qsv => {
++            let mut enc = pf_encode_win::qsv::QsvEncoder::open(
++                codec, format, w, h, fps, bps, depth, chroma, false, luid,
++            )?;
++            enc.set_full_range(p.full_range);
++            Ok((Box::new(enc), "qsv"))
++        }
++        WindowsBackend::MediaFoundation => {
++            let mut enc = pf_encode_win::mf::MfEncoder::open(
++                codec, format, w, h, fps, bps, depth, chroma, luid,
++            )?;
++            enc.set_full_range(p.full_range);
++            Ok((Box::new(enc), "mf"))
++        }
++        _ => anyhow::bail!("encodeur de bureau indisponible"),
++    }
+ }
+ 
+ /// GameStream `SERVER_CODEC_MODE_SUPPORT` for an unprobed backend.
+diff --git a/crates/host/pf-frame/src/dxgi.rs b/crates/host/pf-frame/src/dxgi.rs
+index a6b0da63d..e82686a0d 100644
+--- a/crates/host/pf-frame/src/dxgi.rs
++++ b/crates/host/pf-frame/src/dxgi.rs
+@@ -26,6 +26,8 @@ use windows::Win32::Graphics::Dxgi::{
+ 
+ #[derive(Clone)]
+ pub struct WinCaptureTarget {
++    /// Only the companion's authenticated, prepared screen owns this lease.
++    pub prepared_console: bool,
+     /// Packed DXGI adapter LUID: `(HighPart << 32) | (LowPart & 0xffff_ffff)`.
+     pub adapter_luid: i64,
+     /// GDI device name. Changes across a secure-desktop switch; re-resolve from [`Self::target_id`].
 diff --git a/crates/host/pf-paths-win/src/lib.rs b/crates/host/pf-paths-win/src/lib.rs
 index 6010e5de2..052e069ff 100644
 --- a/crates/host/pf-paths-win/src/lib.rs
@@ -2323,7 +2442,7 @@ index 388f6dfb4..6484402e7 100644
      Ok(Box::new(mirror::MirrorDisplay::new(
          compositor,
 diff --git a/crates/host/pf-vdisplay/src/vdisplay/mirror.rs b/crates/host/pf-vdisplay/src/vdisplay/mirror.rs
-index 065a3a4d7..2d5712fd6 100644
+index 065a3a4d7..d4244d7fd 100644
 --- a/crates/host/pf-vdisplay/src/vdisplay/mirror.rs
 +++ b/crates/host/pf-vdisplay/src/vdisplay/mirror.rs
 @@ -144,14 +144,14 @@ impl VirtualDisplay for MirrorDisplay {
@@ -2347,6 +2466,99 @@ index 065a3a4d7..2d5712fd6 100644
          let monitors = monitors::from_inventory(inventory.clone());
          let target = monitors::resolve(&monitors, &self.connector)?;
          check_mirrorable(target, self.compositor)?;
+@@ -173,6 +173,7 @@ impl MirrorDisplay {
+         let mut out = VirtualOutput::owned(0, Some(dims), Box::new(claim));
+         out.refresh_mhz = Some(target.refresh_mhz);
+         out.win_capture = Some(pf_frame::dxgi::WinCaptureTarget {
++            prepared_console: false,
+             adapter_luid: head.key.adapter_luid,
+             gdi_name: head.gdi_name.clone(),
+             target_id: head.target_id,
+diff --git a/crates/host/pf-vdisplay/src/vdisplay/windows/manager.rs b/crates/host/pf-vdisplay/src/vdisplay/windows/manager.rs
+index 5f628fb16..a574266c7 100644
+--- a/crates/host/pf-vdisplay/src/vdisplay/windows/manager.rs
++++ b/crates/host/pf-vdisplay/src/vdisplay/windows/manager.rs
+@@ -177,6 +177,7 @@ impl Monitor {
+         self.gdi_name
+             .clone()
+             .map(|n| pf_frame::dxgi::WinCaptureTarget {
++                prepared_console: false,
+                 adapter_luid: pf_frame::dxgi::pack_luid(self.luid),
+                 gdi_name: n,
+                 target_id: self.target_id,
+diff --git a/crates/host/pf-win-display/src/input_desktop.rs b/crates/host/pf-win-display/src/input_desktop.rs
+index af30e5799..fb6f320e2 100644
+--- a/crates/host/pf-win-display/src/input_desktop.rs
++++ b/crates/host/pf-win-display/src/input_desktop.rs
+@@ -112,9 +112,50 @@ pub fn secure_desktop() -> bool {
+ /// Re-classify the input desktop into [`secure_desktop`]. An unopenable desktop keeps the last
+ /// verdict: flapping would stand the hardware-cursor declare down and up for nothing.
+ pub fn refresh_secure_desktop() {
+-    if let Some(name) = input_desktop_name() {
+-        SECURE_DESKTOP.store(!name.eq_ignore_ascii_case("Default"), Ordering::Relaxed);
++    let _ = current_desktop();
++}
++
++/// Only an explicit OS answer can select a capture path. The cached cursor hint alone
++/// cannot distinguish an inaccessible desktop, a screen saver and a logon screen.
++#[derive(Clone, Copy, PartialEq, Eq, Debug)]
++pub enum Desktop {
++    Default,
++    Winlogon,
++    Other,
++}
++
++pub fn current_desktop() -> Option<Desktop> {
++    let name = input_desktop_name()?;
++    let desktop = if name.eq_ignore_ascii_case("Default") {
++        Desktop::Default
++    } else if name.eq_ignore_ascii_case("Winlogon") {
++        Desktop::Winlogon
++    } else {
++        Desktop::Other
++    };
++    SECURE_DESKTOP.store(desktop != Desktop::Default, Ordering::Relaxed);
++    Some(desktop)
++}
++
++/// Unlike the diagnostic mismatch hint, this check fails closed during a console switch.
++pub fn owns_active_console() -> bool {
++    use windows::Win32::System::RemoteDesktop::WTSGetActiveConsoleSessionId;
++    // SAFETY: no arguments or handles.
++    let id = unsafe { WTSGetActiveConsoleSessionId() };
++    id != 0 && id != u32::MAX && crate::own_session_id() == Some(id)
++}
++
++/// Scope device creation to the current console. Do not select a named, inactive
++/// desktop. The existing display guard restores the thread even on an error.
++pub fn on_logon_display<T>(open: impl FnOnce() -> T) -> Option<T> {
++    if !owns_active_console() || current_desktop()? != Desktop::Winlogon {
++        return None;
++    }
++    let binding = InputDesktopBinding::bind()?;
++    if !binding.name.eq_ignore_ascii_case("Winlogon") {
++        return None;
+     }
++    Some(open())
+ }
+ 
+ /// `UOI_NAME` of an already-open desktop handle. Borrows `h` — closing it stays the caller's job.
+diff --git a/crates/host/pf-win-display/src/lib.rs b/crates/host/pf-win-display/src/lib.rs
+index af3eb26f9..3ecf312f3 100644
+--- a/crates/host/pf-win-display/src/lib.rs
++++ b/crates/host/pf-win-display/src/lib.rs
+@@ -32,7 +32,10 @@ pub mod display_events;
+ #[cfg(target_os = "windows")]
+ mod input_desktop;
+ #[cfg(target_os = "windows")]
+-pub use input_desktop::{refresh_secure_desktop, secure_desktop};
++pub use input_desktop::{
++    current_desktop, on_logon_display, owns_active_console, refresh_secure_desktop, secure_desktop,
++    Desktop,
++};
+ /// Stored-isolate journal: pure rules everywhere, file and CCD writes on Windows.
+ pub mod layout_db;
+ #[cfg(target_os = "windows")]
 diff --git a/crates/host/punktfunk-host/src/capture.rs b/crates/host/punktfunk-host/src/capture.rs
 index bf8259acd..3769be09b 100644
 --- a/crates/host/punktfunk-host/src/capture.rs
@@ -2577,10 +2789,10 @@ index 000000000..1d9d070e3
 +}
 diff --git a/crates/host/punktfunk-host/src/embedded/display.rs b/crates/host/punktfunk-host/src/embedded/display.rs
 new file mode 100644
-index 000000000..fafa1273f
+index 000000000..2d31148ad
 --- /dev/null
 +++ b/crates/host/punktfunk-host/src/embedded/display.rs
-@@ -0,0 +1,233 @@
+@@ -0,0 +1,247 @@
 +//! Accio prepares its own screen before capture and restores it after capture is dropped.
 +//! The companion resolves the authenticated device's saved mode; the engine owns no driver.
 +
@@ -2736,8 +2948,22 @@ index 000000000..fafa1273f
 +        }
 +        let inner = self.inner.as_mut().context("écran Accio non préparé")?;
 +        inner.set_hw_cursor(self.cursor);
-+        match inner.create(mode) {
-+            Ok(output) => {
++        // CCD inventory must see the same desktop as the subsequent acquisition.
++        // The helper has already authenticated this client and prepared its monitor.
++        let output = if std::env::var("PUNKTFUNK_CAPTURE_CONTEXT").as_deref() == Ok("session-user")
++            && pf_win_display::current_desktop() == Some(pf_win_display::Desktop::Winlogon)
++            && crate::hooks::system_identity() == Some(true)
++        {
++            pf_win_display::on_logon_display(|| inner.create(mode))
++                .context("inventaire de la console Windows indisponible")?
++        } else {
++            inner.create(mode)
++        };
++        match output {
++            Ok(mut output) => {
++                if let Some(target) = output.win_capture.as_mut() {
++                    target.prepared_console = true;
++                }
 +                self.mode = Some(mode);
 +                Ok(output)
 +            }
@@ -2834,6 +3060,63 @@ index a92749e57..5655657ce 100644
              mirrored: plan.mirrored,
              #[cfg(target_os = "macos")]
              framing: None,
+diff --git a/crates/host/punktfunk-host/src/hooks.rs b/crates/host/punktfunk-host/src/hooks.rs
+index ca6af7f37..46fb9c088 100644
+--- a/crates/host/punktfunk-host/src/hooks.rs
++++ b/crates/host/punktfunk-host/src/hooks.rs
+@@ -737,6 +737,12 @@ fn shell_tokens(cmd: &str) -> Vec<String> {
+ /// a skipped hook beats a SYSTEM command, and no tray beats a SYSTEM-owned one.
+ #[cfg(windows)]
+ pub(crate) fn running_as_system() -> bool {
++    system_identity().unwrap_or(true)
++}
++
++/// A positive identity check must distinguish an unreadable token from SYSTEM.
++#[cfg(windows)]
++pub(crate) fn system_identity() -> Option<bool> {
+     use windows::Win32::Foundation::HANDLE;
+     use windows::Win32::Security::{
+         CreateWellKnownSid, EqualSid, GetTokenInformation, TokenUser, WinLocalSystemSid, PSID,
+@@ -747,7 +753,7 @@ pub(crate) fn running_as_system() -> bool {
+     let mut token = HANDLE::default();
+     // SAFETY: pseudo-handle from GetCurrentProcess; `token` is a live out-param.
+     if unsafe { OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token) }.is_err() {
+-        return true; // fail closed
++        return None;
+     }
+     // SAFETY: the open succeeded, so `token` is a handle this frame alone owns.
+     let token = unsafe { windows::core::Owned::new(token) };
+@@ -769,7 +775,7 @@ pub(crate) fn running_as_system() -> bool {
+         )
+     };
+     if got.is_err() {
+-        return true; // fail closed
++        return None;
+     }
+     let mut system = [0u8; SECURITY_MAX_SID_SIZE as usize];
+     let mut cb = system.len() as u32;
+@@ -784,7 +790,7 @@ pub(crate) fn running_as_system() -> bool {
+     }
+     .is_err()
+     {
+-        return true; // fail closed
++        return None;
+     }
+     // SAFETY: `buf` holds a TOKEN_USER written by GetTokenInformation (align guaranteed by
+     // TokenUserBuf); its `User.Sid` points into the same buffer, and both SIDs are valid for
+@@ -796,9 +802,9 @@ pub(crate) fn running_as_system() -> bool {
+         // EqualSid Err as "not SYSTEM" is fail-open.
+         windows::Win32::Foundation::SetLastError(windows::Win32::Foundation::WIN32_ERROR(0));
+         match EqualSid(tu.User.Sid, PSID(system.as_mut_ptr().cast())) {
+-            Ok(()) => true,                      // equal: we are SYSTEM
+-            Err(e) if e.code().is_ok() => false, // BOOL(0), last-error 0: genuinely not equal
+-            Err(_) => true,                      // EqualSid itself failed: fail closed
++            Ok(()) => Some(true),
++            Err(e) if e.code().is_ok() => Some(false),
++            Err(_) => None,
+         }
+     }
+ }
 diff --git a/crates/host/punktfunk-host/src/host.rs b/crates/host/punktfunk-host/src/host.rs
 index 281edb0dd..f23762880 100644
 --- a/crates/host/punktfunk-host/src/host.rs
@@ -3845,6 +4128,54 @@ index bfbc049ba..a882a909b 100644
              #[cfg(target_os = "macos")]
              framing: intent.framing(),
          },
+diff --git a/crates/host/punktfunk-host/src/native/stream/rebuild.rs b/crates/host/punktfunk-host/src/native/stream/rebuild.rs
+index 493932c94..f73eee0a0 100644
+--- a/crates/host/punktfunk-host/src/native/stream/rebuild.rs
++++ b/crates/host/punktfunk-host/src/native/stream/rebuild.rs
+@@ -38,6 +38,14 @@ pub(crate) fn count_capture_loss(
+     e: anyhow::Error,
+     capturer: &mut dyn crate::capture::Capturer,
+ ) -> Result<Option<Box<dyn Send>>> {
++    if e.is::<pf_capture::DesktopChanged>() {
++        // The usual time budget and cancellation still apply to bringing the new source up.
++        tracing::info!(
++            plane = plane.as_str(),
++            "Changement de bureau, reprise de la capture"
++        );
++        return Ok(None);
++    }
+     *rebuilds += 1;
+     if *rebuilds > MAX_CAPTURE_REBUILDS {
+         return Err(e).context("capture lost — rebuild attempts exhausted");
+@@ -2896,6 +2904,28 @@ pub(crate) mod tests {
+         ]
+     }
+ 
++    #[test]
++    fn accio_desktop_changes_preserve_the_real_loss_count() {
++        for l in loops() {
++            let mut rebuilds = MAX_CAPTURE_REBUILDS;
++            for _ in 0..(2 * MAX_CAPTURE_REBUILDS + 2) {
++                let change = anyhow::Error::new(pf_capture::DesktopChanged).context("capture");
++                assert!(
++                    count_capture_loss(l.plane, &mut rebuilds, change, &mut lost_source(None))
++                        .is_ok()
++                );
++            }
++            assert_eq!(rebuilds, MAX_CAPTURE_REBUILDS);
++            assert!(count_capture_loss(
++                l.plane,
++                &mut rebuilds,
++                anyhow::anyhow!("source lost"),
++                &mut lost_source(None)
++            )
++            .is_err());
++        }
++    }
++
+     #[test]
+     fn a_capture_loss_spends_the_rebuild_count_then_fails() {
+         for l in loops() {
 diff --git a/crates/host/punktfunk-host/src/native/wire_mtu.rs b/crates/host/punktfunk-host/src/native/wire_mtu.rs
 index 52e0399cd..e7eedb714 100644
 --- a/crates/host/punktfunk-host/src/native/wire_mtu.rs
@@ -4009,6 +4340,27 @@ index 88e0b4bc9..447463d9e 100644
      // An older install may still grant every local account read on the config tree; this strips it.
      #[cfg(windows)]
      crate::plugins::converge_config_dir_acls();
+diff --git a/crates/host/punktfunk-host/src/session_plan.rs b/crates/host/punktfunk-host/src/session_plan.rs
+index 58ea9cc8b..5b42d36ab 100644
+--- a/crates/host/punktfunk-host/src/session_plan.rs
++++ b/crates/host/punktfunk-host/src/session_plan.rs
+@@ -28,6 +28,8 @@ pub enum CaptureBackend {
+     /// by a capture worker that runs as the signed-in user. It does not show the secure
+     /// desktop.
+     Wgc,
++    /// The current console output, encoded inside the existing authenticated host.
++    DesktopDuplication,
+ }
+ 
+ impl CaptureBackend {
+@@ -554,6 +556,7 @@ impl SessionPlan {
+         self.capture = match capturer.remote_encoder().map(|r| r.site()) {
+             Some(pf_capture::EncoderSite::Driver) => CaptureBackend::IddPush,
+             Some(pf_capture::EncoderSite::Worker) => CaptureBackend::Wgc,
++            None if capturer.desktop_duplication() => CaptureBackend::DesktopDuplication,
+             None => return self,
+         };
+         self.topology = resolve_topology(self.capture);
 diff --git a/crates/host/punktfunk-host/src/spike.rs b/crates/host/punktfunk-host/src/spike.rs
 index 03ab45397..35d955058 100644
 --- a/crates/host/punktfunk-host/src/spike.rs
@@ -4673,6 +5025,446 @@ index 031080f01..4b6df7ec5 100644
 +        }
 +    }
 +}
+diff --git a/crates/host/punktfunk-host/src/windows/desktop.rs b/crates/host/punktfunk-host/src/windows/desktop.rs
+new file mode 100644
+index 000000000..b694220c2
+--- /dev/null
++++ b/crates/host/punktfunk-host/src/windows/desktop.rs
+@@ -0,0 +1,434 @@
++//! Console capture for a prepared Accio session. Windows owns permission checks.
++//! No user worker, shared handles, disk images or alternate monitor in this path.
++
++use anyhow::{bail, ensure, Context, Result};
++use pf_capture::{Capturer, DesktopChanged, FirstFrame};
++use pf_encode::convert::VideoConverter;
++use pf_frame::dxgi::{make_device, D3d11Frame, WinCaptureTarget};
++use pf_frame::{CapturedFrame, FramePayload, PixelFormat};
++use pf_win_display::win_display::{resolve_gdi_name, CcdTargetKey};
++use pf_win_display::{current_desktop, owns_active_console, Desktop};
++use std::time::{Duration, Instant};
++use windows::core::Interface;
++use windows::Win32::Graphics::Direct3D11::{
++    ID3D11Device, ID3D11DeviceContext, ID3D11Texture2D, D3D11_BIND_RENDER_TARGET,
++    D3D11_BIND_SHADER_RESOURCE, D3D11_TEXTURE2D_DESC, D3D11_USAGE_DEFAULT,
++};
++use windows::Win32::Graphics::Dxgi::Common::{
++    DXGI_FORMAT, DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_FORMAT_NV12, DXGI_MODE_ROTATION_IDENTITY,
++    DXGI_SAMPLE_DESC,
++};
++use windows::Win32::Graphics::Dxgi::{
++    CreateDXGIFactory1, IDXGIAdapter1, IDXGIFactory1, IDXGIOutput1, IDXGIOutputDuplication,
++    DXGI_ERROR_NOT_FOUND, DXGI_ERROR_WAIT_TIMEOUT, DXGI_OUTDUPL_FRAME_INFO,
++};
++
++fn permitted(prepared: bool, service: bool, system: Option<bool>, console: bool) -> bool {
++    prepared && service && system == Some(true) && console
++}
++
++pub(super) fn selected(target: &WinCaptureTarget) -> Result<bool> {
++    if !target.prepared_console
++        || !crate::embedded::enabled()
++        || std::env::var("PUNKTFUNK_CAPTURE_CONTEXT").as_deref() != Ok("session-user")
++    {
++        return Ok(false);
++    }
++    ensure!(
++        permitted(
++            target.prepared_console,
++            crate::embedded::enabled(),
++            crate::hooks::system_identity(),
++            owns_active_console()
++        ),
++        "console Windows indisponible"
++    );
++    match current_desktop() {
++        Some(Desktop::Winlogon) => Ok(true),
++        Some(Desktop::Default) => Ok(false),
++        _ => bail!("bureau Windows indisponible"),
++    }
++}
++
++fn check_console() -> Result<()> {
++    ensure!(owns_active_console(), "console Windows différente");
++    match current_desktop() {
++        Some(Desktop::Winlogon) => Ok(()),
++        Some(Desktop::Default) => Err(DesktopChanged.into()),
++        _ => bail!("bureau Windows indisponible"),
++    }
++}
++
++/// Indirect displays can belong to a separate CCD adapter. Resolve the actual
++/// output through its active path and require exactly the prepared monitor.
++fn output(key: CcdTargetKey, expected: &str) -> Result<(IDXGIAdapter1, IDXGIOutput1)> {
++    let gdi = resolve_gdi_name(key).context("écran de session inactif")?;
++    ensure!(
++        gdi.eq_ignore_ascii_case(expected),
++        "écran de session modifié"
++    );
++    // SAFETY: enumeration only returns owned interfaces. No output is selected by index.
++    unsafe {
++        let factory: IDXGIFactory1 = CreateDXGIFactory1()?;
++        for i in 0.. {
++            let adapter = match factory.EnumAdapters1(i) {
++                Err(e) if e.code() == DXGI_ERROR_NOT_FOUND => break,
++                other => other?,
++            };
++            for j in 0.. {
++                let out = match adapter.EnumOutputs(j) {
++                    Err(e) if e.code() == DXGI_ERROR_NOT_FOUND => break,
++                    other => other?,
++                };
++                let desc = out.GetDesc()?;
++                let len = desc
++                    .DeviceName
++                    .iter()
++                    .position(|&x| x == 0)
++                    .unwrap_or(desc.DeviceName.len());
++                if desc.AttachedToDesktop.as_bool()
++                    && String::from_utf16_lossy(&desc.DeviceName[..len]).eq_ignore_ascii_case(&gdi)
++                {
++                    ensure!(
++                        desc.Rotation == DXGI_MODE_ROTATION_IDENTITY,
++                        "rotation matérielle du bureau non prise en charge"
++                    );
++                    return Ok((adapter, out.cast()?));
++                }
++            }
++        }
++    }
++    bail!("aucune sortie DXGI pour l’écran de session")
++}
++
++pub(super) fn open(
++    key: CcdTargetKey,
++    name: &str,
++    full: bool,
++    lease: Box<dyn Send>,
++) -> Result<Box<dyn Capturer>> {
++    let source = pf_win_display::on_logon_display(|| -> Result<Console> {
++        let (adapter, output) = output(key, name)?;
++        // SAFETY: both owned interfaces refer to the same adapter. Windows may refuse
++        // duplication; propagate that result rather than selecting another screen.
++        let (device, context) = unsafe { make_device(&adapter) }?;
++        let duplication =
++            unsafe { output.DuplicateOutput(&device) }.context("duplication de la console")?;
++        let desc = unsafe { duplication.GetDesc() }.ModeDesc;
++        let (width, height) = (desc.Width, desc.Height);
++        ensure!(
++            desc.Format == DXGI_FORMAT_B8G8R8A8_UNORM
++                && width > 0
++                && height > 0
++                && width % 2 == 0
++                && height % 2 == 0,
++            "format de sortie DXGI incompatible"
++        );
++        let converter = Surfaces::new(&device, context, width, height, full)?;
++        ensure!(
++            resolve_gdi_name(key).as_deref() == Some(name),
++            "écran de session modifié"
++        );
++        check_console()?;
++        tracing::info!(width, height, "Capture de la console Windows prête");
++        Ok(Console {
++            duplication,
++            converter,
++            device,
++            width,
++            height,
++            start: Instant::now(),
++            _lease: lease,
++        })
++    })
++    .context("ouverture de la console Windows refusée")??;
++    Ok(Box::new(source))
++}
++
++struct Console {
++    duplication: IDXGIOutputDuplication,
++    converter: Surfaces,
++    device: ID3D11Device,
++    width: u32,
++    height: u32,
++    start: Instant,
++    _lease: Box<dyn Send>,
++}
++
++// SAFETY: make_device creates a multithreaded device. Only the single owner uses
++// the immediate context; no acquired DXGI frame crosses a call or thread boundary.
++unsafe impl Send for Console {}
++
++struct Acquired<'a>(&'a IDXGIOutputDuplication);
++
++impl Drop for Acquired<'_> {
++    fn drop(&mut self) {
++        // SAFETY: constructed once per successful acquisition, before any fallible work.
++        if let Err(e) = unsafe { self.0.ReleaseFrame() } {
++            tracing::debug!(error = %e, "Fermeture de l’image DXGI");
++        }
++    }
++}
++
++impl Console {
++    fn read(&mut self, timeout: u32) -> Result<Option<CapturedFrame>> {
++        check_console()?;
++        let mut info = DXGI_OUTDUPL_FRAME_INFO::default();
++        let mut resource = None;
++        // SAFETY: both out-parameters are local and writable. Release is scoped below.
++        match unsafe {
++            self.duplication
++                .AcquireNextFrame(timeout, &mut info, &mut resource)
++        } {
++            Ok(()) => {}
++            Err(e) if e.code() == DXGI_ERROR_WAIT_TIMEOUT => return Ok(None),
++            Err(e) => {
++                check_console()?;
++                return Err(e).context("lecture du bureau par DXGI");
++            }
++        }
++        let _release = Acquired(&self.duplication);
++        let input: ID3D11Texture2D = resource.context("image DXGI absente")?.cast()?;
++        let texture = self.converter.convert(&input)?;
++        check_console()?;
++        Ok(Some(CapturedFrame {
++            provenance: Default::default(),
++            width: self.width,
++            height: self.height,
++            pts_ns: self.start.elapsed().as_nanos() as u64,
++            format: PixelFormat::Nv12,
++            payload: FramePayload::D3d11(D3d11Frame {
++                texture,
++                device: self.device.clone(),
++                pyro: None,
++            }),
++            cursor: None,
++        }))
++    }
++}
++
++struct Surfaces {
++    converter: VideoConverter,
++    context: ID3D11DeviceContext,
++    input: ID3D11Texture2D,
++    // One encoder input can still be in flight while we fill the next. Backends
++    // cache registrations, so never allocate a new GPU surface per frame.
++    pool: [ID3D11Texture2D; 2],
++}
++
++impl Surfaces {
++    fn new(
++        device: &ID3D11Device,
++        context: ID3D11DeviceContext,
++        width: u32,
++        height: u32,
++        full: bool,
++    ) -> Result<Self> {
++        let converter = VideoConverter::new(device, &context, width, height, false, full)?;
++        Ok(Self {
++            context,
++            converter,
++            input: surface(device, width, height, DXGI_FORMAT_B8G8R8A8_UNORM)?,
++            pool: [
++                surface(device, width, height, DXGI_FORMAT_NV12)?,
++                surface(device, width, height, DXGI_FORMAT_NV12)?,
++            ],
++        })
++    }
++
++    fn convert(&mut self, frame: &ID3D11Texture2D) -> Result<ID3D11Texture2D> {
++        // A DXGI image can be SHADER_RESOURCE only. A video processor input view
++        // rejects that bind combination. Keep a single private BGRA render target.
++        // SAFETY: both textures are same-device BGRA at the duplication dimensions.
++        unsafe { self.context.CopyResource(&self.input, frame) };
++        self.pool.swap(0, 1);
++        self.converter.convert(&self.input, &self.pool[0])?;
++        Ok(self.pool[0].clone())
++    }
++}
++
++fn surface(
++    device: &ID3D11Device,
++    width: u32,
++    height: u32,
++    format: DXGI_FORMAT,
++) -> Result<ID3D11Texture2D> {
++    let desc = D3D11_TEXTURE2D_DESC {
++        Width: width,
++        Height: height,
++        MipLevels: 1,
++        ArraySize: 1,
++        Format: format,
++        SampleDesc: DXGI_SAMPLE_DESC {
++            Count: 1,
++            Quality: 0,
++        },
++        Usage: D3D11_USAGE_DEFAULT,
++        BindFlags: (D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE).0 as u32,
++        ..Default::default()
++    };
++    let mut tex = None;
++    // SAFETY: a private texture on this device. No shared or CPU-readable memory.
++    unsafe { device.CreateTexture2D(&desc, None, Some(&mut tex)) }?;
++    tex.context("texture de conversion absente")
++}
++
++impl Capturer for Console {
++    fn desktop_duplication(&self) -> bool {
++        true
++    }
++
++    fn next_frame(&mut self, budget: FirstFrame) -> Result<CapturedFrame> {
++        let wait = match budget {
++            FirstFrame::Default => Duration::from_secs(5),
++            FirstFrame::Within(d) | FirstFrame::Provisional(d) => d,
++        };
++        let result = self.read(wait.as_millis().min(u128::from(u32::MAX - 1)) as u32)?;
++        check_console()?;
++        result.context("première image de la console indisponible")
++    }
++
++    fn try_latest(&mut self) -> Result<Option<CapturedFrame>> {
++        self.read(0)
++    }
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    #[test]
++    #[ignore = "console locale, bureau ordinaire uniquement, sans acquisition d’image"]
++    fn accio_console_capabilities() -> Result<()> {
++        ensure!(current_desktop() == Some(Desktop::Default) && owns_active_console());
++        ensure!(crate::hooks::system_identity() == Some(false));
++        let inventory = pf_win_display::win_display::target_inventory_checked()
++            .map_err(|_| anyhow::anyhow!("inventaire indisponible"))?;
++        let mut count = 0;
++        for head in inventory.into_iter().filter(|h| h.active) {
++            let (adapter, out) = output(head.key, &head.gdi_name)?;
++            // SAFETY: checked matching adapter. No frame is acquired by this probe.
++            let (device, _context) = unsafe { make_device(&adapter) }?;
++            let duplicate = unsafe { out.DuplicateOutput(&device) }?;
++            let desc = unsafe { duplicate.GetDesc() }.ModeDesc;
++            println!(
++                "Sortie active compatible DXGI, {} × {}",
++                desc.Width, desc.Height
++            );
++            count += 1;
++        }
++        ensure!(count > 0);
++        Ok(())
++    }
++
++    #[test]
++    #[ignore = "GPU matériel, mire synthétique uniquement"]
++    fn accio_synthetic_console() -> Result<()> {
++        use pf_encode::{ChromaFormat, Codec, OpenParams};
++        use windows::Win32::Graphics::Direct3D11::D3D11_SUBRESOURCE_DATA;
++        let resolved = pf_encode::resolve();
++        let adapter = pf_frame::dxgi::adapter_by_luid(pf_gpu::resolve_render_adapter_luid())
++            .context("carte graphique absente")?;
++        // SAFETY: the adapter stays alive. Only generated textures are submitted.
++        let (device, ctx) = unsafe { make_device(&adapter) }?;
++        for (width, height) in [(1280, 720), (720, 1280)] {
++            let mut converter = Surfaces::new(&device, ctx.clone(), width, height, false)?;
++            let pixels = (0..width * height)
++                .map(|p| {
++                    if (p % width / 24 + p / width / 24) % 2 == 0 {
++                        0xff102820u32
++                    } else {
++                        0xff62ee90
++                    }
++                })
++                .collect::<Vec<_>>();
++            let init = D3D11_SUBRESOURCE_DATA {
++                pSysMem: pixels.as_ptr().cast(),
++                SysMemPitch: width * 4,
++                ..Default::default()
++            };
++            let input_desc = D3D11_TEXTURE2D_DESC {
++                Width: width,
++                Height: height,
++                MipLevels: 1,
++                ArraySize: 1,
++                Format: DXGI_FORMAT_B8G8R8A8_UNORM,
++                SampleDesc: DXGI_SAMPLE_DESC {
++                    Count: 1,
++                    Quality: 0,
++                },
++                Usage: D3D11_USAGE_DEFAULT,
++                BindFlags: D3D11_BIND_SHADER_RESOURCE.0 as u32,
++                ..Default::default()
++            };
++            let mut input = None;
++            // SAFETY: owned BGRA pattern, tightly packed with four bytes per pixel.
++            unsafe { device.CreateTexture2D(&input_desc, Some(&init), Some(&mut input)) }?;
++            let input = input.context("mire absente")?;
++            for codec in [Codec::H264, Codec::H265] {
++                let mut encoder = pf_encode::open_video(
++                    &resolved,
++                    OpenParams {
++                        codec,
++                        format: PixelFormat::Nv12,
++                        width,
++                        height,
++                        fps: 60,
++                        bitrate_bps: 8_000_000,
++                        cuda: false,
++                        bit_depth: 8,
++                        hdr: false,
++                        chroma: ChromaFormat::Yuv420,
++                        cursor_blend: false,
++                        slices: 1,
++                        full_range: false,
++                    },
++                )?;
++                encoder.set_input_ring_depth(1);
++                for i in 0..6 {
++                    let tex = converter.convert(&input)?;
++                    let frame = CapturedFrame {
++                        provenance: Default::default(),
++                        width,
++                        height,
++                        pts_ns: i as u64 * 16_666_667,
++                        format: PixelFormat::Nv12,
++                        cursor: None,
++                        payload: FramePayload::D3d11(D3d11Frame {
++                            device: device.clone(),
++                            texture: tex,
++                            pyro: None,
++                        }),
++                    };
++                    encoder.submit(&frame)?;
++                    let start = Instant::now();
++                    loop {
++                        if let Some(au) = encoder.poll()? {
++                            ensure!(!au.data.is_empty() && (i > 0 || au.keyframe));
++                            if i == 0 {
++                                println!(
++                                    "{codec:?} {width} × {height}, image clé de {} octets",
++                                    au.data.len()
++                                );
++                            }
++                            break;
++                        }
++                        ensure!(start.elapsed() < Duration::from_secs(3), "encodeur bloqué");
++                        std::thread::sleep(Duration::from_millis(1));
++                    }
++                }
++            }
++        }
++        Ok(())
++    }
++
++    #[test]
++    fn accio_console_requires_all_four_proofs() {
++        assert!(permitted(true, true, Some(true), true));
++        assert!(!permitted(false, true, Some(true), true));
++        assert!(!permitted(true, false, Some(true), true));
++        assert!(!permitted(true, true, None, true));
++        assert!(!permitted(true, true, Some(false), true));
++        assert!(!permitted(true, true, Some(true), false));
++    }
++}
 diff --git a/crates/host/punktfunk-host/src/windows/entry.rs b/crates/host/punktfunk-host/src/windows/entry.rs
 index f52dd49f5..5518ebea8 100644
 --- a/crates/host/punktfunk-host/src/windows/entry.rs
@@ -4692,7 +5484,7 @@ index f52dd49f5..5518ebea8 100644
      crate::vdisplay::manager::claim_instance_eagerly();
      // Re-enable PnP monitors a prior Exclusive session disabled and never restored.
 diff --git a/crates/host/punktfunk-host/src/windows/idd.rs b/crates/host/punktfunk-host/src/windows/idd.rs
-index fde6013a0..6c50561e1 100644
+index fde6013a0..82342d938 100644
 --- a/crates/host/punktfunk-host/src/windows/idd.rs
 +++ b/crates/host/punktfunk-host/src/windows/idd.rs
 @@ -64,10 +64,11 @@ pub(crate) fn capture_virtual_output(
@@ -4716,7 +5508,17 @@ index fde6013a0..6c50561e1 100644
  ) -> Result<Box<dyn Capturer>> {
      let target = vout
          .win_capture
-@@ -186,6 +188,7 @@ fn capture_external_output(
+@@ -174,6 +176,9 @@ fn capture_external_output(
+         .and_then(|t| t.hdr)
+         .unwrap_or(false);
+     crate::inject::aim_at_target(screen, key, vout.preferred_mode);
++    if super::desktop::selected(&target)? {
++        return super::desktop::open(key, &target.gdi_name, want.full_range, vout.keepalive);
++    }
+     let worker = crate::windows::capture_worker::spawn().context("start the capture worker")?;
+     let source = pf_capture::WgcSource {
+         gdi_name: target.gdi_name,
+@@ -186,6 +191,7 @@ fn capture_external_output(
          want.hdr,
          stream_hz,
          mirrored,
@@ -4724,7 +5526,7 @@ index fde6013a0..6c50561e1 100644
          vout.keepalive,
      )
      .context("WGC capture open (no fallback)")
-@@ -312,6 +315,7 @@ mod live_tests {
+@@ -312,6 +318,7 @@ mod live_tests {
                  stream_hz: 60,
                  screen: 0,
                  gamescope_cursor: false,
@@ -4732,7 +5534,7 @@ index fde6013a0..6c50561e1 100644
                  mirrored: false,
              },
          )
-@@ -441,6 +445,7 @@ mod live_tests {
+@@ -441,6 +448,7 @@ mod live_tests {
                  stream_hz: 60,
                  screen: 0,
                  gamescope_cursor: false,
@@ -4741,14 +5543,15 @@ index fde6013a0..6c50561e1 100644
              },
          )
 diff --git a/crates/host/punktfunk-host/src/windows/mod.rs b/crates/host/punktfunk-host/src/windows/mod.rs
-index 6ec78ecfb..31a926a75 100644
+index 6ec78ecfb..96b7d9a5f 100644
 --- a/crates/host/punktfunk-host/src/windows/mod.rs
 +++ b/crates/host/punktfunk-host/src/windows/mod.rs
-@@ -4,6 +4,7 @@
+@@ -4,6 +4,8 @@
  //! keeps its historic path; `entry` is the one seam `main` calls through.
  
  // The Windows-only devtests; the cross-platform ones stay in `crate::devtest`.
 +pub(crate) mod accio_identity;
++mod desktop;
  pub(crate) mod devtest;
  pub(crate) mod entry;
  // The IDD-push manager's session touch points; every other OS gets the no-op twin in `main.rs`.
