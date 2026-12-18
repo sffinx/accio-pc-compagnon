@@ -120,8 +120,6 @@ pub struct Association {
     pub expire_a: u64,
     /// Nom de l'appareil associé (étape `Reussie`)
     pub appareil: String,
-    /// Après trop d'essais : nouveau code possible à cette date (secondes Unix)
-    pub nouvel_essai_a: u64,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

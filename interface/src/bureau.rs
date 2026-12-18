@@ -117,7 +117,11 @@ fn actualiser(e: &mut EtatApp, v: &Value) -> Result<(), String> {
                 EtapeAssociation::Reussie
             }
             Some("bloquee") => EtapeAssociation::Bloquee,
-            Some("expiree" | "refusee" | "aucune") => EtapeAssociation::Expiree,
+            Some("refusee") => EtapeAssociation::Impossible,
+            Some("aucune") if association.etape == EtapeAssociation::Impossible => {
+                EtapeAssociation::Impossible
+            }
+            Some("expiree" | "aucune") => EtapeAssociation::Expiree,
             _ => association.etape,
         };
         if association.etape != EtapeAssociation::Attente {
@@ -217,7 +221,8 @@ fn proposer_association(v: &Value) -> bool {
         && v["ok"] == true
         && v["donnees"]["moteur"]["etat"] == "pret"
         && v["donnees"]["session"]["active"] == false
-        && v["donnees"]["mise_a_jour"]["obligatoire"] != true
+        && v["donnees"]["mise_a_jour"]["obligatoire"] == false
+        && (v["donnees"]["licence"].is_null() || v["donnees"]["licence"]["autorise"] == true)
         && v["donnees"]["appareils"]
             .as_array()
             .is_some_and(Vec::is_empty)
@@ -249,7 +254,7 @@ fn suite_installation(v: &Value, premier_appareil: bool) -> &'static str {
         && d["licence"]["etat"] == "initiale"
     {
         "activation"
-    } else if premier_appareil && proposer_association(v) && d["licence"]["autorise"] != false {
+    } else if premier_appareil && proposer_association(v) {
         "premier-appareil"
     } else {
         "termine"
@@ -466,6 +471,29 @@ fn attendre_fin(
     Ok(())
 }
 
+// Une demande refusée ou incomplète doit remplacer le code précédent, même si
+// le service n’envoie pas d’événement d’état après l’échec.
+fn code_association(reponse: Option<&Value>) -> Association {
+    let mut nouveau = Association {
+        etape: EtapeAssociation::Impossible,
+        qr_svg: String::new(),
+        code: String::new(),
+        expire_a: 0,
+        appareil: String::new(),
+    };
+    if let Some(v) = reponse
+        && let Some(expiration) = v["expire_a"].as_u64()
+        && let Some(code) = v["code"].as_str().filter(|s| !s.is_empty())
+        && let Some(qr) = v["qr_svg"].as_str().filter(|s| !s.is_empty())
+    {
+        nouveau.etape = EtapeAssociation::Attente;
+        nouveau.code = code.into();
+        nouveau.qr_svg = qr.into();
+        nouveau.expire_a = expiration;
+    }
+    nouveau
+}
+
 fn commande(client: &Client, e: &mut EtatApp, c: Commande) -> Result<Option<Bref>, String> {
     use Commande::*;
     if !e.autorise(&c) {
@@ -483,7 +511,11 @@ fn commande(client: &Client, e: &mut EtatApp, c: Commande) -> Result<Option<Bref
             montrer_rapport(&fichier)?;
             return Ok(Some(Bref::RapportEnvoye));
         }
-        PageOuverte(Page::Association) | NouveauCode => ("association.demarrer", json!({})),
+        PageOuverte(Page::Association) | NouveauCode => {
+            let reponse = demander(client, e, "association.demarrer", json!({}));
+            e.association = Some(code_association(reponse.as_ref().ok()));
+            return Ok(None);
+        }
         PageOuverte(page) => {
             // Quitter l’association avant tout autre accès au service ou au registre.
             if e.association.take().is_some() {
@@ -638,16 +670,6 @@ fn commande(client: &Client, e: &mut EtatApp, c: Commande) -> Result<Option<Bref
         if image {
             retour = Some(Bref::ImageEnregistree);
         }
-    }
-    if nom == "association.demarrer" {
-        e.association = Some(Association {
-            etape: EtapeAssociation::Attente,
-            code: texte(&reponse["code"]),
-            qr_svg: texte(&reponse["qr_svg"]),
-            expire_a: reponse["expire_a"].as_u64().ok_or("Code sans échéance.")?,
-            appareil: String::new(),
-            nouvel_essai_a: 0,
-        });
     }
     Ok(retour)
 }
@@ -950,9 +972,14 @@ fn ouvrir_bureau(association: bool, arriere_plan: bool, erreur_compte: bool) -> 
                     d.bureau(&etat);
                 }
                 ui.appliquer(&etat);
-                if associer && etat.pc == EtatPc::Pret && !etat.maj.obligatoire {
-                    ui.ouvrir_page(Page::Association);
+                if associer && etat.pc == EtatPc::Pret {
                     associer = false;
+                    if etat.session.is_none()
+                        && etat.appareils.is_empty()
+                        && etat.autorise(&Commande::PageOuverte(Page::Association))
+                    {
+                        ui.ouvrir_page(Page::Association);
+                    }
                 }
                 if let Some(b) = bref {
                     ui.bref(&b);
@@ -1277,11 +1304,46 @@ mod tests {
     }
 
     #[test]
+    fn association_incomplete_ou_refusee_ne_conserve_aucun_code() -> Result<(), String> {
+        let bon = json!({"code":"ABCD-EFGH-JKLM", "qr_svg":"<svg/>", "expire_a":123});
+        for cle in ["code", "qr_svg", "expire_a"] {
+            let mut incomplet = bon.clone();
+            incomplet[cle] = Value::Null;
+            assert_eq!(code_association(Some(&incomplet)), code_association(None));
+        }
+        let mut e = initial();
+        let mut v = vue_session(None);
+        e.association = Some(code_association(None));
+        v["association"] = json!({"etat":"aucune"});
+        actualiser(&mut e, &v)?;
+        assert_eq!(e.association, Some(code_association(None)));
+        for (etat, attendu) in [
+            ("appaire", EtapeAssociation::Reussie),
+            ("bloquee", EtapeAssociation::Bloquee),
+            ("expiree", EtapeAssociation::Expiree),
+            ("refusee", EtapeAssociation::Impossible),
+        ] {
+            e.association = Some(code_association(Some(&bon)));
+            v["association"] = json!({"etat":etat, "appareil":"Tablette"});
+            actualiser(&mut e, &v)?;
+            let a = e.association.as_ref().expect("état de la tentative");
+            assert_eq!(a.etape, attendu);
+            assert!(a.code.is_empty() && a.qr_svg.is_empty());
+        }
+        Ok(())
+    }
+
+    #[test]
     fn association_initiale_requiert_un_service_pret_et_une_liste_vide() {
         let mut v = json!({"ok":true,"id":1,"donnees":{"session":{"active":false},"moteur":{"etat":"pret"},"appareils":[],"mise_a_jour":{"obligatoire":false}}});
         assert!(proposer_association(&v));
         assert_eq!(suite_installation(&v, true), "premier-appareil");
         assert_eq!(suite_installation(&v, false), "termine");
+        for champ in ["mise_a_jour", "licence", "session"] {
+            let mut partiel = v.clone();
+            partiel["donnees"][champ] = json!({});
+            assert_eq!(suite_installation(&partiel, true), "termine");
+        }
         let mut protege = v.clone();
         protege["donnees"]["licence"] = json!({"autorise":false,"etat":"initiale"});
         protege["donnees"]["moteur"]["etat"] = json!("demarrage");

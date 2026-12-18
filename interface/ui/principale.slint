@@ -6,7 +6,7 @@ import { Rapports, CadreRapport } from "rapport.slint";
 import { Palette, Police, Mouvement } from "theme.slint";
 import { Foyer, Lueur, EtatFoyer, PetiteFlamme } from "foyer.slint";
 import { Icone, Icones } from "icones.slint";
-import { Surface, Bouton, BoutonIcone, StyleBouton, Ton, Carte, Ligne, LigneInterrupteur, TitreSection, Selecteur, MenuActions, ElementMenu, EnTete, Defilement, ChampTexte, Dialogue, Bref, Barre, Pastille } from "composants.slint";
+import { Surface, Bouton, BoutonIcone, StyleBouton, Ton, Carte, Ligne, LigneInterrupteur, TitreSection, Selecteur, MenuActions, ElementMenu, EnTete, Defilement, ChampTexte, Dialogue, Bref, Barre } from "composants.slint";
 import { Scene, BarreTitre } from "scene.slint";
 
 export enum Page { accueil, association, reglages, acces, licences }
@@ -53,7 +53,6 @@ export struct VueAssociation {
     // Appareil qui vient d'être associé
     appareil: string,
     // « 30 s » avant un nouveau code, après trop d'essais
-    attente: string,
 }
 
 export struct VueMaj {
@@ -161,7 +160,7 @@ component Heros inherits VerticalLayout {
         HorizontalLayout {
             alignment: center;
             Text {
-                text: detail;
+                text: aucun-appareil && pc.etat == EtatPc.pret ? @tr("Associez votre iPhone ou iPad sur le même réseau pour ouvrir votre bureau.") : detail;
                 font-family: Police.texte;
                 font-size: 14px;
                 color: Palette.second;
@@ -349,9 +348,9 @@ component Tuile inherits Rectangle {
         filet: Palette.sombre ? 0px : 1phx;
         bord: #127A4B.with-alpha(0.42);
     }
-    accessible-role: image;
-    accessible-label: @tr("QR code d'association");
-    if !Rapports.masquer && association.etape != EtapeAssociation.preparation: Image {
+    if !Rapports.masquer: Image {
+        accessible-role: image;
+        accessible-label: @tr("QR code d’association");
         width: parent.width * 0.9;
         height: self.width;
         source: association.qr;
@@ -378,7 +377,8 @@ component Tuile inherits Rectangle {
             }
         }
         Text {
-            text: association.etape == EtapeAssociation.preparation ? @tr("Préparation…") : association.etape == EtapeAssociation.connexion ? @tr("Association…") : association.etape == EtapeAssociation.expiree ? @tr("Code expiré") : association.etape == EtapeAssociation.bloquee ? @tr("Trop d'essais") : association.etape == EtapeAssociation.trop-ancienne ? @tr("Mettez à jour Accio PC sur l’appareil") : @tr("Association impossible");
+            text: association.etape == EtapeAssociation.preparation ? @tr("Préparation du code…") : association.etape == EtapeAssociation.connexion ? @tr("Association…") : association.etape == EtapeAssociation.expiree ? @tr("Code expiré") : association.etape == EtapeAssociation.bloquee ? @tr("Code annulé") : association.etape == EtapeAssociation.trop-ancienne ? @tr("Mise à jour nécessaire") : @tr("Association impossible");
+            accessible-role: text;
             font-family: Police.texte;
             font-size: 16px;
             font-weight: 600;
@@ -386,17 +386,10 @@ component Tuile inherits Rectangle {
             horizontal-alignment: center;
             wrap: word-wrap;
         }
-        if association.etape == EtapeAssociation.bloquee: Text {
-            text: @tr("Nouveau code dans {}", association.attente);
-            font-family: Police.texte;
-            font-size: 13px;
-            color: Palette.qr-texte.with-alpha(0.6);
-            horizontal-alignment: center;
-        }
-        if association.etape == EtapeAssociation.expiree || association.etape == EtapeAssociation.trop-ancienne || association.etape == EtapeAssociation.impossible: HorizontalLayout {
+        if association.etape == EtapeAssociation.expiree || association.etape == EtapeAssociation.bloquee || association.etape == EtapeAssociation.trop-ancienne || association.etape == EtapeAssociation.impossible: HorizontalLayout {
             alignment: center;
             Bouton {
-                texte: association.etape == EtapeAssociation.expiree ? @tr("Nouveau code") : association.etape == EtapeAssociation.trop-ancienne ? @tr("OK") : @tr("Réessayer");
+                texte: association.etape == EtapeAssociation.expiree || association.etape == EtapeAssociation.bloquee ? @tr("Nouveau code") : @tr("Réessayer");
                 petit: true;
                 sur-tuile: true;
                 clic => {
@@ -410,9 +403,10 @@ component Tuile inherits Rectangle {
 
 component Etapes inherits VerticalLayout {
     in property <VueAssociation> association;
-    in property <bool> code-visible;
-    spacing: 0px;
-    Text {
+    in property <bool> etroit;
+    in property <bool> compact;
+    spacing: compact ? 6px : 14px;
+    if !etroit: Text {
         text: @tr("Associer un appareil");
         font-family: Police.titre;
         font-size: 28px;
@@ -421,54 +415,58 @@ component Etapes inherits VerticalLayout {
         wrap: word-wrap;
         accessible-role: text;
     }
-    Rectangle {
-        height: 14px;
+    Text {
+        text: association.etape == EtapeAssociation.attente ? (compact ?
+            @tr("Dans Accio PC sur le même réseau, choisissez « Scanner le QR code » ou « Saisir le code ».") :
+            @tr("Sur votre iPhone ou iPad, ouvrez Accio PC et choisissez « Scanner le QR code ».")) :
+            association.etape == EtapeAssociation.preparation ? @tr("Connectez votre iPhone ou iPad au même réseau que ce PC.") :
+            association.etape == EtapeAssociation.connexion ? @tr("Laissez Accio PC ouvert sur les deux appareils.") :
+            association.etape == EtapeAssociation.expiree ? @tr("Générez un nouveau code sur ce PC pour reprendre l’association.") :
+            association.etape == EtapeAssociation.bloquee ? @tr("Trop de tentatives. Générez un nouveau code sur ce PC pour reprendre l’association.") :
+            association.etape == EtapeAssociation.trop-ancienne ? @tr("Mettez à jour Accio PC sur votre iPhone ou iPad, puis réessayez.") :
+            @tr("Le PC n’a pas pu créer le code. Vérifiez sa connexion au réseau, puis réessayez.");
+        font-family: Police.texte;
+        font-size: 15px;
+        color: Palette.texte;
+        horizontal-alignment: etroit ? center : left;
+        wrap: word-wrap;
+        accessible-role: text;
     }
-    for e[i] in [@tr("Ouvrez Accio PC sur l’iPhone ou l’iPad."), @tr("Sélectionnez « Ajouter un PC »."), @tr("Scannez le QR code.")]: HorizontalLayout {
-        spacing: 12px;
-        padding-bottom: 10px;
-        Pastille {
-            numero: i + 1;
+    if !compact && association.etape == EtapeAssociation.attente: Text {
+        text: @tr("Les deux appareils doivent être sur le même réseau.");
+        font-family: Police.texte;
+        font-size: 14px;
+        color: Palette.second;
+        horizontal-alignment: etroit ? center : left;
+        wrap: word-wrap;
+        accessible-role: text;
+    }
+    if association.etape == EtapeAssociation.attente && !Rapports.masquer: VerticalLayout {
+        spacing: 10px;
+        if !compact: Rectangle {
+            height: 1phx;
+            background: Palette.separateur;
+        }
+        if !compact: Text {
+            text: @tr("Sans caméra, choisissez « Saisir le code ».");
+            font-family: Police.texte;
+            font-size: 14px;
+            color: Palette.second;
+            horizontal-alignment: etroit ? center : left;
+            wrap: word-wrap;
+            accessible-role: text;
         }
         Text {
-            text: e;
-            font-family: Police.texte;
-            font-size: 15px;
+            text: association.code;
+            font-family: Police.code;
+            font-size: 26px;
+            font-weight: 600;
+            letter-spacing: 2px;
+            horizontal-alignment: etroit ? center : left;
             color: Palette.texte;
-            vertical-alignment: center;
-            wrap: word-wrap;
-            horizontal-stretch: 1;
+            accessible-role: text;
+            accessible-label: @tr("Code d’association : {}", association.code);
         }
-    }
-    Rectangle {
-        height: 16px;
-    }
-    Rectangle {
-        height: 1px;
-        background: Palette.separateur;
-    }
-    Rectangle {
-        height: 18px;
-    }
-    Text {
-        text: code-visible ? @tr("Code d’association manuelle") : association.etape == EtapeAssociation.expiree ? @tr("Demandez un nouveau code pour reprendre l’association.") : @tr("Le code manuel n’est pas disponible.");
-        wrap: word-wrap;
-        font-family: Police.texte;
-        font-size: 13px;
-        color: Palette.second;
-    }
-    Rectangle {
-        height: 6px;
-    }
-    if code-visible && !Rapports.masquer: Text {
-        text: code-visible && !Rapports.masquer ? association.code : "–––– –––– ––––";
-        font-family: Police.code;
-        font-size: 26px;
-        font-weight: 600;
-        letter-spacing: 2px;
-        color: code-visible && !Rapports.masquer ? Palette.texte : Palette.tertiaire;
-        accessible-role: text;
-        accessible-label: code-visible && !Rapports.masquer ? @tr("Code : {}", association.code) : @tr("Aucun code");
     }
 }
 
@@ -479,13 +477,17 @@ component PageAssociation inherits Rectangle {
     callback termine();
 
     property <bool> voilee: association.etape != EtapeAssociation.attente;
-    property <length> cote-tuile: min(320px, etroit ? root.width - 48px : (root.width - 160px) / 2);
+    property <bool> compact: etroit && root.height < 474px;
+    property <length> cote-tuile: min(320px, etroit ? min(root.width - 48px, max(208px, root.height - (compact ? 160px : 264px))) : (root.width - 160px) / 2);
 
     if association.etape == EtapeAssociation.reussie: VerticalLayout {
         Scene {
             foyer: EtatFoyer.allume;
             taille-foyer: 132px;
-            titre: Rapports.masquer ? @tr("Appareil associé") : @tr("{} associé", association.appareil);
+            titre: @tr("Appareil associé");
+            texte: Rapports.masquer || association.appareil == "" ?
+                @tr("Sur votre iPhone ou iPad, choisissez « Se connecter » pour ouvrir votre bureau.") :
+                @tr("Sur « {} », choisissez « Se connecter » pour ouvrir votre bureau.", association.appareil);
             action1: @tr("Terminé");
             clic1 => {
                 termine();
@@ -525,13 +527,13 @@ component PageAssociation inherits Rectangle {
             alignment: center;
             Etapes {
                 association: association;
-                code-visible: association.etape == EtapeAssociation.attente || association.etape == EtapeAssociation.connexion;
             }
         }
     }
     if association.etape != EtapeAssociation.reussie && etroit: Defilement {
         largeur-max: 420px;
-        marge-haut: 0px;
+        marge-haut: compact ? 8px : 16px;
+        marge-bas: compact ? 8px : 20px;
         HorizontalLayout {
             alignment: center;
             Tuile {
@@ -544,7 +546,7 @@ component PageAssociation inherits Rectangle {
             }
         }
         Text {
-            height: 40px;
+            height: root.voilee ? 18px : root.compact ? 30px : 40px;
             text: association.etape == EtapeAssociation.attente ? @tr("Valable encore {}", association.restant) : "";
             font-family: Police.texte;
             font-size: 13px;
@@ -554,7 +556,8 @@ component PageAssociation inherits Rectangle {
         }
         Etapes {
             association: association;
-            code-visible: association.etape == EtapeAssociation.attente || association.etape == EtapeAssociation.connexion;
+            etroit: true;
+            compact: root.compact;
         }
     }
 }
@@ -1028,6 +1031,7 @@ export component FenetrePrincipale inherits Window {
         }
         if !bloque && page == Page.association: VerticalLayout {
             EnTete {
+                titre: root.etroit && association.etape != EtapeAssociation.reussie ? @tr("Associer un appareil") : "";
                 revenir => {
                     aller(Page.accueil);
                 }

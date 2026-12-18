@@ -456,7 +456,10 @@ fn appliquer(f: &crate::FenetrePrincipale, cache: &Rc<RefCell<Cache>>, e: &c::Et
     if let Some(a) = &e.association {
         let qr = {
             let mut k = cache.borrow_mut();
-            if a.qr_svg.is_empty() || a.expire_a <= maintenant {
+            if a.etape != c::EtapeAssociation::Attente
+                || a.qr_svg.is_empty()
+                || a.expire_a <= maintenant
+            {
                 k.qr_svg.clear();
                 k.qr = Image::default();
             } else if k.qr_svg != a.qr_svg {
@@ -489,9 +492,6 @@ fn appliquer(f: &crate::FenetrePrincipale, cache: &Rc<RefCell<Cache>>, e: &c::Et
             },
             restant: s(textes::restant(a.expire_a.saturating_sub(maintenant))),
             appareil: s(&a.appareil),
-            attente: s(textes::attente(
-                a.nouvel_essai_a.saturating_sub(maintenant).max(1),
-            )),
         });
     } else {
         let mut k = cache.borrow_mut();

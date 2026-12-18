@@ -65,7 +65,7 @@ export component PageActivation inherits Rectangle {
         etat == "profil" ? @tr("Windows ne peut pas lire la licence enregistrée. Conservez les données de l’application et signalez le problème.") :
         etat == "configuration" ? @tr("Cette version ne peut pas vérifier votre licence. Signalez le problème pour obtenir une version compatible.") :
         etat == "signature" ? @tr("Accio PC n’a pas pu confirmer l’authenticité de la réponse. L’accès reste bloqué. Réessayez plus tard.") :
-        @tr("Saisissez le code reçu avec votre licence. L’activation nécessite une connexion Internet.");
+        @tr("Connectez ce PC à Internet pour vérifier votre code de licence.");
     property <bool> possible: !attente && (!saisie || (format.complet && !refuse));
     property <string> action: incident ? @tr("Préparer un rapport") :
         renouvellement ? @tr("Vérifier le renouvellement") :

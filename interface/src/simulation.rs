@@ -110,7 +110,6 @@ fn association(etape: EtapeAssociation) -> Association {
         code: "K7F2-9QXM-4TRD".into(),
         expire_a: MAINTENANT + 272,
         appareil: "iPhone 15 Pro Max".into(),
-        nouvel_essai_a: MAINTENANT + 30,
     }
 }
 
@@ -828,6 +827,35 @@ pub fn scenarios() -> Vec<Scenario> {
         assoc(EtapeAssociation::Attente),
     );
 
+    p(
+        "a11-compact",
+        false,
+        420.0,
+        440.0,
+        assoc(EtapeAssociation::Attente),
+    );
+    p(
+        "a12-paysage",
+        true,
+        760.0,
+        440.0,
+        assoc(EtapeAssociation::Attente),
+    );
+    p(
+        "a13-annule",
+        true,
+        420.0,
+        520.0,
+        assoc(EtapeAssociation::Bloquee),
+    );
+    p(
+        "a14-associe",
+        false,
+        420.0,
+        520.0,
+        assoc(EtapeAssociation::Reussie),
+    );
+
     let reglages = |etat| page(etat, crate::Page::Reglages);
     for (nom, etat, fin, limite) in [
         ("licence-permanente", "active", None, None),
@@ -1138,7 +1166,6 @@ impl SimulationApp {
         let maintenant = crate::horloge::maintenant();
         self.etat.borrow_mut().association = Some(Association {
             expire_a: maintenant + 300,
-            nouvel_essai_a: maintenant,
             ..association(EtapeAssociation::Preparation)
         });
         self.publier();

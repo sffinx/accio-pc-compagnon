@@ -1,0 +1,101 @@
+<!doctype html>
+<html lang="fr">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="referrer" content="no-referrer">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
+<title>Première connexion · Accio PC</title>
+<style>
+* { box-sizing:border-box }
+:root { color-scheme:dark; --fond:#0f1512; --texte:#f5faf7; --second:#b8c5bf;
+  --accent:#43d58f; --encre:#071710; --trait:#8be8b92e; --lueur:#14b97825; --surface:#88f5c209 }
+@media(prefers-color-scheme:light) {
+  :root { color-scheme:light; --fond:#f7faf8; --texte:#101b15; --second:#486058;
+    --accent:#007349; --encre:white; --trait:#19543c30; --lueur:#30df8b1f; --surface:#17503605 }
+}
+body { margin:0; color:var(--texte); font:1rem/1.5 system-ui,sans-serif;
+  background:radial-gradient(ellipse 32rem 23rem at center 4rem,var(--lueur),transparent) no-repeat,var(--fond) }
+main { width:min(100% - 2.5rem,47rem); margin:0 auto 3rem }
+header { text-align:center; margin:clamp(1.6rem,6vh,4rem) 0 2rem }
+svg { display:block; margin:auto; width:4.5rem; height:4.5rem }
+h1,h2,p { margin:0; text-wrap:pretty }
+h1 { margin:.65rem 0; font-size:clamp(1.8rem,5vw,2.4rem); line-height:1.15; letter-spacing:-.03em }
+h2 { font-size:1.25rem; font-weight:600 }
+p,small { color:var(--second) }
+header p { max-width:32rem; margin:auto }
+section { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(18rem,100%),1fr)); gap:1rem }
+article { background:var(--surface); padding:1.4rem; border:1px solid var(--trait); border-radius:1.35rem;
+  display:flex; flex-direction:column; align-items:flex-start }
+article p { margin:.8rem 0 1.4rem; flex:1 }
+a,summary { color:var(--accent); text-underline-offset:.18em }
+a:focus-visible,summary:focus-visible { outline:3px solid var(--accent); outline-offset:4px }
+.action { text-decoration:none; padding:.7rem 1.3rem; border-radius:3rem; font-weight:600;
+  color:var(--encre); background:var(--accent); text-align:center }
+.action:hover { background:color-mix(in srgb,var(--accent),var(--texte) 12%) }
+.action:active { background:color-mix(in srgb,var(--accent),var(--fond) 12%) }
+.suite { margin:2rem .25rem 1.3rem }
+ol { padding-left:1.45rem; margin:.75rem 0 }
+li { padding:.28rem .4rem }
+li::marker { color:var(--accent); font-weight:600 }
+details { border-top:1px solid var(--trait) }
+summary { padding:1rem .25rem; cursor:pointer; font-weight:500 }
+details p { margin:0 .25rem 1rem }
+code { display:block; font-size:.94rem; padding:.7rem; margin-top:.7rem; background:var(--surface);
+  color:var(--texte); border-radius:.6rem; user-select:all; -webkit-user-select:all; overflow-wrap:anywhere }
+@media(max-width:40rem) { .action { width:100%; padding-inline:.65rem } header { margin-bottom:1.4rem } }
+@media(hover:none) and (pointer:coarse) { article:last-child { order:-1 } }
+</style>
+<main>
+<header>
+  <svg aria-hidden="true" viewBox="180 190 664 664">
+    <path d="M300 790V500A212 212 0 0 1 724 500V790M244 790H780" fill="none" stroke="#64736b" stroke-width="56" stroke-linecap="round"/>
+    <g transform="translate(512 740) scale(.8) translate(-512 -740)">
+      <path d="M512 330C556 410 636 456 636 580C636 672 580 740 512 740C444 740 388 672 388 580C388 500 428 466 452 418C464 470 486 494 504 496C494 444 488 386 512 330Z" fill="#25d086"/>
+      <path d="M512 500C540 546 572 572 572 630C572 680 545 712 512 712C479 712 452 680 452 632C452 588 486 560 512 500Z" fill="#c5fada"/>
+    </g>
+  </svg>
+  <h1>Premiers pas avec Accio PC</h1>
+  <p>Pour la première connexion, utilisez le même réseau sur les deux appareils. Le PC peut rester connecté par câble.</p>
+</header>
+<section aria-label="Installation">
+  <article>
+    <h2>Sur le PC</h2>
+    <small>Windows 11 · x64 · {{version}}</small>
+    <p>Ouvrez le fichier téléchargé et suivez les étapes d’installation. Si un code de licence est demandé, saisissez-le sur le PC.</p>
+    <a class="action" href="./{{fichier}}" download>Télécharger pour Windows</a>
+  </article>
+  <article>
+    <h2>Sur l’iPhone ou l’iPad</h2>
+    <small>iOS ou iPadOS 17 et versions ultérieures</small>
+    <p>Ouvrez cette page sur votre iPhone ou iPad. Ajoutez la source Accio PC à SideStore, puis installez l’app.</p>
+    <a class="action" href="sidestore://source?url=https%3A%2F%2Fgithub.com%2Fsffinx%2Faccio-pc-ios%2Freleases%2Fdownload%2Flatest%2Fsource.json">Ajouter à SideStore</a>
+  </article>
+</section>
+<div class="suite">
+  <h2>Ouvrir votre bureau</h2>
+  <ol>
+    <li>Sur le PC, choisissez <strong>Associer un appareil</strong>.</li>
+    <li>Dans l’app, choisissez <strong>Scanner le QR code</strong> ou <strong>Saisir le code</strong>. Le code d’association à 12 caractères apparaît sur le PC.</li>
+    <li>Vérifiez le nom du PC, puis choisissez <strong>Se connecter</strong>. Vous pouvez alors ouvrir un jeu depuis le bureau Windows.</li>
+  </ol>
+</div>
+<details>
+  <summary>SideStore ne s’ouvre pas</summary>
+  <p>Vérifiez que <a href="https://docs.sidestore.io/">SideStore est installé</a>. Pour ajouter la source manuellement, copiez cette adresse dans SideStore.
+    <code>https://github.com/sffinx/accio-pc-ios/releases/download/latest/source.json</code>
+  </p>
+</details>
+<details>
+  <summary>Le PC reste introuvable</summary>
+  <p>Vérifiez que l’app a accès au réseau local dans les réglages de l’iPhone ou de l’iPad. Évitez les réseaux invités qui isolent les appareils. Si le code a expiré, choisissez <strong>Nouveau code</strong> sur le PC.</p>
+</details>
+<details>
+  <summary>Se connecter hors de chez soi</summary>
+  <p>Après l’association, activez <strong>Accès partout</strong> sur les deux appareils avec le même compte. Le PC doit rester allumé et connecté à Internet.</p>
+</details>
+<details>
+  <summary>Vérifier le téléchargement Windows</summary>
+  <p>Empreinte SHA-256 de l’installateur<code>{{sha256}}</code></p>
+</details>
+</main>
+</html>

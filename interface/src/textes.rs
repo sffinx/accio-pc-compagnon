@@ -104,15 +104,6 @@ pub fn restant(secondes: u64) -> String {
     format!("{}:{:02}", secondes / 60, secondes % 60)
 }
 
-/// « 30 s », « 2 min »
-pub fn attente(secondes: u64) -> String {
-    if secondes < 60 {
-        format!("{secondes} s")
-    } else {
-        format!("{} min", secondes.div_ceil(60))
-    }
-}
-
 /// Code manuel lisible : « ABCD-EFGH-JKLM » devient « ABCD EFGH JKLM »
 pub fn code_manuel(code: &str) -> String {
     code.replace('-', " ")
@@ -349,8 +340,6 @@ mod essais {
         assert_eq!(taille(2048 * 1024 * 1024), "2 Go");
         assert_eq!(restant(272), "4:32");
         assert_eq!(restant(9), "0:09");
-        assert_eq!(attente(30), "30 s");
-        assert_eq!(attente(61), "2 min");
         assert_eq!(code_manuel("K7F2-9QXM-4TRD"), "K7F2 9QXM 4TRD");
     }
 

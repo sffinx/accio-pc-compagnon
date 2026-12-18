@@ -3,12 +3,20 @@
 param(
     [Parameter(Mandatory)][string]$Paquet,
     [Parameter(Mandatory)][string]$Verificateur,
-    [Parameter(Mandatory)][string]$Destination
+    [Parameter(Mandatory)][string]$Destination,
+    [switch]$AvecPage
 )
 $ErrorActionPreference = 'Stop'
 $racine = (Get-Item -LiteralPath $Paquet).FullName
 $sortie = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($Destination)
 if (Test-Path -LiteralPath $sortie) { throw 'La destination existe déjà.' }
+if ($AvecPage) {
+    $page = [IO.Path]::ChangeExtension($sortie, '.html')
+    if ([IO.Path]::GetExtension($sortie) -ine '.exe' -or (Test-Path -LiteralPath $page)) {
+        throw 'Choisissez un nouveau nom de fichier .exe dont la page .html est aussi disponible.'
+    }
+    $modele = Get-Content -LiteralPath (Join-Path $PSScriptRoot 'alpha/premiere-connexion.html') -Raw
+}
 & (Get-Item -LiteralPath $Verificateur).FullName verifier-paquet $racine
 if ($LASTEXITCODE) { throw 'Le paquet doit être authentifié avant compilation.' }
 $m = Get-Content -LiteralPath (Join-Path $racine 'manifeste.json') -Raw | ConvertFrom-Json
@@ -108,7 +116,14 @@ try {
     if ((Get-AuthenticodeSignature -LiteralPath $exe).SignerCertificate.Thumbprint -ne $cert.Thumbprint) { throw 'Signataire de livraison incohérent.' }
     $null = & (Join-Path $PSScriptRoot 'verifier-noms.ps1') -Chemins $fin,$exe
     [IO.File]::Copy($exe, $sortie, $false)
-    Get-FileHash -LiteralPath $sortie
+    $empreinte = Get-FileHash -LiteralPath $sortie -Algorithm SHA256
+    if ($AvecPage) {
+        $nom = [Uri]::EscapeDataString([IO.Path]::GetFileName($sortie))
+        $html = $modele.Replace('{{fichier}}', $nom).Replace('{{version}}', $version.ToString(3)).Replace('{{sha256}}', $empreinte.Hash)
+        $flux = [IO.File]::Open($page, 'CreateNew', 'Write', 'None')
+        try { $flux.Write([Text.Encoding]::UTF8.GetBytes($html)) } finally { $flux.Dispose() }
+    }
+    $empreinte
 } finally {
     if ($cert) { $cert.Dispose() }
     if ($rsa) { $rsa.Dispose() }
