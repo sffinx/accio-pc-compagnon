@@ -17,7 +17,7 @@ export enum TypeAppareil { telephone, tablette }
 export enum EtapeAssociation { preparation, attente, connexion, reussie, expiree, bloquee, trop-ancienne, impossible }
 export enum EtatMaj { a-jour, recherche, disponible, telechargement, installation, apres-session, erreur, hors-ligne }
 export enum Reglage { demarrer-avec-windows, icone-notification, apparence, ecran, qualite, maj-auto, protection }
-export enum Confirmation { aucune, retirer, renommer-appareil, renommer-pc, reinitialiser, deconnecter, rapport, protection }
+export enum Confirmation { aucune, retirer, renommer-appareil, renommer-pc, reinitialiser, deconnecter, rapport, protection, quitter }
 
 export struct Appareil {
     id: string,
@@ -883,6 +883,9 @@ export component FenetrePrincipale inherits Window {
     in-out property <string> bref;
     // Confirmation ouverte ; le moteur peut aussi en ouvrir une (rapport depuis l'icône de notification)
     in-out property <Confirmation> confirmation: Confirmation.aucune;
+    in-out property <bool> sortie-en-cours;
+    in-out property <bool> sortie-impossible;
+    callback quitter(bool, string);
     in-out property <int> cible: -1;
     in property <bool> barre-simulee: false;
 
@@ -938,7 +941,7 @@ export component FenetrePrincipale inherits Window {
     property <bool> etroit: root.width < 760px;
     property <bool> blocage-maj: maj.obligatoire || maj.etat == EtatMaj.installation;
     property <bool> bloque: blocage-maj || activation-requise;
-    changed bloque => { if bloque { confirmation = Confirmation.aucune; page = Page.accueil; } }
+    changed bloque => { if bloque { if confirmation != Confirmation.quitter { confirmation = Confirmation.aucune; } page = Page.accueil; } }
     in-out property <string> saisie;
     property <string> dernier-bref;
     changed bref => {
@@ -1213,6 +1216,38 @@ export component FenetrePrincipale inherits Window {
         }
 
         // Confirmations
+        if confirmation == Confirmation.quitter: Dialogue {
+            property <bool> session: pc.etat == EtatPc.session;
+            titre: sortie-en-cours ? @tr("Fermeture en cours…") :
+                sortie-impossible ? @tr("Fermeture non confirmée") : @tr("Quitter Accio PC ?");
+            texte: sortie-en-cours ? @tr("Vérification de la fin de session…") :
+                sortie-impossible ? @tr("La session est peut-être encore active. Vérifiez la connexion au PC avant de réessayer.") :
+                self.session ? (pc.session == "" || Rapports.masquer ?
+                    @tr("La session à distance prendra fin. Les appareils associés pourront se reconnecter.") :
+                    @tr("La session sur « {} » prendra fin. Les appareils associés pourront se reconnecter.", pc.session)) :
+                pc.etat == EtatPc.pret ? @tr("Les appareils associés pourront toujours se connecter à ce PC.") :
+                pc.etat == EtatPc.pause ? @tr("Les connexions resteront en pause.") :
+                @tr("Accio PC vérifiera qu’aucune session n’est en cours avant de quitter.");
+            action: sortie-en-cours ? @tr("Fermeture…") : self.session ? @tr("Terminer et quitter") :
+                sortie-impossible ? @tr("Réessayer") : @tr("Quitter");
+            style-action: self.session ? StyleBouton.danger : StyleBouton.principal;
+            action-active: !sortie-en-cours && !fermeture;
+            annulable: !sortie-en-cours;
+            init => { self.focus(); }
+            valider => {
+                if !sortie-en-cours && !fermeture {
+                    sortie-en-cours = true;
+                    sortie-impossible = false;
+                    root.quitter(self.session, pc.session);
+                }
+            }
+            fermer => {
+                if !sortie-en-cours {
+                    sortie-impossible = false;
+                    confirmation = Confirmation.aucune;
+                }
+            }
+        }
         if !bloque && confirmation == Confirmation.protection: Dialogue {
             titre: reglages.protection ? @tr("Retirer la politique Accio PC ?") : @tr("Autoriser Accio PC avec App Control ?");
             texte: reglages.protection ? @tr("Seule la politique d’Accio PC sera retirée pour tous les utilisateurs.") : @tr("Cette règle facultative autorise les composants vérifiés de la version alpha. Elle concerne tous les utilisateurs, peut bloquer d’autres logiciels et reste active après redémarrage. Elle ne modifie pas Smart App Control.");

@@ -420,6 +420,52 @@ fn etat_politique(client: &Client, e: &mut EtatApp) -> Option<bool> {
     None
 }
 
+// Le canal abonné peut annoncer la restauration du bureau avant ou après la réponse.
+// Une perte de connexion ne constitue jamais une confirmation de fin.
+fn preparer_sortie(
+    e: &mut EtatApp,
+    en_session: bool,
+    appareil: &str,
+    mut requete: impl FnMut(&mut EtatApp, &str) -> Result<Value, String>,
+) -> Result<(), String> {
+    let v = requete(e, "etat")?;
+    actualiser(e, &v)?;
+    if e.maj.etat == EtatMaj::Installation {
+        return Err("Mise à jour en cours.".into());
+    }
+    if e.pc != EtatPc::Session {
+        return Ok(());
+    }
+    if !en_session || e.session.as_deref().unwrap_or_default() != appareil {
+        return Err("La session a changé.".into());
+    }
+    requete(e, "session.terminer")?;
+    let v = requete(e, "etat")?;
+    actualiser(e, &v)
+}
+
+fn attendre_fin(
+    e: &mut EtatApp,
+    appareil: &str,
+    mut recevoir: impl FnMut(Duration) -> Result<Option<Value>, String>,
+) -> Result<(), String> {
+    let debut = Instant::now();
+    while e.pc == EtatPc::Session {
+        if e.session.as_deref().unwrap_or_default() != appareil {
+            return Err("Une autre session est en cours.".into());
+        }
+        let reste = Duration::from_secs(30).saturating_sub(debut.elapsed());
+        if reste.is_zero() {
+            return Err("Fin de session non confirmée.".into());
+        }
+        let v = recevoir(reste)?
+            .filter(|m| m["evenement"] == "etat")
+            .ok_or("Fin de session non confirmée.")?;
+        actualiser(e, &v)?;
+    }
+    Ok(())
+}
+
 fn commande(client: &Client, e: &mut EtatApp, c: Commande) -> Result<Option<Bref>, String> {
     use Commande::*;
     if !e.autorise(&c) {
@@ -466,6 +512,17 @@ fn commande(client: &Client, e: &mut EtatApp, c: Commande) -> Result<Option<Bref
             ("appareils.retirer", json!({"id":id}))
         }
         TerminerSession => ("session.terminer", json!({})),
+        Quitter {
+            en_session,
+            appareil,
+        } => {
+            preparer_sortie(e, en_session, &appareil, |etat, nom| {
+                demander(client, etat, nom, json!({}))
+            })?;
+            attendre_fin(e, &appareil, |reste| client.recevoir(reste))?;
+            slint::quit_event_loop().map_err(|e| e.to_string())?;
+            return Ok(None);
+        }
         MettreEnPause if e.pc == EtatPc::Pret => {
             ("reglages.ecrire", json!({"cle":"pause","valeur":true}))
         }
@@ -715,7 +772,9 @@ fn suivre(
                                     }
                                     Commande::EnvoyerRapport => Bref::RapportImpossible,
                                     Commande::Reparer => Bref::ReparationImpossible,
-                                    Commande::TerminerSession => Bref::FinImpossible,
+                                    Commande::TerminerSession | Commande::Quitter { .. } => {
+                                        Bref::FinImpossible
+                                    }
                                     Commande::ActiverAcces
                                     | Commande::ProlongerAcces
                                     | Commande::DeconnecterAcces => Bref::AccesImpossible,
@@ -930,6 +989,12 @@ fn ouvrir_bureau(association: bool, arriere_plan: bool, erreur_compte: bool) -> 
                 }
             }
             let (rappel, demande_association) = instance.demandes();
+            if icone.demande_quitter() && !statut.installation && !ui.fenetre.get_sortie_en_cours()
+            {
+                masquer = false;
+                ui.fenetre.set_sortie_impossible(false);
+                ui.fenetre.set_confirmation(crate::Confirmation::Quitter);
+            }
             let demande_association = icone.demande_association() || demande_association;
             if let Some(pause) = icone.demande_pause()
                 && !statut.bloque()
@@ -981,6 +1046,79 @@ fn ouvrir_bureau(association: bool, arriere_plan: bool, erreur_compte: bool) -> 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn vue_session(appareil: Option<&str>) -> Value {
+        json!({"session":{"active":appareil.is_some(),"appareil":appareil},
+            "moteur":{"etat":if appareil.is_some() {"en_session"} else {"pret"}},
+            "appareils":[],"mise_a_jour":{"obligatoire":false}})
+    }
+
+    #[test]
+    fn quitter_verifie_la_session_avant_et_apres_la_commande() -> Result<(), String> {
+        let mut e = initial();
+        let mut appels = Vec::new();
+        preparer_sortie(&mut e, true, "Téléphone", |_, nom| {
+            appels.push(nom.to_owned());
+            Ok(match appels.len() {
+                1 => vue_session(Some("Téléphone")),
+                2 => json!({}),
+                _ => vue_session(None),
+            })
+        })?;
+        assert_eq!(appels, ["etat", "session.terminer", "etat"]);
+        assert_eq!(e.pc, EtatPc::Pret);
+        for active in [false, true] {
+            preparer_sortie(&mut e, active, "Téléphone", |_, nom| {
+                assert_eq!(nom, "etat");
+                Ok(vue_session(None))
+            })?;
+            assert!(
+                preparer_sortie(&mut e, active, "Téléphone", |_, nom| {
+                    assert_eq!(nom, "etat");
+                    Ok(vue_session(Some("Tablette")))
+                })
+                .is_err()
+            );
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn quitter_ne_prend_pas_un_accuse_pour_une_fin_de_session() {
+        for panne in [Some(1), Some(2), Some(3), None] {
+            let mut e = initial();
+            let mut appel = 0;
+            let resultat = preparer_sortie(&mut e, true, "Téléphone", |_, _| {
+                appel += 1;
+                if Some(appel) == panne {
+                    return Err("Canal interrompu".into());
+                }
+                Ok(vue_session(Some("Téléphone")))
+            });
+            assert_eq!(resultat.is_err(), panne.is_some());
+            if panne.is_none() {
+                assert_eq!(e.pc, EtatPc::Session);
+            }
+        }
+    }
+
+    #[test]
+    fn quitter_attend_un_etat_explicite_de_fin_sur_le_canal() -> Result<(), String> {
+        let mut e = initial();
+        actualiser(&mut e, &vue_session(Some("Téléphone")))?;
+        assert!(attendre_fin(&mut e, "Téléphone", |_| Ok(None)).is_err());
+        assert!(attendre_fin(&mut e, "Téléphone", |_| Err("Canal fermé".into())).is_err());
+        assert!(attendre_fin(&mut e, "Tablette", |_| panic!("Aucune attente")).is_err());
+        let mut messages = [Some("Téléphone"), None].into_iter();
+        attendre_fin(&mut e, "Téléphone", |_| {
+            let mut v = vue_session(messages.next().expect("Deux messages attendus"));
+            v["evenement"] = json!("etat");
+            Ok(Some(v))
+        })?;
+        assert_eq!(messages.len(), 0);
+        assert_eq!(e.pc, EtatPc::Pret);
+        Ok(())
+    }
 
     #[test]
     fn coupure_attendue_puis_nouvelle_version_sans_fausse_panne() -> Result<(), String> {

@@ -1,4 +1,5 @@
 //! Installation de l'exécutable pour le compte connecté, indépendante du service.
+mod raccourci;
 use crate::mises_a_jour::PaquetVerifie;
 use std::io::Read;
 use std::os::windows::fs::OpenOptionsExt;
@@ -455,7 +456,9 @@ pub fn synchroniser_bureau(sequence: u64) -> Result<PathBuf, String> {
     if std::env::current_exe().map_err(|e| e.to_string())? != source.join(BUREAU) {
         return Err("Seul le bureau de la version active peut terminer la mise à jour.".into());
     }
-    synchroniser_compte(&racine, &source, sequence)
+    let bureau = synchroniser_compte(&racine, &source, sequence)?;
+    raccourci::menu(&bureau, true)?;
+    Ok(bureau)
 }
 
 fn synchroniser_compte(racine: &Path, source: &Path, sequence: u64) -> Result<PathBuf, String> {
@@ -477,14 +480,25 @@ pub fn executer(installer: bool) -> Result<(), String> {
         return Err("Lancez cette commande depuis la session utilisateur sans élévation.".into());
     }
     let racine = super::dossiers::connu(&FOLDERID_LocalAppData)?;
+    let bureau = racine.join(DOSSIER).join(COMPOSANTS).join(BUREAU);
     if installer {
         let source =
             std::env::current_exe().map_err(|e| format!("Emplacement du compagnon : {e}"))?;
         let dossier = source.parent().ok_or("Emplacement du compagnon inconnu.")?;
         let paquet = PaquetVerifie::composants_compte(dossier)?;
-        installer_dans(&racine, &source, Some(&paquet))
+        installer_dans(&racine, &source, Some(&paquet))?;
+        if paquet
+            .manifeste()
+            .fichiers
+            .iter()
+            .any(|f| f.chemin == BUREAU)
+        {
+            raccourci::menu(&bureau, true)?;
+        }
+        Ok(())
     } else {
-        retirer_de(&racine)
+        retirer_de(&racine)?;
+        raccourci::menu(&bureau, false)
     }
 }
 

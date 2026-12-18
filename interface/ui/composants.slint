@@ -780,6 +780,7 @@ export component Dialogue inherits Rectangle {
     in property <StyleBouton> style-action: StyleBouton.principal;
     in property <bool> action-active: true;
     in property <string> annuler: @tr("Annuler");
+    in property <bool> annulable: true;
     callback valider();
     callback fermer();
     background: Palette.voile;
@@ -840,7 +841,7 @@ export component Dialogue inherits Rectangle {
                         valider();
                     }
                 }
-                Bouton {
+                if root.annulable: Bouton {
                     texte: annuler;
                     style: StyleBouton.simple;
                     clic => {

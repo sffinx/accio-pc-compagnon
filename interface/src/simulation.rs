@@ -1184,7 +1184,7 @@ impl Moteur for MoteurSimule {
                 s.publier();
             }
             Commande::NouveauCode => s.nouvelle_association(),
-            Commande::TerminerSession => {
+            Commande::TerminerSession | Commande::Quitter { .. } => {
                 {
                     let mut e = s.etat.borrow_mut();
                     e.pc = EtatPc::Pret;

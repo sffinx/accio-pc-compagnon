@@ -210,6 +210,10 @@ pub enum Commande {
     ActiverLicence(CodeLicence),
     NouveauCode,
     TerminerSession,
+    Quitter {
+        en_session: bool,
+        appareil: String,
+    },
     MettreEnPause,
     Reprendre,
     Reparer,
@@ -288,6 +292,7 @@ impl EtatApp {
                     | Commande::EnvoyerRapport
                     | Commande::Desinstaller
                     | Commande::TerminerSession
+                    | Commande::Quitter { .. }
                     | Commande::Reparer
             )
         {
@@ -329,6 +334,7 @@ impl EtatApp {
                     | Commande::EnvoyerRapport
                     | Commande::Desinstaller
                     | Commande::TerminerSession
+                    | Commande::Quitter { .. }
             )
     }
 }

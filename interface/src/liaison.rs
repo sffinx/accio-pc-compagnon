@@ -75,10 +75,13 @@ impl Interface {
 
     /// Nouvel état publié par le moteur
     pub fn appliquer(&self, etat: &c::EtatApp) {
-        if (etat.maj.obligatoire || etat.maj.etat == c::EtatMaj::Installation)
+        if (etat.maj.etat == c::EtatMaj::Installation
+            || (etat.maj.obligatoire
+                && self.fenetre.get_confirmation() != crate::Confirmation::Quitter))
             && self.fenetre.get_confirmation() != crate::Confirmation::Rapport
         {
             self.fenetre.set_confirmation(crate::Confirmation::Aucune);
+            self.fenetre.set_sortie_en_cours(false);
         }
         if etat.pc != c::EtatPc::Session {
             self.fenetre.set_fermeture(false);
@@ -93,6 +96,11 @@ impl Interface {
             c::Bref::FinImpossible | c::Bref::ServiceOccupe | c::Bref::ServiceIndisponible
         ) {
             self.fenetre.set_fermeture(false);
+            if self.fenetre.get_sortie_en_cours() {
+                self.fenetre.set_sortie_en_cours(false);
+                self.fenetre.set_sortie_impossible(true);
+                return;
+            }
         }
         if matches!(
             b,
@@ -225,6 +233,15 @@ fn brancher(f: &crate::FenetrePrincipale, m: Rc<dyn Moteur>, cache: Rc<RefCell<C
     }
     simple!(on_nouveau_code, Commande::NouveauCode);
     simple!(on_terminer_session, Commande::TerminerSession);
+    {
+        let e = e.clone();
+        f.on_quitter(move |en_session, appareil| {
+            e(Commande::Quitter {
+                en_session,
+                appareil: appareil.into(),
+            });
+        });
+    }
     simple!(on_reprendre, Commande::Reprendre);
     simple!(on_reparer, Commande::Reparer);
     simple!(on_envoyer_rapport, Commande::EnvoyerRapport);

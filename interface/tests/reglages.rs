@@ -55,6 +55,41 @@ fn reglages_reels_du_bureau() -> Result<(), String> {
     assert!(actions.0.take().is_empty());
     ui.bref(&accio_pc_interface::contrat::Bref::FinImpossible);
     assert!(!ui.fenetre.get_fermeture());
+    ui.fenetre.set_bref("".into());
+    ui.fenetre.set_confirmation(Confirmation::Quitter);
+    rendu.avancer(Duration::from_millis(300));
+    if let Some(d) = std::env::var_os("ACCIO_APERCUS") {
+        rendu.photographier(
+            430.,
+            679.,
+            1.,
+            &std::path::PathBuf::from(d).join("quitter.png"),
+        )?;
+    }
+    assert!(actions.0.take().is_empty());
+    clic(330., 386.);
+    assert_eq!(ui.fenetre.get_confirmation(), Confirmation::Aucune);
+    assert!(actions.0.take().is_empty());
+    ui.fenetre.set_confirmation(Confirmation::Quitter);
+    rendu.avancer(Duration::from_millis(300));
+    clic(192., 386.);
+    assert_eq!(
+        actions.0.take(),
+        [Commande::Quitter {
+            en_session: true,
+            appareil: "iPhone".into()
+        }]
+    );
+    assert!(ui.fenetre.get_sortie_en_cours());
+    clic(192., 386.);
+    clic(10., 10.);
+    assert_eq!(ui.fenetre.get_confirmation(), Confirmation::Quitter);
+    assert!(actions.0.take().is_empty());
+    ui.bref(&accio_pc_interface::contrat::Bref::FinImpossible);
+    assert!(ui.fenetre.get_sortie_impossible());
+    assert!(!ui.fenetre.get_sortie_en_cours());
+    clic(10., 10.);
+    assert_eq!(ui.fenetre.get_confirmation(), Confirmation::Aucune);
     clic(126., 570.);
     assert_eq!(actions.0.take(), [Commande::PageOuverte(Page::Acces)]);
     assert_eq!(ui.fenetre.get_page(), accio_pc_interface::Page::Acces);

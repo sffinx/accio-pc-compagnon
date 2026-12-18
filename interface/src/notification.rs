@@ -13,7 +13,7 @@ pub(super) struct Statut {
     pub pc: EtatPc,
     pub obligatoire: bool,
     pub actif: bool,
-    installation: bool,
+    pub installation: bool,
 }
 
 impl Statut {
@@ -57,6 +57,7 @@ thread_local! {
     static RECREER: Cell<bool> = const {Cell::new(false)};
     static MASQUABLE: Cell<bool> = const {Cell::new(false)};
     static REGLAGES: Cell<bool> = const {Cell::new(false)};
+    static QUITTER: Cell<bool> = const {Cell::new(false)};
     static ASSOCIATION: Cell<bool> = const { Cell::new(false) };
     static PAUSE: Cell<Option<bool>> = const { Cell::new(None) };
     static STATUT: Cell<Option<Statut>> = const {Cell::new(None)};
@@ -168,6 +169,10 @@ impl Icone {
 
     pub fn demande_pause(&self) -> Option<bool> {
         PAUSE.replace(None)
+    }
+
+    pub fn demande_quitter(&self) -> bool {
+        QUITTER.replace(false)
     }
 
     pub fn demande_reglages(&self) -> bool {
@@ -291,7 +296,9 @@ unsafe extern "system" fn message(
                         }
                     }
                     let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
-                    let _ = AppendMenuW(menu, MF_STRING, 3, w!("Quitter"));
+                    if !statut.installation {
+                        let _ = AppendMenuW(menu, MF_STRING, 3, w!("Quitter Accio PC…"));
+                    }
                     let mut p = POINT::default();
                     let _ = GetCursorPos(&mut p);
                     let _ = SetForegroundWindow(hwnd);
@@ -310,7 +317,7 @@ unsafe extern "system" fn message(
                 }
                 _ => 0,
             };
-            if choix == 1 || choix == 2 {
+            if matches!(choix, 1..=3) {
                 let _ = ShowWindow(hwnd, SW_RESTORE);
                 let _ = SetForegroundWindow(hwnd);
                 if choix == 2 {
@@ -324,7 +331,7 @@ unsafe extern "system" fn message(
                 PAUSE.set(Some(choix == 5));
             }
             if choix == 3 {
-                let _ = slint::quit_event_loop();
+                QUITTER.set(true);
             }
             return LRESULT(0);
         }
