@@ -69,6 +69,8 @@ export struct VueInstallation {
     session: string,
     // Réinstallation : des appareils sont déjà associés, pas besoin de l'association
     proposer-association: bool,
+    avec-activation: bool,
+    activation-requise: bool,
     rapport-envoye: bool,
     redemarrage-requis: bool,
 }
@@ -142,7 +144,10 @@ export component FenetreInstallateur inherits Window {
             Scene {
                 foyer: vue.mode == ModeInstallation.installation ? EtatFoyer.eteint : EtatFoyer.allume;
                 titre: vue.mode == ModeInstallation.mise-a-jour ? @tr("Mise à jour d’Accio PC") : vue.mode == ModeInstallation.reparation ? @tr("Réparation d’Accio PC") : @tr("Installer Accio PC");
-                texte: TextesInstallation.coupure(vue.session);
+                taille-foyer: vue.avec-activation && parent.height < 410px ? 76px : 112px;
+                texte: vue.session != "" || !vue.avec-activation ? TextesInstallation.coupure(vue.session) :
+                    vue.mode == ModeInstallation.installation ? @tr("Après l’installation, vous aurez besoin d’un code de licence et d’une connexion Internet pour activer ce PC.") :
+                    @tr("Si ce PC n’est pas encore activé, un code de licence sera demandé à l’ouverture.");
                 actif1: vue.session == "";
                 action1: vue.mode == ModeInstallation.mise-a-jour ? @tr("Mettre à jour") : vue.mode == ModeInstallation.reparation ? @tr("Réparer") : @tr("Installer");
                 note: vue.taille == "" ? @tr("Une autorisation administrateur est nécessaire.") : @tr("Une autorisation administrateur est nécessaire.\nEspace disque requis : {}", vue.taille);
@@ -259,12 +264,15 @@ export component FenetreInstallateur inherits Window {
             titre: @tr("Annulation…");
         }
         if !licences-ouvertes && vue.ecran == EcranInstallation.termine: Scene {
+            property <bool> activation: vue.activation-requise;
             foyer: EtatFoyer.allume;
-            titre: vue.mode == ModeInstallation.mise-a-jour ? @tr("Accio PC est à jour") : vue.mode == ModeInstallation.reparation ? @tr("Réparation terminée") : @tr("Accio PC est prêt");
-            texte: vue.mode == ModeInstallation.reparation ? @tr("Accio PC a été réinstallé. Vous pouvez vérifier la connexion de vos appareils.") : "";
-            action1: vue.mode == ModeInstallation.installation && vue.proposer-association ? @tr("Associer un appareil") : @tr("Ouvrir Accio PC");
+            titre: vue.mode == ModeInstallation.mise-a-jour ? @tr("Accio PC est à jour") : vue.mode == ModeInstallation.reparation ? @tr("Réparation terminée") : vue.avec-activation ? @tr("Installation terminée") : @tr("Accio PC est prêt");
+            texte: activation ? @tr("Activez ce PC avec votre code de licence pour accéder à distance à votre bureau.") :
+                vue.mode == ModeInstallation.reparation ? @tr("Accio PC a été réinstallé. Vous pouvez vérifier la connexion de vos appareils.") : "";
+            action1: activation ? @tr("Activer ce PC") :
+                vue.mode == ModeInstallation.installation && vue.proposer-association ? @tr("Associer un appareil") : @tr("Ouvrir Accio PC");
             clic1 => {
-                action(vue.mode == ModeInstallation.installation && vue.proposer-association ? ActionInstallation.associer : ActionInstallation.ouvrir);
+                action(!activation && vue.mode == ModeInstallation.installation && vue.proposer-association ? ActionInstallation.associer : ActionInstallation.ouvrir);
             }
         }
         if !licences-ouvertes && vue.ecran == EcranInstallation.redemarrage: Scene {

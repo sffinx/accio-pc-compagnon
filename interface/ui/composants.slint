@@ -56,6 +56,8 @@ export component Bouton inherits Rectangle {
     in property <bool> actif: true;
     // Sur la tuile claire du QR code : couleurs claires quel que soit le thème
     in property <bool> sur-tuile: false;
+    in property <bool> inactif-neutre: false;
+    property <bool> attenue: inactif-neutre && !actif;
     in property <string> icone;
     callback clic();
 
@@ -68,13 +70,13 @@ export component Bouton inherits Rectangle {
     preferred-width: contenu.preferred-width;
     horizontal-stretch: 0;
     vertical-stretch: 0;
-    property <color> fond-normal: principal ? acc : Palette.verre;
+    property <color> fond-normal: attenue ? Palette.verre : principal ? acc : Palette.verre;
     property <color> fond: !actif || Palette.contraste ? fond-normal
         : zone.pressed ? (principal ? acc.darker(0.10) : Palette.verre-appui)
         : zone.has-hover ? (principal ? (Palette.sombre && !sur-tuile ? acc.brighter(0.09) : acc.darker(0.08)) : Palette.verre-survol)
         : fond-normal;
     animate fond { duration: Mouvement.appui; }
-    opacity: actif ? 1 : 0.4;
+    opacity: actif || attenue ? 1 : 0.4;
     accessible-role: button;
     accessible-label: texte;
     accessible-enabled: actif;
@@ -111,7 +113,7 @@ export component Bouton inherits Rectangle {
             font-size: petit ? 13px : 14px;
             font-weight: 600;
             vertical-alignment: center;
-            color: principal ? encre : style == StyleBouton.secondaire ? acc : style == StyleBouton.danger ? Palette.rouge : Palette.texte;
+            color: attenue ? Palette.second : principal ? encre : style == StyleBouton.secondaire ? acc : style == StyleBouton.danger ? Palette.rouge : Palette.texte;
         }
     }
     zone := TouchArea {
@@ -705,6 +707,12 @@ export component Defilement inherits Rectangle {
 
 export component ChampTexte inherits Rectangle {
     in property <bool> confidentiel;
+    in property <bool> erreur;
+    public function coller() {
+        champ.focus();
+        champ.select-all();
+        champ.paste();
+    }
     in-out property <string> texte;
     in property <string> nom;
     callback valide();
@@ -712,8 +720,8 @@ export component ChampTexte inherits Rectangle {
     Surface {
         rayon: 10px;
         fond: Palette.remplissage;
-        filet: champ.has-focus ? 2px : (Palette.contraste ? 1px : 0px);
-        bord: champ.has-focus ? Palette.accent : Palette.texte;
+        filet: champ.has-focus ? 2px : (erreur || Palette.contraste ? 1px : 0px);
+        bord: erreur && !Palette.contraste ? Palette.rouge : champ.has-focus ? Palette.accent : Palette.texte;
     }
     forward-focus: champ;
     accessible-role: text-input;
@@ -730,21 +738,33 @@ export component ChampTexte inherits Rectangle {
             champ.select-all();
         }
     }
-    champ := TextInput {
-        input-type: root.confidentiel ? InputType.password : InputType.text;
+    Rectangle {
         x: 12px;
         width: parent.width - 24px;
-        height: parent.height;
-        vertical-alignment: center;
-        text <=> texte;
-        font-family: Police.texte;
-        font-size: 14px;
-        color: Palette.texte;
-        single-line: true;
-        selection-background-color: Palette.accent.with-alpha(0.35);
-        selection-foreground-color: Palette.texte;
-        accepted => {
-            valide();
+        clip: true;
+        champ := TextInput {
+            x: 0px;
+            input-type: root.confidentiel ? InputType.password : InputType.text;
+            width: max(parent.width, self.preferred-width);
+            height: parent.height;
+            cursor-position-changed(pos) => {
+                if pos.x + self.x < 0px {
+                    self.x = -pos.x;
+                } else if pos.x + self.x > parent.width - self.text-cursor-width {
+                    self.x = parent.width - pos.x - self.text-cursor-width;
+                }
+            }
+            vertical-alignment: center;
+            text <=> texte;
+            font-family: Police.texte;
+            font-size: 14px;
+            color: Palette.texte;
+            single-line: true;
+            selection-background-color: Palette.accent.with-alpha(0.35);
+            selection-foreground-color: Palette.texte;
+            accepted => {
+                valide();
+            }
         }
     }
 }

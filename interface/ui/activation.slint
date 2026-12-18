@@ -1,0 +1,206 @@
+import { Palette, Police } from "theme.slint";
+import { Foyer, EtatFoyer, Lueur, PetiteFlamme } from "foyer.slint";
+import { Rapports } from "rapport.slint";
+import { Bouton, StyleBouton, ChampTexte } from "composants.slint";
+
+export struct FormatCode {
+    compteur: string,
+    complet: bool,
+    erreur: string,
+}
+
+export global SaisieLicence {
+    pure callback verifier(string) -> FormatCode;
+}
+
+export component PageActivation inherits Rectangle {
+    in property <string> etat;
+    callback envoyer(string);
+    // Le code reste uniquement dans ce formulaire, y compris pendant une tentative.
+    property <string> code-pc;
+    property <bool> autre-code;
+    property <bool> modifie;
+    property <bool> attente: etat == "verification";
+    property <bool> incident: etat == "configuration" || etat == "profil";
+    property <bool> reprise: etat == "connexion" || etat == "signature" || etat == "horloge";
+    property <bool> renouvellement: etat == "expiree" && !autre-code;
+    property <bool> saisie: !attente && !incident && !renouvellement && etat != "deja_active"
+        && (!reprise || autre-code || code-pc != "");
+    property <FormatCode> format: SaisieLicence.verifier(code-pc);
+    property <bool> refuse: etat == "invalide" && !modifie;
+    property <string> erreur: format.erreur != "" ? format.erreur :
+        refuse ? @tr("Code non reconnu. Vérifiez le code reçu.") : "";
+    changed code-pc => { modifie = true; }
+    changed etat => {
+        modifie = false;
+        if etat != "verification" {
+            autre-code = false;
+            if etat == "expiree" || etat == "deja_active" || incident {
+                code-pc = "";
+            }
+        }
+    }
+
+    property <string> titre: attente ? @tr("Vérification en cours…") :
+        autre-code ? @tr("Saisir un autre code") :
+        etat == "utilisee" ? @tr("Limite de PC atteinte") :
+        etat == "expiree" ? @tr("Licence expirée") :
+        etat == "revoquee" ? @tr("Licence révoquée") :
+        etat == "transferee" ? @tr("Licence transférée") :
+        etat == "connexion" ? @tr("Service injoignable") :
+        etat == "horloge" ? @tr("Date et heure à vérifier") :
+        etat == "deja_active" ? @tr("PC déjà activé") :
+        etat == "profil" ? @tr("Licence illisible") :
+        incident || etat == "signature" ? @tr("Vérification impossible") :
+        @tr("Activer Accio PC");
+    property <string> explication: attente ? "" :
+        autre-code ? @tr("Utilisez le code de licence prévu pour ce PC.") :
+        etat == "utilisee" ? @tr("Tous les accès sont utilisés. Pour changer de PC, demandez un transfert à la personne qui vous a fourni le code.") :
+        etat == "expiree" ? @tr("Une fois la licence renouvelée, vous pouvez rétablir l’accès sans saisir de nouveau code.") :
+        etat == "revoquee" ? @tr("Cette licence ne permet plus de se connecter. Demandez un nouveau code à la personne qui vous a fourni le précédent.") :
+        etat == "transferee" ? @tr("La licence est désormais utilisée sur un autre PC. Un nouveau code est nécessaire pour réactiver celui-ci.") :
+        etat == "connexion" ? @tr("Accio PC n’a pas pu joindre le service d’activation. Vérifiez votre connexion Internet ou réessayez plus tard.") :
+        etat == "horloge" ? @tr("Vérifiez la date, l’heure et le fuseau horaire de Windows avant de réessayer.") :
+        etat == "deja_active" ? @tr("Une licence est déjà associée à ce PC. Vérifiez-la pour rétablir l’accès.") :
+        etat == "profil" ? @tr("Windows ne peut pas lire la licence enregistrée. Conservez les données de l’application et signalez le problème.") :
+        etat == "configuration" ? @tr("Cette version ne peut pas vérifier votre licence. Signalez le problème pour obtenir une version compatible.") :
+        etat == "signature" ? @tr("Accio PC n’a pas pu confirmer l’authenticité de la réponse. L’accès reste bloqué. Réessayez plus tard.") :
+        @tr("Saisissez le code reçu avec votre licence. L’activation nécessite une connexion Internet.");
+    property <bool> possible: !attente && (!saisie || (format.complet && !refuse));
+    property <string> action: incident ? @tr("Préparer un rapport") :
+        renouvellement ? @tr("Vérifier le renouvellement") :
+        etat == "deja_active" ? @tr("Vérifier la licence") :
+        reprise && !autre-code ? @tr("Réessayer") : @tr("Activer ce PC");
+    function valider() {
+        if possible {
+            if incident { Rapports.preparer(); }
+            else { envoyer(saisie ? code-pc : ""); }
+        }
+    }
+
+    property <bool> compact: root.height < 510px;
+    corps := VerticalLayout {
+        width: min(384px, root.width - 56px);
+        x: (root.width - self.width) / 2;
+        alignment: center;
+        padding-bottom: compact ? 4px : 24px;
+        if attente || incident: HorizontalLayout {
+            alignment: center;
+            Foyer {
+                taille: compact ? 76px : 108px;
+                limite-haute: root.absolute-position.y;
+                etat: attente ? EtatFoyer.recherche : EtatFoyer.panne;
+            }
+        }
+        if !attente && !incident: Rectangle {
+            height: compact ? 54px : 70px;
+            Lueur {
+                etat: EtatFoyer.allume;
+                preferred-height: 0px;
+                preferred-width: 0px;
+                taille: compact ? 78px : 96px;
+                disponible: parent.absolute-position.y + parent.height / 2 - root.absolute-position.y;
+            }
+            PetiteFlamme { hauteur: compact ? 46px : 60px; }
+        }
+        Rectangle { height: compact ? 12px : 18px; }
+        Text {
+            text: titre;
+            font-family: Police.titre;
+            font-size: compact ? 24px : 28px;
+            font-weight: 600;
+            color: Palette.texte;
+            horizontal-alignment: center;
+            wrap: word-wrap;
+            accessible-role: text;
+        }
+        if !attente: VerticalLayout {
+            padding-top: 8px;
+            Text {
+                text: explication;
+                font-size: 14px;
+                color: Palette.second;
+                horizontal-alignment: center;
+                wrap: word-wrap;
+                accessible-role: text;
+            }
+        }
+        if saisie: VerticalLayout {
+            padding-top: compact ? 14px : 22px;
+            spacing: 6px;
+            HorizontalLayout {
+                Text {
+                    text: @tr("Code de licence");
+                    font-size: 14px;
+                    font-weight: 600;
+                    color: Palette.texte;
+                }
+                Text {
+                    text: format.compteur;
+                    font-size: 13px;
+                    color: format.complet && !refuse ? Palette.accent : Palette.second;
+                    horizontal-alignment: right;
+                    accessible-role: text;
+                }
+            }
+            HorizontalLayout {
+                spacing: 8px;
+                champ := ChampTexte {
+                    horizontal-stretch: 1;
+                    confidentiel: true;
+                    nom: @tr("Code de licence, 26 caractères");
+                    texte <=> root.code-pc;
+                    erreur: root.erreur != "";
+                    valide => { root.valider(); }
+                }
+                VerticalLayout {
+                    width: 78px;
+                    alignment: center;
+                    Bouton {
+                        texte: @tr("Coller");
+                        style: StyleBouton.secondaire;
+                        petit: true;
+                        clic => { champ.coller(); }
+                    }
+                }
+            }
+            Text {
+                text: erreur != "" ? erreur : @tr("26 caractères, avec ou sans tirets");
+                font-size: 13px;
+                color: erreur != "" ? Palette.rouge : Palette.second;
+                accessible-role: text;
+                wrap: word-wrap;
+            }
+        }
+        if !attente: VerticalLayout {
+            padding-top: compact ? 14px : 22px;
+            spacing: 10px;
+            Bouton {
+                width: corps.width;
+                texte: root.action;
+                actif: root.possible;
+                inactif-neutre: true;
+                clic => { root.valider(); }
+            }
+            if !incident && etat != "initiale": HorizontalLayout {
+                alignment: center;
+                spacing: 8px;
+                if renouvellement || (reprise && !saisie) || autre-code: Bouton {
+                    texte: autre-code ? @tr("Retour") : renouvellement ? @tr("Utiliser un autre code") : @tr("Saisir un code");
+                    style: StyleBouton.secondaire;
+                    petit: true;
+                    clic => {
+                        if root.autre-code { root.code-pc = ""; }
+                        root.autre-code = !root.autre-code;
+                    }
+                }
+                Bouton {
+                    texte: @tr("Signaler un problème");
+                    style: StyleBouton.simple;
+                    petit: true;
+                    clic => { Rapports.preparer(); }
+                }
+            }
+        }
+    }
+}

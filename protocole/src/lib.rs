@@ -5,6 +5,7 @@ use serde_json::Value;
 pub mod accio;
 pub mod canal;
 pub mod ecran;
+pub mod licence;
 
 pub const PROTOCOLE: u64 = 1;
 pub const MESSAGE_MAX: usize = 64 * 1024;

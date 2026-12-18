@@ -266,16 +266,7 @@ fn nettoyer(s: &str) -> Option<String> {
     if s.is_empty() {
         return Some(String::new());
     }
-    let code: String = s
-        .chars()
-        .filter(|c| !c.is_ascii_whitespace() && *c != '-')
-        .map(|c| c.to_ascii_uppercase())
-        .collect();
-    (code.len() == 26
-        && code
-            .bytes()
-            .all(|c| c.is_ascii_uppercase() || (b'2'..=b'7').contains(&c)))
-    .then_some(code)
+    accio_pc_protocole::licence::lire(s).ok()
 }
 
 fn statut(t: Option<&Ticket>, date: u64, dernier: u64, erreur: Option<Etat>) -> Vue {

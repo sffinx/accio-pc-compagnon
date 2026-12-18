@@ -47,6 +47,7 @@ impl Interface {
             qr: Image::default(),
         }));
         f.on_engrenage(engrenage);
+        f.global::<crate::SaisieLicence>().on_verifier(format_code);
         brancher(&f, moteur, cache.clone());
         // Chaque seconde : compte à rebours, « Il y a 3 jours » après minuit, échéance de l'accès
         let minuterie = slint::Timer::default();
@@ -292,6 +293,25 @@ fn brancher(f: &crate::FenetrePrincipale, m: Rc<dyn Moteur>, cache: Rc<RefCell<C
             };
             e(Commande::Reglage(m));
         });
+    }
+}
+
+fn format_code(texte: SharedString) -> crate::FormatCode {
+    use accio_pc_protocole::licence::{Erreur, LONGUEUR, lire};
+    let (complet, compteur, erreur) = match lire(&texte) {
+        Ok(_) => (true, format!("{LONGUEUR} / {LONGUEUR}"), ""),
+        Err(Erreur::Incomplet(n)) => (false, format!("{n} / {LONGUEUR}"), ""),
+        Err(Erreur::Caractere) => (
+            false,
+            String::new(),
+            "Utilisez les lettres de A à Z et les chiffres de 2 à 7.",
+        ),
+        Err(Erreur::TropLong) => (false, String::new(), "Le code dépasse 26 caractères."),
+    };
+    crate::FormatCode {
+        complet,
+        compteur: compteur.into(),
+        erreur: erreur.into(),
     }
 }
 
@@ -646,6 +666,8 @@ pub fn vue_installation(e: &c::EtatInstallation) -> crate::VueInstallation {
         annulable: e.annulable,
         session: s(e.session.as_deref().unwrap_or_default()),
         proposer_association: e.proposer_association,
+        avec_activation: e.avec_activation,
+        activation_requise: e.activation_requise,
         rapport_envoye: e.rapport_envoye,
         redemarrage_requis: e.redemarrage_requis,
         ..Default::default()

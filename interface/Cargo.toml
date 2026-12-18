@@ -10,6 +10,7 @@ publish = false
 # Slint 1.16 : dernière version compatible avec Rust 1.91.1 (1.17 demande 1.92).
 # Rendu logiciel : marche sur tout PC, VM sans carte graphique comprise, et sert aux images de contrôle.
 [dependencies]
+accio-pc-protocole = { path = "../protocole" }
 slint = { version = "=1.16.1", default-features = false, features = [
     "std",
     "compat-1-2",
@@ -28,7 +29,6 @@ raw-window-handle = "0.6"
 
 [target.'cfg(windows)'.dependencies]
 accio-pc = { path = ".." }
-accio-pc-protocole = { path = "../protocole" }
 
 [target.'cfg(windows)'.dependencies.windows]
 version = "0.101"

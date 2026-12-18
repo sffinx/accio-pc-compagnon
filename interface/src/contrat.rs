@@ -371,6 +371,9 @@ pub struct EtatInstallation {
     pub session: Option<String>,
     /// Le service est prêt et confirme qu’il s’agit du premier appareil.
     pub proposer_association: bool,
+    pub avec_activation: bool,
+    /// État confirmé par le service après la copie du profil.
+    pub activation_requise: bool,
     pub rapport_envoye: bool,
     /// Désinstallation : un redémarrage finira le nettoyage
     pub redemarrage_requis: bool,

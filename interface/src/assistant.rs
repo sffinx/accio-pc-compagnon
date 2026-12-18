@@ -59,6 +59,10 @@ impl Assistant {
                 };
                 Ecran::Progression
             }
+            "activation" if !retrait => {
+                e.activation_requise = true;
+                Ecran::Termine
+            }
             "premier-appareil" if e.mode == Mode::Installation => {
                 e.proposer_association = true;
                 Ecran::Termine
@@ -130,7 +134,11 @@ fn choisir(etat: &mut Etat, action: Action, politique: bool) -> Option<&'static 
             return Some("ouvrir");
         }
         (Ecran::Probleme(Probleme::VersionPlusRecente), _) => return None,
-        (Ecran::Termine, Action::Associer) if etat.proposer_association => return Some("associer"),
+        (Ecran::Termine, Action::Associer)
+            if etat.proposer_association && !etat.activation_requise =>
+        {
+            return Some("associer");
+        }
         (Ecran::Probleme(Probleme::ProfilIncomplet), Action::Reessayer) => {
             etat.ecran = Ecran::Progression;
             return Some("reprendre-profil");
@@ -204,6 +212,8 @@ fn initial(mode: Mode, taille: u64) -> Etat {
         annulable: false,
         session: None,
         proposer_association: false,
+        avec_activation: option_env!("ACCIO_LICENCE_URL").is_some_and(|url| !url.is_empty()),
+        activation_requise: false,
         rapport_envoye: false,
         redemarrage_requis: false,
     }
@@ -284,11 +294,8 @@ pub fn ouvrir(
         for ligne in std::io::stdin().lock().lines().map_while(Result::ok) {
             // Le canal du service n’est jamais consulté depuis le fil graphique.
             #[cfg(windows)]
-            let ligne = if ligne == "termine"
-                && mode == Mode::Installation
-                && crate::bureau::premiere_association()
-            {
-                String::from("premier-appareil")
+            let ligne = if ligne == "termine" && mode != Mode::Desinstallation {
+                String::from(crate::bureau::fin_installation(mode == Mode::Installation))
             } else {
                 ligne
             };
@@ -399,7 +406,13 @@ mod tests {
         assert_eq!(choisir(&mut e, Action::Associer, false), None);
         assert_eq!(choisir(&mut e, Action::Ouvrir, false), Some("ouvrir"));
         e.proposer_association = true;
+        e.avec_activation = false;
         assert_eq!(choisir(&mut e, Action::Associer, false), Some("associer"));
+        e.avec_activation = true;
+        assert_eq!(choisir(&mut e, Action::Associer, false), Some("associer"));
+        e.activation_requise = true;
+        assert_eq!(choisir(&mut e, Action::Associer, false), None);
+        assert_eq!(choisir(&mut e, Action::Ouvrir, false), Some("ouvrir"));
     }
 
     #[test]

@@ -239,14 +239,35 @@ pub(crate) fn session_installation() -> Result<Option<String>, String> {
     }
 }
 
-pub(crate) fn premiere_association() -> bool {
+fn suite_installation(v: &Value, premier_appareil: bool) -> &'static str {
+    let d = &v["donnees"];
+    if v["id"] == 1
+        && v["ok"] == true
+        && d["session"]["active"] == false
+        && d["mise_a_jour"]["obligatoire"] == false
+        && d["licence"]["autorise"] == false
+        && d["licence"]["etat"] == "initiale"
+    {
+        "activation"
+    } else if premier_appareil && proposer_association(v) && d["licence"]["autorise"] != false {
+        "premier-appareil"
+    } else {
+        "termine"
+    }
+}
+
+pub(crate) fn fin_installation(premier_appareil: bool) -> &'static str {
     let Ok((client, _)) = connecter() else {
-        return false;
+        return "termine";
     };
-    client
+    if client
         .envoyer(&json!({"id":1,"demande":"etat","parametres":{}}))
         .is_ok()
-        && matches!(client.recevoir(Duration::from_secs(2)), Ok(Some(v)) if proposer_association(&v))
+        && let Ok(Some(v)) = client.recevoir(Duration::from_secs(2))
+    {
+        return suite_installation(&v, premier_appareil);
+    }
+    "termine"
 }
 
 fn demander(
@@ -1121,6 +1142,16 @@ mod tests {
     fn association_initiale_requiert_un_service_pret_et_une_liste_vide() {
         let mut v = json!({"ok":true,"id":1,"donnees":{"session":{"active":false},"moteur":{"etat":"pret"},"appareils":[],"mise_a_jour":{"obligatoire":false}}});
         assert!(proposer_association(&v));
+        assert_eq!(suite_installation(&v, true), "premier-appareil");
+        assert_eq!(suite_installation(&v, false), "termine");
+        let mut protege = v.clone();
+        protege["donnees"]["licence"] = json!({"autorise":false,"etat":"initiale"});
+        protege["donnees"]["moteur"]["etat"] = json!("demarrage");
+        assert_eq!(suite_installation(&protege, true), "activation");
+        protege["donnees"]["appareils"] = json!([{"id":"a"}]);
+        assert_eq!(suite_installation(&protege, false), "activation");
+        protege["donnees"]["mise_a_jour"]["obligatoire"] = json!(true);
+        assert_eq!(suite_installation(&protege, false), "termine");
         for liste in [json!([{"id":"a"},{"id":"b"}]), Value::Null] {
             v["donnees"]["appareils"] = liste;
             assert!(!proposer_association(&v));

@@ -124,6 +124,8 @@ pub fn installation(mode: ModeInstallation, ecran: EcranInstallation) -> EtatIns
         annulable: false,
         session: None,
         proposer_association: true,
+        avec_activation: false,
+        activation_requise: false,
         rapport_envoye: false,
         redemarrage_requis: false,
     }
@@ -144,6 +146,23 @@ pub fn scenarios() -> Vec<Scenario> {
         })
     };
     let i = installation;
+    for (nom, mode, ecran) in [
+        ("licence-installation", M::Installation, E::Bienvenue),
+        ("licence-fin", M::Installation, E::Termine),
+        ("licence-migration", M::MiseAJour, E::Bienvenue),
+        ("licence-migration-fin", M::MiseAJour, E::Termine),
+    ] {
+        inst(
+            nom,
+            false,
+            EtatInstallation {
+                avec_activation: true,
+                activation_requise: ecran == E::Termine,
+                proposer_association: false,
+                ..i(mode, ecran)
+            },
+        );
+    }
     inst(
         "i02f-politique",
         false,
@@ -452,6 +471,11 @@ pub fn scenarios() -> Vec<Scenario> {
         let mut exemple = b();
         exemple.licence.etat = etat.into();
         p(nom, clair, 420.0, 440.0, accueil(exemple));
+    }
+    for (nom, clair) in [("licence-bureau", false), ("licence-bureau-clair", true)] {
+        let mut exemple = b();
+        exemple.licence.etat = "initiale".into();
+        p(nom, clair, 960.0, 600.0, accueil(exemple));
     }
     p(
         "p01-acces",

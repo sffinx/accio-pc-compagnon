@@ -27,6 +27,7 @@ pub fn capturer_fenetre(
 struct PlateformeImages {
     fenetre: RefCell<Option<Rc<MinimalSoftwareWindow>>>,
     temps: Rc<Cell<Duration>>,
+    presse_papiers: RefCell<Option<String>>,
 }
 
 impl Platform for PlateformeImages {
@@ -49,6 +50,9 @@ pub struct Rendu {
 struct Relais(Rc<PlateformeImages>);
 
 impl Platform for Relais {
+    fn clipboard_text(&self, _: slint::platform::Clipboard) -> Option<String> {
+        self.0.presse_papiers.borrow().clone()
+    }
     fn create_window_adapter(&self) -> Result<Rc<dyn WindowAdapter>, PlatformError> {
         self.0.create_window_adapter()
     }
@@ -62,10 +66,16 @@ impl Rendu {
         let plateforme = Rc::new(PlateformeImages {
             fenetre: RefCell::new(None),
             temps: Rc::new(Cell::new(Duration::ZERO)),
+            presse_papiers: RefCell::default(),
         });
         slint::platform::set_platform(Box::new(Relais(plateforme.clone())))
             .map_err(|e| format!("plateforme de rendu : {e:?}"))?;
         Ok(Self { plateforme })
+    }
+
+    /// Presse-papiers du banc de rendu, sans accès à celui de Windows.
+    pub fn presse_papiers(&self, texte: &str) {
+        *self.plateforme.presse_papiers.borrow_mut() = Some(texte.to_owned());
     }
 
     /// Avance l'horloge des animations (les transitions se terminent, les flammes bougent).
