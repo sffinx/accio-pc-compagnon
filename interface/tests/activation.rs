@@ -44,7 +44,7 @@ fn ouvrir_le_formulaire_apres_le_demarrage_et_reprendre_la_saisie() -> Result<()
         fenetre.dispatch_event(WindowEvent::PointerReleased { position, button });
         rendu.avancer(Duration::from_millis(32));
     };
-    for echelle in [1.0, 1.25, 1.5, 2.0] {
+    for echelle in [1.0, 1.25, 1.5, 2.0, 3.0] {
         fenetre.dispatch_event(WindowEvent::ScaleFactorChanged {
             scale_factor: echelle,
         });

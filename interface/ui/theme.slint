@@ -21,7 +21,8 @@ export global Palette {
     out property <color> foyer: contraste ? hc-fond : sombre ? #0F1512 : #F2F2F7;
     out property <color> foyer2: contraste ? hc-fond : sombre ? #18201C : #F8F9F8;
     out property <color> texte: contraste ? hc-texte : sombre ? #ffffff : #000000;
-    out property <color> second: contraste ? hc-texte : sombre ? rgba(235, 235, 245, 0.62) : rgba(60, 60, 67, 0.66);
+    // Les petits textes doivent rester lisibles une fois composés sur le fond.
+    out property <color> second: contraste ? hc-texte : sombre ? rgba(235, 235, 245, 0.62) : rgba(60, 60, 67, 0.76);
     out property <color> tertiaire: contraste ? hc-inactif : sombre ? rgba(235, 235, 245, 0.38) : rgba(60, 60, 67, 0.42);
     out property <color> accent: contraste ? hc-accent : sombre ? #43D58F : #097B4C;
     out property <color> encre: contraste ? hc-texte-accent : sombre ? #0F1512 : #ffffff;
@@ -42,6 +43,8 @@ export global Palette {
     out property <color> appui: contraste ? transparent : sombre ? rgba(67, 213, 143, 0.22) : rgba(9, 123, 76, 0.16);
     out property <color> verre-survol: contraste ? hc-fond : sombre ? #244737 : #E0F5EA;
     out property <color> verre-appui: contraste ? hc-fond : sombre ? #285840 : #CDEAD9;
+    out property <color> accent-sur-verre: contraste ? hc-texte : sombre ? #54EBA0 : #086D43;
+    out property <color> rouge-sur-verre: contraste ? hc-texte : sombre ? #FFB5AB : #BC0013;
     out property <color> voile: sombre ? rgba(0, 0, 0, 0.55) : rgba(0, 0, 0, 0.28);
 
     // Foyer

@@ -113,7 +113,9 @@ export component Bouton inherits Rectangle {
             font-size: petit ? 13px : 14px;
             font-weight: 600;
             vertical-alignment: center;
-            color: attenue ? Palette.second : principal ? encre : style == StyleBouton.secondaire ? acc : style == StyleBouton.danger ? Palette.rouge : Palette.texte;
+            color: attenue ? Palette.second : principal ? encre :
+                style == StyleBouton.secondaire ? (sur-tuile ? acc : Palette.accent-sur-verre) :
+                style == StyleBouton.danger ? Palette.rouge-sur-verre : Palette.texte;
         }
     }
     zone := TouchArea {

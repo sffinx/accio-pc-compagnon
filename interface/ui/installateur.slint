@@ -162,12 +162,13 @@ export component FenetreInstallateur inherits Window {
                 Text {
                     text: @tr("En continuant, vous acceptez les ");
                     font-size: 12px;
-                    color: Palette.tertiaire;
+                    color: Palette.second;
                 }
                 lien := Text {
                     text: @tr("conditions d’utilisation et les licences");
                     font-size: 12px;
-                    color: zone-lien.has-hover ? Palette.texte : Palette.second;
+                    color: zone-lien.has-hover || focus-lien.has-focus ? Palette.texte : Palette.accent;
+                    font-weight: 600;
                     accessible-role: button;
                     accessible-label: @tr("Conditions et licences");
                     accessible-action-default => {
@@ -179,11 +180,26 @@ export component FenetreInstallateur inherits Window {
                             licences-ouvertes = true;
                         }
                     }
+                    focus-lien := FocusScope {
+                        focus-on-click: false;
+                        key-pressed(e) => {
+                            if e.text == Key.Return || e.text == " " {
+                                licences-ouvertes = true;
+                                return accept;
+                            }
+                            return reject;
+                        }
+                    }
+                    if focus-lien.has-focus: Rectangle {
+                        y: parent.height;
+                        height: 1px;
+                        background: Palette.texte;
+                    }
                 }
                 Text {
                     text: ".";
                     font-size: 12px;
-                    color: Palette.tertiaire;
+                    color: Palette.second;
                 }
             }
         }
