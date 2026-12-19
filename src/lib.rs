@@ -17,6 +17,8 @@ pub mod ecran_session;
 pub mod ecran_virtuel;
 #[cfg(all(test, windows))]
 mod endurance;
+#[cfg(windows)]
+pub mod icones;
 pub mod identite;
 pub mod installation;
 #[cfg(windows)]

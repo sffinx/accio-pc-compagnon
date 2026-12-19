@@ -231,6 +231,8 @@ fn main() -> ExitCode {
         #[cfg(windows)]
         Some("session-ecran") => resultat(session_ecran(&args[1..])),
         #[cfg(windows)]
+        Some("disposition-icones") => resultat(accio_pc::icones::traiter(&args[1..])),
+        #[cfg(windows)]
         Some("ecran-etat") => resultat(ecran_etat()),
         #[cfg(windows)]
         Some("essai-canal") => resultat(essai_canal(&args[1..])),
@@ -444,7 +446,8 @@ fn session_ecran_natif(args: &[String]) -> Result<(), String> {
     // Ne jamais appliquer le nouveau mode sur le nom de la sortie en cours de retrait.
     if session.doit_recreer_sortie(&definition) {
         ecran_virtuel::preparer_fin_native()?;
-        session_ecran_pour(&["fin".into()], None)?;
+        // La même session change de définition. Conserver le bureau initial.
+        ecran_virtuel::fin_session(&ecran)?;
     }
     session_ecran_pour(
         &["debut".into(), largeur.clone(), hauteur.clone(), hz.clone()],
@@ -505,6 +508,16 @@ fn session_ecran_pour(args: &[String], appareil_natif: Option<&str>) -> Result<(
             etat.carte = precedent.carte;
             let choix = ecran_session::choix_de(&dossier, appareil.as_deref());
             let (mode, raison) = etat.appliquer(choix);
+            let mut session = ecran_session::lire_session(&dossier);
+            if mode != Mode::Telquel
+                && (etat.ecrans_pc > 0 || etat.erreur.is_some())
+                && (!session.active || session.mode == Some(Mode::Telquel))
+            {
+                // Ne pas modifier le bureau si sa sauvegarde a échoué.
+                accio_pc::icones::memoriser(&dossier).map_err(|e| {
+                    format!("Disposition des icônes non enregistrée, écrans inchangés : {e}")
+                })?;
+            }
             let (mode, message) = match ecran_virtuel::debut_session(&dossier, l, h, f, mode) {
                 Ok(m) => (mode, m),
                 // Côte à côte ou même image refusés par Windows : écran du PC éteint plutôt
@@ -518,7 +531,6 @@ fn session_ecran_pour(args: &[String], appareil_natif: Option<&str>) -> Result<(
                 }
                 Err(e) => return Err(e),
             };
-            let mut session = ecran_session::lire_session(&dossier);
             session.active = true;
             session.ecran_restaure = false;
             session.definition = Some(format!("{l} × {h} à {f} Hz"));
@@ -546,6 +558,14 @@ fn session_ecran_pour(args: &[String], appareil_natif: Option<&str>) -> Result<(
         .map_err(|e| format!("Début de session impossible : {e}")),
         Some("fin") => {
             let r = ecran_virtuel::fin_session(&dossier);
+            if r.is_ok()
+                && let Err(e) = accio_pc::icones::retablir(&dossier)
+            {
+                let _ = accio_pc::journal::ecrire(
+                    &dossier.join("session.log"),
+                    format!("Restauration des icônes différée : {e}\n").as_bytes(),
+                );
+            }
             let mut session = ecran_session::lire_session(&dossier);
             session.cloturer(r.is_ok());
             let ecrite = ecran_session::ecrire_session(&dossier, &session);

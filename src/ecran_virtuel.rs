@@ -1402,6 +1402,82 @@ fn disposition_active() -> Result<Disposition, String> {
     Err("disposition des écrans : elle change sans cesse".into())
 }
 
+/// Identité des sorties et géométrie physique. Le numéro DISPLAY et la fréquence
+/// peuvent changer au retrait de la sortie virtuelle sans déplacer le bureau.
+pub(crate) fn ecrans_du_bureau() -> Result<Vec<crate::icones::Ecran>, String> {
+    use windows::Win32::Devices::Display::{
+        DISPLAYCONFIG_DEVICE_INFO_GET_TARGET_NAME, DISPLAYCONFIG_TARGET_DEVICE_NAME,
+    };
+    use windows::Win32::Foundation::POINT;
+    use windows::Win32::Graphics::Gdi::{
+        GetMonitorInfoW, MONITOR_DEFAULTTONULL, MONITORINFO, MonitorFromPoint,
+    };
+    use windows::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
+    let d = disposition_active()?;
+    let mut ecrans = Vec::new();
+    for c in &d.chemins {
+        // SAFETY: index simple, sans QDC_VIRTUAL_MODE_AWARE.
+        let i = unsafe { c.sourceInfo.Anonymous.modeInfoIdx } as usize;
+        let mode = d
+            .modes
+            .get(i)
+            .filter(|m| m.infoType == DISPLAYCONFIG_MODE_INFO_TYPE_SOURCE)
+            .ok_or("Géométrie du bureau en cours de changement")?;
+        // SAFETY: mode source vérifié ci-dessus.
+        let source = unsafe { mode.Anonymous.sourceMode };
+        let (x, y) = (source.position.x, source.position.y);
+        let mut cible = DISPLAYCONFIG_TARGET_DEVICE_NAME::default();
+        cible.header.r#type = DISPLAYCONFIG_DEVICE_INFO_GET_TARGET_NAME;
+        cible.header.size = size_of::<DISPLAYCONFIG_TARGET_DEVICE_NAME>() as u32;
+        cible.header.adapterId = c.targetInfo.adapterId;
+        cible.header.id = c.targetInfo.id;
+        let mut info = MONITORINFO {
+            cbSize: size_of::<MONITORINFO>() as u32,
+            ..Default::default()
+        };
+        let (mut dx, mut dy) = (0, 0);
+        // SAFETY: structures locales dimensionnées. Le moniteur ne sert que pendant ces appels.
+        unsafe {
+            let moniteur = MonitorFromPoint(POINT { x, y }, MONITOR_DEFAULTTONULL);
+            if DisplayConfigGetDeviceInfo(&mut cible.header) != 0
+                || !GetMonitorInfoW(moniteur, &mut info).as_bool()
+                || GetDpiForMonitor(moniteur, MDT_EFFECTIVE_DPI, &mut dx, &mut dy).is_err()
+            {
+                return Err("Écran en cours de changement".into());
+            }
+        }
+        let m = info.rcMonitor;
+        let z = info.rcWork;
+        if (m.left, m.top, m.right - m.left, m.bottom - m.top)
+            != (x, y, source.width as i32, source.height as i32)
+        {
+            return Err("Coordonnées de l’écran instables".into());
+        }
+        let id = cible
+            .monitorDevicePath
+            .split(|&v| v == 0)
+            .next()
+            .unwrap_or_default();
+        ecrans.push(crate::icones::Ecran {
+            id: if id.is_empty() {
+                format!("sortie-{}", c.targetInfo.id)
+            } else {
+                String::from_utf16_lossy(id)
+            },
+            cadre: [x, y, m.right, m.bottom],
+            travail: [z.left, z.top, z.right, z.bottom],
+            orientation: c.targetInfo.rotation.0,
+            dpi: [dx, dy],
+            principal: info.dwFlags & 1 != 0,
+        });
+    }
+    if ecrans.is_empty() {
+        return Err("Aucun écran actif".into());
+    }
+    ecrans.sort_unstable();
+    Ok(ecrans)
+}
+
 /// Nom système (`\\.\DISPLAYn`) de la source d'un chemin
 fn nom_source(chemin: &DISPLAYCONFIG_PATH_INFO) -> Option<String> {
     let mut n = DISPLAYCONFIG_SOURCE_DEVICE_NAME::default();

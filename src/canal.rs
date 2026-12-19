@@ -568,7 +568,7 @@ pub(crate) fn session_du_processus() -> u32 {
 }
 
 /// SID (texte) de l'utilisateur d'un jeton
-fn sid_du_jeton(jeton: HANDLE) -> Option<String> {
+pub(crate) fn sid_du_jeton(jeton: HANDLE) -> Option<String> {
     let mut taille = 0u32;
     // SAFETY: premier appel pour connaître la taille (il échoue exprès).
     let _ = unsafe { GetTokenInformation(jeton, TokenUser, None, 0, &mut taille) };

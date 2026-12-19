@@ -401,7 +401,31 @@ fn suivre_sessions(
     let mut diffusion = None;
     let mut suivi = None;
     let mut bascule = false;
+    // Au démarrage, à la fin d’une session et au retour de l’utilisateur.
+    // Aucun sondage de l’Explorateur quand il n’y a rien à restaurer.
+    let mut bureau = Some(std::time::Instant::now());
+    let mut erreur_bureau = None;
     loop {
+        if let Some(profil) = r.canal.natif.as_deref()
+            && bureau.is_some_and(|date| std::time::Instant::now() >= date)
+        {
+            match crate::icones::reprendre(profil) {
+                Ok(false) => {
+                    bureau = None;
+                    erreur_bureau = None;
+                }
+                Ok(true) => {
+                    bureau = Some(std::time::Instant::now() + std::time::Duration::from_secs(5))
+                }
+                Err(e) => {
+                    if erreur_bureau.as_ref() != Some(&e) {
+                        journaliser(r, &format!("Restauration des icônes différée : {e}"));
+                        erreur_bureau = Some(e);
+                    }
+                    bureau = Some(std::time::Instant::now() + std::time::Duration::from_secs(60));
+                }
+            }
+        }
         if let Some(chemin) = r.canal.natif.as_ref().and_then(|_| r.moteur.parent())
             && let Some(versions) = chemin.parent()
             && versions.file_name().is_some_and(|s| s == "Versions")
@@ -440,7 +464,11 @@ fn suivre_sessions(
         }
         let objets = [arret.0, signal.0, session.0];
         // SAFETY: trois handles valides (le signal est fermé à la sortie de la boucle).
-        let attente = if suivi.is_some() { 5000 } else { INFINITE };
+        let attente = if suivi.is_some() || (bureau.is_some() && r.canal.natif.is_some()) {
+            5000
+        } else {
+            INFINITE
+        };
         let s = unsafe { WaitForMultipleObjects(&objets, false, attente) };
         if s == windows::Win32::Foundation::WAIT_TIMEOUT {
             continue;
@@ -453,6 +481,7 @@ fn suivre_sessions(
                     match crate::ecran_session::dossier() {
                         Ok(dossier) if !crate::ecran_session::lire_session(&dossier).active => {
                             diffusion = None;
+                            bureau = Some(std::time::Instant::now());
                         }
                         Ok(_) if diffusion.is_none() => {
                             match crate::installation_windows::maintenance::reserver(moteur) {
@@ -471,7 +500,10 @@ fn suivre_sessions(
                 coeur.lire_session();
                 coeur.lire_ecran();
             }
-            2 => coeur.actualiser_ecran(),
+            2 => {
+                coeur.actualiser_ecran();
+                bureau = Some(std::time::Instant::now());
+            }
             _ => break,
         }
     }
@@ -801,6 +833,8 @@ fn surveiller(
         // Moteur arrêté en pleine session, sans sa commande de fin : l'écran du PC ne doit pas
         // rester éteint
         retirer_ecran_virtuel(r, "après l'arrêt du moteur");
+        // Une interruption juste après la sauvegarde peut précéder le signal de début.
+        crate::ecran_session::signaler();
         echecs = match fin {
             FinMoteur::Arret => return Ok(()),
             FinMoteur::Relance => 0,
@@ -1066,6 +1100,16 @@ fn lancer_aide_arret(m: &MoteurLance) -> Result<(), String> {
 /// Lance ce même exécutable avec `arguments`, sous `jeton` (compte système dans la session
 /// voulue), et attend sa fin au plus `delai` ms ; au-delà, il est arrêté
 fn lancer_aide(jeton: HANDLE, arguments: &str, delai: u32) -> Result<(), String> {
+    lancer_aide_avec_profil(jeton, arguments, delai, false)
+}
+
+pub(crate) fn lancer_aide_avec_profil(
+    jeton: HANDLE,
+    arguments: &str,
+    delai: u32,
+    utilisateur: bool,
+) -> Result<(), String> {
+    use windows::Win32::System::Environment::{CreateEnvironmentBlock, DestroyEnvironmentBlock};
     let exe = std::env::current_exe().map_err(|e| e.to_string())?;
     let mut ligne = large(&format!("\"{}\" {arguments}", exe.display()));
     let exe_w = large(&exe.to_string_lossy());
@@ -1076,8 +1120,15 @@ fn lancer_aide(jeton: HANDLE, arguments: &str, delai: u32) -> Result<(), String>
     };
     demarrage.lpDesktop = PWSTR(bureau.as_mut_ptr());
     let mut info = PROCESS_INFORMATION::default();
+    // CreateProcessAsUser hérite sinon du profil du service, y compris pour AppData.
+    let mut environnement = std::ptr::null_mut();
+    if utilisateur {
+        // SAFETY: jeton interactif valide, bloc alloué par Windows et libéré après la création.
+        unsafe { CreateEnvironmentBlock(&mut environnement, Some(jeton), false) }
+            .map_err(|e| format!("Profil utilisateur indisponible : {e}"))?;
+    }
     // SAFETY: chaînes terminées par un zéro, vivantes pendant l'appel ; jeton valide.
-    unsafe {
+    let creation = unsafe {
         CreateProcessAsUserW(
             Some(jeton),
             PCWSTR(exe_w.as_ptr()),
@@ -1086,13 +1137,17 @@ fn lancer_aide(jeton: HANDLE, arguments: &str, delai: u32) -> Result<(), String>
             None,
             false,
             CREATE_UNICODE_ENVIRONMENT | DETACHED_PROCESS,
-            None,
+            utilisateur.then_some(environnement.cast_const()),
             PCWSTR::null(),
             &demarrage,
             &mut info,
         )
+    };
+    if utilisateur {
+        // SAFETY: bloc créé par CreateEnvironmentBlock, copié par CreateProcessAsUserW.
+        let _ = unsafe { DestroyEnvironmentBlock(environnement) };
     }
-    .map_err(|e| format!("processus d'aide : {e}"))?;
+    creation.map_err(|e| format!("processus d'aide : {e}"))?;
     let mut code = 1u32;
     // SAFETY: handles rendus par CreateProcessAsUserW, fermés ici.
     let fini = unsafe {
