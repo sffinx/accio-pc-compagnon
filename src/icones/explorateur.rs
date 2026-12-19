@@ -2,6 +2,7 @@
 //! jamais cette vue. Une restauration utilise les PIDL fraîchement énumérés.
 use super::{Bureau, Grille, Position};
 use std::collections::BTreeMap;
+use std::time::{Duration, Instant};
 use windows::Win32::{
     Foundation::POINT,
     System::{
@@ -56,25 +57,47 @@ impl Drop for Element {
 }
 
 pub(super) struct Vue(IFolderView2);
+// Premier sondage à la cadence usuelle du bureau. Ce délai ne vaut jamais
+// confirmation : le pas, la taille et les positions sont relus dans le Shell.
+pub(super) const RAFRAICHISSEMENT: Duration = Duration::from_micros(1_000_000 / 60);
 pub(super) struct Releve {
     pub bureau: Bureau,
     elements: BTreeMap<String, Element>,
 }
 
 impl Vue {
-    // Windows publie les dimensions du moniteur avant d’avoir recalculé la grille.
-    // Deux mesures concordantes suffisent, sans relire toutes les icônes à chaque essai.
+    // Deux mesures identiques de l’ancienne taille ne prouvent pas la fin
+    // d’un redimensionnement. Attendre la valeur demandée, avec le même
+    // budget que la lecture lente et un espacement croissant si nécessaire.
+    pub(super) fn grille_session(&self, taille: Option<i32>) -> Result<Grille, String> {
+        self.attendre_grille(taille, RAFRAICHISSEMENT)
+    }
+
+    // Au retour, le Shell reconstruit parfois toutes les sorties. Conserver
+    // l’intervalle long tant que les écrans d’origine ne sont pas confirmés.
     pub(super) fn grille_stable(&self) -> Result<Grille, String> {
+        self.attendre_grille(None, Duration::from_millis(100))
+    }
+
+    fn attendre_grille(
+        &self,
+        taille: Option<i32>,
+        mut intervalle: Duration,
+    ) -> Result<Grille, String> {
+        let debut = Instant::now();
         let mut precedent = self.grille().map_err(erreur)?;
-        for _ in 0..5 {
-            std::thread::sleep(std::time::Duration::from_millis(100));
+        loop {
+            std::thread::sleep(intervalle);
             let g = self.grille().map_err(erreur)?;
-            if g == precedent {
+            if g == precedent && taille.is_none_or(|t| t == g.taille) {
                 return Ok(g);
             }
+            if debut.elapsed() >= Duration::from_millis(500) {
+                return Err("Grille du bureau instable".into());
+            }
             precedent = g;
+            intervalle = (intervalle * 2).min(Duration::from_millis(100));
         }
-        Err("Grille du bureau instable".into())
     }
 
     pub(super) fn redimensionner(&self, taille: i32) -> Result<(), String> {

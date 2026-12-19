@@ -70,7 +70,7 @@ use windows::Win32::Graphics::Gdi::{
     CDS_TYPE, CDS_UPDATEREGISTRY, ChangeDisplaySettingsExW, DEVMODEW, DISP_CHANGE,
     DISP_CHANGE_SUCCESSFUL, DISPLAY_DEVICE_ATTACHED_TO_DESKTOP, DISPLAY_DEVICEW,
     DM_DISPLAYFREQUENCY, DM_PELSHEIGHT, DM_PELSWIDTH, ENUM_CURRENT_SETTINGS,
-    ENUM_DISPLAY_SETTINGS_MODE, EnumDisplayDevicesW, EnumDisplaySettingsW,
+    ENUM_DISPLAY_SETTINGS_MODE, ENUM_REGISTRY_SETTINGS, EnumDisplayDevicesW, EnumDisplaySettingsW,
 };
 use windows::Win32::System::Registry::RegDeleteKeyW;
 
@@ -240,6 +240,7 @@ fn afficher_nom(
     }
     let debut = Instant::now();
     let mut etendu = false;
+    let mut pause = Duration::from_micros(1_000_000 / 60);
     let nom = loop {
         if let Some(nom) = ecran_branche() {
             break nom;
@@ -255,8 +256,21 @@ fn afficher_nom(
         if debut.elapsed() > Duration::from_secs(5) {
             return Err("l'écran virtuel n'est pas apparu en 5 s".into());
         }
-        std::thread::sleep(Duration::from_millis(100));
+        // Réagir dès les premiers rafraîchissements après le branchement,
+        // puis revenir au rythme habituel si Windows tarde à publier la sortie.
+        std::thread::sleep(pause);
+        pause = (pause * 2).min(Duration::from_millis(100));
     };
+    // Éviter un deuxième changement de mode si Windows a déjà appliqué
+    // ET enregistré le mode demandé. En cas de doute, garder le chemin complet.
+    if [ENUM_CURRENT_SETTINGS, ENUM_REGISTRY_SETTINGS]
+        .into_iter()
+        .all(|choix| {
+            lire_mode(&nom, choix).is_some_and(|m| correspond(&m, largeur, hauteur, frequence))
+        })
+    {
+        return Ok(nom);
+    }
     let mut mode = DEVMODEW {
         dmSize: size_of::<DEVMODEW>() as u16,
         dmFields: DM_PELSWIDTH | DM_PELSHEIGHT | DM_DISPLAYFREQUENCY,
@@ -292,21 +306,14 @@ fn afficher_nom(
     ))
 }
 
+fn correspond(m: &DEVMODEW, largeur: u32, hauteur: u32, frequence: u32) -> bool {
+    (m.dmPelsWidth, m.dmPelsHeight, m.dmDisplayFrequency) == (largeur, hauteur, frequence)
+}
+
 /// Le mode que Windows applique à l'écran `nom`, relu, doit être celui demandé
 fn verifier_mode(nom: &str, largeur: u32, hauteur: u32, frequence: u32) -> Result<(), String> {
-    let nom_w = large(nom);
-    let mut lu = DEVMODEW {
-        dmSize: size_of::<DEVMODEW>() as u16,
-        ..Default::default()
-    };
-    // SAFETY: nom terminé par un zéro ; structure à la taille annoncée.
-    let ok =
-        unsafe { EnumDisplaySettingsW(PCWSTR(nom_w.as_ptr()), ENUM_CURRENT_SETTINGS, &mut lu) }
-            .as_bool();
-    if !ok {
-        return Err(format!("mode de {nom} illisible"));
-    }
-    if (lu.dmPelsWidth, lu.dmPelsHeight, lu.dmDisplayFrequency) != (largeur, hauteur, frequence) {
+    let lu = mode_actuel(nom).ok_or_else(|| format!("mode de {nom} illisible"))?;
+    if !correspond(&lu, largeur, hauteur, frequence) {
         return Err(format!(
             "{nom} est en {} × {} à {} Hz au lieu de {largeur} × {hauteur} à {frequence} Hz",
             lu.dmPelsWidth, lu.dmPelsHeight, lu.dmDisplayFrequency
@@ -1159,13 +1166,17 @@ struct FrequenceAvant {
 }
 
 fn mode_actuel(nom: &str) -> Option<DEVMODEW> {
+    lire_mode(nom, ENUM_CURRENT_SETTINGS)
+}
+
+fn lire_mode(nom: &str, choix: ENUM_DISPLAY_SETTINGS_MODE) -> Option<DEVMODEW> {
     let nom_w = large(nom);
     let mut lu = DEVMODEW {
         dmSize: size_of::<DEVMODEW>() as u16,
         ..Default::default()
     };
     // SAFETY: nom terminé par un zéro ; structure à la taille annoncée.
-    unsafe { EnumDisplaySettingsW(PCWSTR(nom_w.as_ptr()), ENUM_CURRENT_SETTINGS, &mut lu) }
+    unsafe { EnumDisplaySettingsW(PCWSTR(nom_w.as_ptr()), choix, &mut lu) }
         .as_bool()
         .then_some(lu)
 }
@@ -2189,6 +2200,21 @@ fn octets(mots: &[u16]) -> &[u8] {
 #[cfg(test)]
 mod tests {
     use super::choisir_frequence;
+
+    #[test]
+    fn seule_une_correspondance_exacte_du_mode_permet_de_le_garder() {
+        let mode = DEVMODEW {
+            dmPelsWidth: 1920,
+            dmPelsHeight: 1080,
+            dmDisplayFrequency: 120,
+            ..Default::default()
+        };
+        assert!(correspond(&mode, 1920, 1080, 120));
+        assert!(!correspond(&mode, 1080, 1920, 120));
+        assert!(!correspond(&mode, 1920, 1080, 119));
+        assert!(!correspond(&mode, 1920, 1200, 120));
+        assert!(!correspond(&mode, 2560, 1080, 120));
+    }
 
     #[test]
     fn frequence_de_l_ecran_du_pc_selon_la_session() {

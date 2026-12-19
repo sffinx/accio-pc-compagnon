@@ -509,6 +509,7 @@ fn session_ecran_pour(args: &[String], appareil_natif: Option<&str>) -> Result<(
             let choix = ecran_session::choix_de(&dossier, appareil.as_deref());
             let (mode, raison) = etat.appliquer(choix);
             let mut session = ecran_session::lire_session(&dossier);
+            let debut = Instant::now();
             if mode != Mode::Telquel
                 && (etat.ecrans_pc > 0 || etat.erreur.is_some())
                 && (!session.active || session.mode == Some(Mode::Telquel))
@@ -518,6 +519,7 @@ fn session_ecran_pour(args: &[String], appareil_natif: Option<&str>) -> Result<(
                     format!("Disposition des icônes non enregistrée, écrans inchangés : {e}")
                 })?;
             }
+            let sauvegarde = debut.elapsed();
             let (mode, message) = match ecran_virtuel::debut_session(&dossier, l, h, f, mode) {
                 Ok(m) => (mode, m),
                 // Côte à côte ou même image refusés par Windows : écran du PC éteint plutôt
@@ -544,6 +546,7 @@ fn session_ecran_pour(args: &[String], appareil_natif: Option<&str>) -> Result<(
             ecran_session::ecrire_session(&dossier, &session)?;
             ecran_session::ecrire_etat_ecran(&dossier, &etat)?;
             // Le moteur attend cette réponse avant de lancer la capture.
+            let ecran = debut.elapsed();
             if mode != Mode::Telquel
                 && let Err(e) = accio_pc::icones::adapter_session(&dossier)
             {
@@ -552,15 +555,19 @@ fn session_ecran_pour(args: &[String], appareil_natif: Option<&str>) -> Result<(
                     format!("Disposition des icônes en session non confirmée : {e}\n").as_bytes(),
                 );
             }
+            let placement = debut.elapsed() - ecran;
             ecran_session::signaler();
             Ok(format!(
-                "{} : mode {}{} ; {message}",
+                "{} : mode {}{} ; {message} (ms : sauvegarde {}, écran {}, placement {})",
                 appareil.as_deref().unwrap_or("appareil inconnu"),
                 mode.texte(),
                 match (choix != mode, raison) {
                     (true, Some(r)) => format!(" (choix {} impossible : {r})", choix.texte()),
                     _ => String::new(),
-                }
+                },
+                sauvegarde.as_millis(),
+                (ecran - sauvegarde).as_millis(),
+                placement.as_millis(),
             ))
         })()
         .map(|m| format!("Début de session : {m}"))

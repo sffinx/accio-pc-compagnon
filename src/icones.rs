@@ -120,11 +120,19 @@ fn sauvegarder(fichier: &Path) -> Result<(), String> {
         return Ok(());
     }
     let bureau = explorateur::avec_bureau(|vue| {
-        let a = vue.lire()?.bureau;
-        if a != vue.lire()?.bureau {
+        let releve = vue.lire()?;
+        // Garder les identifiants Shell vivants jusqu’au second contrôle.
+        // Relire les positions sans résoudre une deuxième fois tous les noms.
+        let positions: Vec<_> = releve
+            .bureau
+            .positions
+            .iter()
+            .map(|(id, p)| (id.as_str(), *p))
+            .collect();
+        if !vue.confirmer(&releve, &positions)? {
             return Err("Disposition du bureau instable".into());
         }
-        Ok(a)
+        Ok(releve.bureau)
     })?;
     ajouter(fichier, bureau)
 }
@@ -136,7 +144,7 @@ fn adapter(fichier: &Path) -> Result<(), String> {
     };
     explorateur::avec_bureau(|vue| {
         let source = &attentes[index];
-        let mut grille = vue.grille_stable()?;
+        let mut grille = vue.grille_session(None)?;
         if grille.automatique
             || grille.mode != source.grille.mode
             || grille.alignee != source.grille.alignee
@@ -147,7 +155,7 @@ fn adapter(fichier: &Path) -> Result<(), String> {
             && grille.taille == t
         {
             vue.redimensionner(source.grille.taille)?;
-            grille = vue.grille_stable()?;
+            grille = vue.grille_session(Some(source.grille.taille))?;
         }
         // Un changement de taille peut modifier le nombre de lignes par paliers.
         // Corriger l’estimation une fois en fonction de la grille effectivement obtenue.
@@ -171,11 +179,11 @@ fn adapter(fichier: &Path) -> Result<(), String> {
                 attentes[index].taille_temporaire = Some(taille);
                 ecrire(fichier, &attentes)?;
                 vue.redimensionner(taille)?;
-                estimation.grille = vue.grille_stable()?;
+                estimation.grille = vue.grille_session(Some(taille))?;
             }
         }
         let initial = &attentes[index];
-        for _ in 0..3 {
+        for essai in 0..3 {
             let r = vue.lire()?;
             if r.bureau.grille.automatique
                 || r.bureau.grille.alignee != initial.grille.alignee
@@ -198,10 +206,14 @@ fn adapter(fichier: &Path) -> Result<(), String> {
                 .filter(|(id, p)| r.bureau.positions.get(*id) != Some(p))
                 .collect();
             vue.placer(&r, &changements)?;
-            // La bascule peut aussi produire une réorganisation tardive du Shell.
-            std::thread::sleep(Duration::from_millis(100));
+            // Vérifier après un rafraîchissement. Si le Shell déplace encore
+            // des éléments, laisser la grille se stabiliser avant de recalculer.
+            std::thread::sleep(explorateur::RAFRAICHISSEMENT);
             if vue.confirmer(&r, &plan)? {
                 return Ok(());
+            }
+            if essai < 2 {
+                vue.grille_stable()?;
             }
         }
         Err("Disposition de session non confirmée par Windows".into())
