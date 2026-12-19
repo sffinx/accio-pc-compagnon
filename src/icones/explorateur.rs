@@ -62,6 +62,34 @@ pub(super) struct Releve {
 }
 
 impl Vue {
+    // Windows publie les dimensions du moniteur avant d’avoir recalculé la grille.
+    // Deux mesures concordantes suffisent, sans relire toutes les icônes à chaque essai.
+    pub(super) fn grille_stable(&self) -> Result<Grille, String> {
+        let mut precedent = self.grille().map_err(erreur)?;
+        for _ in 0..5 {
+            std::thread::sleep(std::time::Duration::from_millis(100));
+            let g = self.grille().map_err(erreur)?;
+            if g == precedent {
+                return Ok(g);
+            }
+            precedent = g;
+        }
+        Err("Grille du bureau instable".into())
+    }
+
+    pub(super) fn redimensionner(&self, taille: i32) -> Result<(), String> {
+        let grille = self.grille().map_err(erreur)?;
+        if grille.automatique || grille.mode != 1 || !(16..=256).contains(&taille) {
+            return Err("Taille des icônes non modifiable dans cette vue".into());
+        }
+        // SAFETY: même mode d’affichage, taille en pixels vérifiée.
+        unsafe {
+            self.0
+                .SetViewModeAndIconSize(FOLDERVIEWMODE(grille.mode), taille)
+        }
+        .map_err(erreur)
+    }
+
     fn ouvrir() -> windows::core::Result<Self> {
         // SAFETY: COM est initialisé. Les VARIANT et la sortie restent valides durant l’appel.
         unsafe {
@@ -138,9 +166,38 @@ impl Vue {
                 ecrans,
                 grille,
                 positions,
+                taille_temporaire: None,
             },
             elements,
         })
+    }
+
+    // Dans la même vue, les PIDL du relevé restent valides. Une vérification
+    // de placement ne nécessite ni nouvelle résolution des noms ni allocation.
+    pub(super) fn confirmer(
+        &self,
+        releve: &Releve,
+        plan: &[(&str, Position)],
+    ) -> Result<bool, String> {
+        // SAFETY: les PIDL enfants restent détenus par le relevé pour la durée de l’appel.
+        unsafe {
+            if self.0.ItemCount(SVGIO_ALLVIEW).map_err(erreur)? as usize != releve.elements.len() {
+                return Ok(false);
+            }
+            for &(id, cible) in plan {
+                let Some(item) = releve.elements.get(id) else {
+                    return Ok(false);
+                };
+                let Ok(p) = self.0.GetItemPosition(item.0) else {
+                    return Ok(false);
+                };
+                if [p.x, p.y] != cible {
+                    return Ok(false);
+                }
+            }
+        }
+        Ok(self.grille().map_err(erreur)? == releve.bureau.grille
+            && crate::ecran_virtuel::ecrans_du_bureau()? == releve.bureau.ecrans)
     }
 
     pub fn placer(&self, releve: &Releve, mouvements: &[(&str, Position)]) -> Result<(), String> {

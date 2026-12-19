@@ -1,5 +1,6 @@
 //! Les coordonnées sont celles de la vue du Bureau, sans conversion en pixels d’écran.
 mod explorateur;
+mod projection;
 
 use crate::config_moteur::{chiffrer_compte, dechiffrer_machine, ecrire_atomique};
 use serde::{Deserialize, Serialize};
@@ -33,6 +34,9 @@ struct Bureau {
     ecrans: Vec<Ecran>,
     grille: Grille,
     positions: BTreeMap<String, Position>,
+    // Noter la taille demandée avant modification pour la rendre après une panne.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    taille_temporaire: Option<i32>,
 }
 
 impl Bureau {
@@ -92,13 +96,20 @@ fn ajouter(fichier: &Path, bureau: Bureau) -> Result<(), String> {
     let mut attentes = lire(fichier)?;
     // Un écran peut rester débranché pendant plusieurs sessions. Ne jamais
     // écraser sa disposition, ni celle d’une session interrompue.
-    if bureau.grille.automatique
-        || bureau.positions.is_empty()
-        || attentes.iter().any(|b| b.compatible(&bureau))
-    {
+    if bureau.grille.automatique || bureau.positions.is_empty() {
         return Ok(());
     }
-    attentes.push(bureau);
+    // La dernière référence est celle de cette session, y compris au retour
+    // d’un des écrans d’une disposition encore en attente.
+    if let Some(i) = attentes.iter().position(|b| b.compatible(&bureau)) {
+        if i + 1 == attentes.len() {
+            return Ok(());
+        }
+        let original = attentes.remove(i);
+        attentes.push(original);
+    } else {
+        attentes.push(bureau);
+    }
     ecrire(fichier, &attentes)
 }
 
@@ -118,6 +129,85 @@ fn sauvegarder(fichier: &Path) -> Result<(), String> {
     ajouter(fichier, bureau)
 }
 
+fn adapter(fichier: &Path) -> Result<(), String> {
+    let mut attentes = lire(fichier)?;
+    let Some(index) = attentes.len().checked_sub(1) else {
+        return Ok(());
+    };
+    explorateur::avec_bureau(|vue| {
+        let source = &attentes[index];
+        let mut grille = vue.grille_stable()?;
+        if grille.automatique
+            || grille.mode != source.grille.mode
+            || grille.alignee != source.grille.alignee
+        {
+            return Ok(());
+        }
+        if let Some(t) = source.taille_temporaire
+            && grille.taille == t
+        {
+            vue.redimensionner(source.grille.taille)?;
+            grille = vue.grille_stable()?;
+        }
+        // Un changement de taille peut modifier le nombre de lignes par paliers.
+        // Corriger l’estimation une fois en fonction de la grille effectivement obtenue.
+        if source.grille.mode == 1
+            && (16..=256).contains(&source.grille.taille)
+            && grille.taille == source.grille.taille
+        {
+            // La géométrie suffit pour choisir une taille. Une seule énumération
+            // COM complète après redimensionnement, même sur un bureau chargé.
+            let mut estimation = Bureau {
+                grille,
+                ecrans: crate::ecran_virtuel::ecrans_du_bureau()?,
+                positions: source.positions.clone(),
+                taille_temporaire: None,
+            };
+            for _ in 0..2 {
+                let taille = projection::taille(&attentes[index], &estimation)?;
+                if taille == estimation.grille.taille {
+                    break;
+                }
+                attentes[index].taille_temporaire = Some(taille);
+                ecrire(fichier, &attentes)?;
+                vue.redimensionner(taille)?;
+                estimation.grille = vue.grille_stable()?;
+            }
+        }
+        let initial = &attentes[index];
+        for _ in 0..3 {
+            let r = vue.lire()?;
+            if r.bureau.grille.automatique
+                || r.bureau.grille.alignee != initial.grille.alignee
+                || r.bureau.grille.mode != initial.grille.mode
+            {
+                return Err("Le réglage de la vue du bureau a changé".into());
+            }
+            let plan = match projection::plan(initial, &r.bureau) {
+                Ok(p) => p,
+                Err(e) => {
+                    if initial.taille_temporaire == Some(r.bureau.grille.taille) {
+                        vue.redimensionner(initial.grille.taille)?;
+                    }
+                    return Err(e);
+                }
+            };
+            let changements: Vec<_> = plan
+                .iter()
+                .copied()
+                .filter(|(id, p)| r.bureau.positions.get(*id) != Some(p))
+                .collect();
+            vue.placer(&r, &changements)?;
+            // La bascule peut aussi produire une réorganisation tardive du Shell.
+            std::thread::sleep(Duration::from_millis(100));
+            if vue.confirmer(&r, &plan)? {
+                return Ok(());
+            }
+        }
+        Err("Disposition de session non confirmée par Windows".into())
+    })
+}
+
 fn restaurer(fichier: &Path) -> Result<(), String> {
     let mut attentes = lire(fichier)?;
     if attentes.is_empty() {
@@ -126,6 +216,14 @@ fn restaurer(fichier: &Path) -> Result<(), String> {
     let index = explorateur::avec_bureau(|vue| {
         // L’Explorateur peut encore déplacer les icônes après le retour de la résolution.
         // Attendre deux lectures identiques avant et après le placement groupé.
+        let grille = vue.grille_stable()?;
+        if let Some(initial) = attentes.last()
+            && initial.taille_temporaire == Some(grille.taille)
+            && initial.grille.mode == grille.mode
+        {
+            vue.redimensionner(initial.grille.taille)?;
+            vue.grille_stable()?;
+        }
         let mut precedent = vue.lire()?.bureau;
         let index = attentes
             .iter()
@@ -153,7 +251,7 @@ fn restaurer(fichier: &Path) -> Result<(), String> {
         }
         Err(erreur)
     })?;
-    attentes.swap_remove(index);
+    attentes.remove(index);
     if !attentes.is_empty() {
         ecrire(fichier, &attentes)?;
         return Err("Une autre disposition reste à restaurer".into());
@@ -190,6 +288,7 @@ pub fn traiter(action: &[String]) -> Result<(), String> {
         .map_err(|_| "Disposition du bureau en cours de traitement")?;
     match action {
         [a] if a == "memoriser" => sauvegarder(&fichier),
+        [a] if a == "adapter" => adapter(&fichier),
         [a] if a == "restaurer" => restaurer(&fichier),
         _ => Err("Opération du bureau inconnue".into()),
     }
@@ -205,12 +304,11 @@ fn temoin(dossier: &Path, sid: &str) -> std::path::PathBuf {
 
 /// Le moteur tourne sous SYSTEM. L’Explorateur, lui, appartient à l’utilisateur.
 /// Le témoin est créé AVANT la copie pour survivre à une interruption brutale.
-fn executer(dossier: &Path, debut: bool) -> Result<(), String> {
+fn executer(dossier: &Path, action: &str) -> Result<(), String> {
     use windows::Win32::{
         Foundation::{CloseHandle, HANDLE},
         System::RemoteDesktop::{WTSGetActiveConsoleSessionId, WTSQueryUserToken},
     };
-    let action = if debut { "memoriser" } else { "restaurer" };
     if crate::canal::sid_du_processus().as_deref() != Some("S-1-5-18") {
         return traiter(&[action.into()]);
     }
@@ -228,7 +326,7 @@ fn executer(dossier: &Path, debut: bool) -> Result<(), String> {
     let resultat = (|| {
         let sid = crate::canal::sid_du_jeton(jeton).ok_or("Compte de la console indisponible")?;
         let chemin = temoin(dossier, &sid);
-        if debut {
+        if action == "memoriser" {
             ecrire_atomique(&chemin, b"1").map_err(|_| "Suivi du bureau impossible")?;
         } else if !chemin.try_exists().map_err(|e| e.to_string())? {
             return Ok(());
@@ -239,7 +337,7 @@ fn executer(dossier: &Path, debut: bool) -> Result<(), String> {
             5000,
             true,
         )?;
-        if !debut {
+        if action == "restaurer" {
             std::fs::remove_file(chemin).map_err(|e| e.to_string())?;
         }
         Ok(())
@@ -250,10 +348,13 @@ fn executer(dossier: &Path, debut: bool) -> Result<(), String> {
 }
 
 pub fn memoriser(dossier: &Path) -> Result<(), String> {
-    executer(dossier, true)
+    executer(dossier, "memoriser")
+}
+pub fn adapter_session(dossier: &Path) -> Result<(), String> {
+    executer(dossier, "adapter")
 }
 pub fn retablir(dossier: &Path) -> Result<(), String> {
-    executer(dossier, false)
+    executer(dossier, "restaurer")
 }
 
 /// Reprise après redémarrage, arrivée tardive de l’Explorateur ou reconnexion d’un écran.

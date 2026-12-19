@@ -543,6 +543,15 @@ fn session_ecran_pour(args: &[String], appareil_natif: Option<&str>) -> Result<(
             session.appareil = appareil.clone();
             ecran_session::ecrire_session(&dossier, &session)?;
             ecran_session::ecrire_etat_ecran(&dossier, &etat)?;
+            // Le moteur attend cette réponse avant de lancer la capture.
+            if mode != Mode::Telquel
+                && let Err(e) = accio_pc::icones::adapter_session(&dossier)
+            {
+                let _ = accio_pc::journal::ecrire(
+                    &dossier.join("session.log"),
+                    format!("Disposition des icônes en session non confirmée : {e}\n").as_bytes(),
+                );
+            }
             ecran_session::signaler();
             Ok(format!(
                 "{} : mode {}{} ; {message}",

@@ -173,6 +173,7 @@ pub fn activer(actif: bool) -> Result<usize, String> {
             marquer_premiere_activation(noeud, false)?;
         }
         let debut = Instant::now();
+        let mut retrait_reessaye = false;
         let r = loop {
             // SAFETY: nœud de périphérique valide, lu à l'instant.
             let r = unsafe {
@@ -184,9 +185,16 @@ pub fn activer(actif: bool) -> Result<usize, String> {
             };
             // Retrait refusé par un programme qui tient encore l'écran (le moteur qui reprend
             // sa capture à la fin d'une session, constaté le 2026-12-03) : il le lâche vite
-            if actif || r.0 != RETRAIT_REFUSE || debut.elapsed() > Duration::from_secs(5) {
+            // DWM peut consommer les cinq secondes dans le premier appel.
+            // Respecter le veto, laisser le compositeur relâcher la sortie et
+            // tenter au moins une fois le retrait normal, sans forcer le pilote.
+            if actif
+                || r.0 != RETRAIT_REFUSE
+                || (retrait_reessaye && debut.elapsed() > Duration::from_secs(5))
+            {
                 break r;
             }
+            retrait_reessaye = true;
             std::thread::sleep(Duration::from_millis(250));
         };
         if r != CR_SUCCESS {
